@@ -1,0 +1,16 @@
+services:
+  db:
+    # PostgreSQL 17 with the pgvector extension available (for embeddings later).
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: wa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wa_dev_password}
+      POSTGRES_DB: whatsapp
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:

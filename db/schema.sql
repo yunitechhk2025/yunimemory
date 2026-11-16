@@ -1,0 +1,122 @@
+-- Applied on every server start; every statement must be idempotent.
+
+-- 1) Raw webhook payloads, exactly as Meta sent them. Source of truth:
+--    everything below can be rebuilt from this table.
+CREATE TABLE IF NOT EXISTS webhook_events (
+  id           bigserial PRIMARY KEY,
+  received_at  timestamptz NOT NULL DEFAULT now(),
+  payload      jsonb NOT NULL,
+  processed_at timestamptz,          -- NULL = not yet normalized
+  error        text                  -- set when normalization failed
+);
+CREATE INDEX IF NOT EXISTS webhook_events_pending_idx
+  ON webhook_events (id) WHERE processed_at IS NULL AND error IS NULL;
+
+-- 2) One row per customer.
+CREATE TABLE IF NOT EXISTS contacts (
+  id           bigserial PRIMARY KEY,
+  wa_id        text NOT NULL UNIQUE, -- customer's WhatsApp ID (phone number digits)
+  profile_name text,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+-- 3) One thread per (business number, customer).
+CREATE TABLE IF NOT EXISTS conversations (
+  id                       bigserial PRIMARY KEY,
+  contact_id               bigint NOT NULL REFERENCES contacts (id),
+  business_phone_number_id text NOT NULL,
+  business_display_number  text,
+  created_at               timestamptz NOT NULL DEFAULT now(),
+  last_message_at          timestamptz,
+  UNIQUE (business_phone_number_id, contact_id)
+);
+
+-- 4) One row per message, in both directions.
+CREATE TABLE IF NOT EXISTS messages (
+  id                     bigserial PRIMARY KEY,
+  wa_message_id          text NOT NULL UNIQUE, -- dedupe key (Meta retries deliveries)
+  conversation_id        bigint NOT NULL REFERENCES conversations (id),
+  direction              text NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+  type                   text NOT NULL,        -- text, audio, image, video, document, ...
+  text_body              text,                 -- text body, media caption or button label
+  reply_to_wa_message_id text,                 -- message this one quotes, if any
+  sent_at                timestamptz NOT NULL,
+  raw                    jsonb NOT NULL,
+  created_at             timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS messages_conversation_idx ON messages (conversation_id, sent_at);
+
+-- 5) Files attached to messages (voice notes, images, documents).
+CREATE TABLE IF NOT EXISTS media (
+  id                  bigserial PRIMARY KEY,
+  message_id          bigint NOT NULL UNIQUE REFERENCES messages (id),
+  wa_media_id         text NOT NULL,
+  kind                text NOT NULL,           -- audio, image, video, document, sticker
+  mime_type           text,
+  status              text NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'stored', 'failed')),
+  attempts            int NOT NULL DEFAULT 0,
+  last_attempt_at     timestamptz,
+  error               text,
+  storage_path        text,                    -- relative to MEDIA_DIR
+  size_bytes          bigint,
+  sha256              text,                    -- of the stored file
+  transcribe_attempts int NOT NULL DEFAULT 0,
+  transcribe_error    text,
+  created_at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS media_pending_idx ON media (id) WHERE status = 'pending';
+
+-- 6) Speech-to-text output. Kept separate from messages so a voice note can
+--    be re-transcribed with a better model without losing the old result.
+CREATE TABLE IF NOT EXISTS transcripts (
+  id         bigserial PRIMARY KEY,
+  media_id   bigint NOT NULL REFERENCES media (id),
+  model      text NOT NULL,
+  language   text,
+  text       text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (media_id, model)
+);
+
+-- 7) Delivery receipts for outbound messages (sent / delivered / read / failed).
+CREATE TABLE IF NOT EXISTS message_status_events (
+  id              bigserial PRIMARY KEY,
+  wa_message_id   text NOT NULL,
+  status          text NOT NULL,
+  recipient_wa_id text,
+  occurred_at     timestamptz NOT NULL,
+  raw             jsonb NOT NULL,
+  UNIQUE (wa_message_id, status, occurred_at)
+);
+
+-- What AI jobs should read: one row per message with a single `content`
+-- column, whether the customer typed it or said it.
+CREATE OR REPLACE VIEW ai_messages AS
+SELECT
+  m.id              AS message_id,
+  m.conversation_id,
+  c.wa_id           AS contact_wa_id,
+  c.profile_name    AS contact_name,
+  m.direction,
+  m.type,
+  m.sent_at,
+  COALESCE(t.text, m.text_body) AS content,
+  CASE
+    WHEN t.text IS NOT NULL THEN 'transcript'
+    WHEN m.text_body IS NOT NULL THEN 'text'
+  END               AS content_source,
+  t.language        AS transcript_language,
+  md.storage_path   AS media_path,
+  m.reply_to_wa_message_id
+FROM messages m
+JOIN conversations cv ON cv.id = m.conversation_id
+JOIN contacts c ON c.id = cv.contact_id
+LEFT JOIN media md ON md.message_id = m.id
+LEFT JOIN LATERAL (
+  SELECT text, language
+  FROM transcripts
+  WHERE media_id = md.id
+  ORDER BY created_at DESC
+  LIMIT 1
+) t ON true;
