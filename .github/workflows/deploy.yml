@@ -1,0 +1,77 @@
+# Deploy to the Alibaba Cloud ECS host via SSH, then rebuild with deploy/deploy.sh.
+#
+# Secrets live on the GitHub Environment named "production"
+# (Settings → Environments → production → Environment secrets):
+#   DEPLOY_HOST          ECS public IP or hostname
+#   DEPLOY_USER          SSH user (e.g. root or a sudoer)
+#   DEPLOY_SSH_PASSWORD  SSH login password for that user
+#   DEPLOY_PATH          Absolute path to this repo on the server (e.g. /opt/yunimemory)
+#
+# Optional:
+#   DEPLOY_PORT          SSH port (default 22)
+#
+# App runtime secrets (WhatsApp / LLM / DB) stay on the server in
+# deploy/.env.prod — they are not stored in GitHub.
+#
+# Server prerequisites (one-time):
+#   - Docker installed (deploy.sh can install it if missing)
+#   - Repo cloned at DEPLOY_PATH with deploy/.env.prod filled in
+#   - Git remote access (deploy key or HTTPS credentials) so `git pull` works
+#   - Passwordless sudo for DEPLOY_USER if not root (for deploy.sh / docker)
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.2
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          password: ${{ secrets.DEPLOY_SSH_PASSWORD }}
+          port: ${{ secrets.DEPLOY_PORT != '' && secrets.DEPLOY_PORT || 22 }}
+          script_stop: true
+          command_timeout: 25m
+          script: |
+            set -euo pipefail
+            DEPLOY_PATH="${{ secrets.DEPLOY_PATH }}"
+            if [[ -z "$DEPLOY_PATH" ]]; then
+              echo "DEPLOY_PATH secret is empty" >&2
+              exit 1
+            fi
+            cd "$DEPLOY_PATH"
+
+            if [[ ! -f deploy/.env.prod ]]; then
+              echo "deploy/.env.prod is missing on the server. Create it from deploy/.env.prod.example first." >&2
+              exit 1
+            fi
+
+            git remote get-url origin >/dev/null
+            git fetch --prune origin main
+            git checkout main
+            git reset --hard origin/main
+
+            if [[ "$(id -u)" -eq 0 ]]; then
+              bash deploy/deploy.sh
+            else
+              sudo -n bash deploy/deploy.sh
+            fi
+
+            # shellcheck disable=SC1091
+            set -a && source deploy/.env.prod && set +a
+            curl -fsS --retry 5 --retry-delay 3 "https://${DOMAIN}/health"
+            echo
+            echo "Deployed $(git rev-parse --short HEAD) → https://${DOMAIN}/health"
