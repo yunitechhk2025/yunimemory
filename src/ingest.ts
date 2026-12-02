@@ -1,5 +1,6 @@
 // Turns a raw webhook payload into contacts / conversations / messages / media rows.
 import type pg from "pg";
+import { config, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 
 const MEDIA_TYPES = ["audio", "image", "video", "document", "sticker"];
@@ -31,7 +32,16 @@ interface WaStatus {
 }
 
 function toDate(unixSeconds: string): Date {
-  return new Date(Number(unixSeconds) * 1000);
+  const date = new Date(Number(unixSeconds) * 1000);
+  if (Number.isNaN(date.getTime())) throw new Error(`Invalid timestamp: ${unixSeconds}`);
+  return date;
+}
+
+interface Origin {
+  channel: ChannelName | null;
+  direction: "inbound" | "outbound";
+  senderType: "customer" | "staff" | "agent";
+  source: "webhook" | "echo" | "api";
 }
 
 function extractText(msg: WaMessage): string | null {
@@ -50,7 +60,7 @@ async function saveMessage(
   db: pg.PoolClient,
   metadata: Metadata,
   msg: WaMessage,
-  direction: "inbound" | "outbound",
+  origin: Origin,
   contactWaId: string | undefined,
   profileName: string | undefined,
 ): Promise<void> {
@@ -68,31 +78,35 @@ async function saveMessage(
 
   const conversation = await db.query(
     `INSERT INTO conversations
-       (contact_id, business_phone_number_id, business_display_number, last_message_at)
-     VALUES ($1, $2, $3, $4)
+       (contact_id, business_phone_number_id, business_display_number, last_message_at, channel)
+     VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (business_phone_number_id, contact_id) DO UPDATE
        SET last_message_at = GREATEST(conversations.last_message_at, EXCLUDED.last_message_at),
            business_display_number =
-             COALESCE(EXCLUDED.business_display_number, conversations.business_display_number)
+             COALESCE(EXCLUDED.business_display_number, conversations.business_display_number),
+           channel = COALESCE(conversations.channel, EXCLUDED.channel)
      RETURNING id`,
-    [contact.rows[0].id, metadata.phone_number_id, metadata.display_phone_number ?? null, sentAt],
+    [contact.rows[0].id, metadata.phone_number_id, metadata.display_phone_number ?? null, sentAt, origin.channel],
   );
 
   const inserted = await db.query(
     `INSERT INTO messages
-       (wa_message_id, conversation_id, direction, type, text_body, reply_to_wa_message_id, sent_at, raw)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       (wa_message_id, conversation_id, direction, type, text_body, reply_to_wa_message_id, sent_at, raw,
+        sender_type, source)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      ON CONFLICT (wa_message_id) DO NOTHING
      RETURNING id`,
     [
       msg.id,
       conversation.rows[0].id,
-      direction,
+      origin.direction,
       msg.type,
       extractText(msg),
       msg.context?.id ?? null,
       sentAt,
       JSON.stringify(msg),
+      origin.senderType,
+      origin.source,
     ],
   );
   if (inserted.rowCount === 0) return; // duplicate delivery
@@ -117,24 +131,32 @@ async function saveStatus(db: pg.PoolClient, status: WaStatus): Promise<void> {
   );
 }
 
-async function ingestPayload(db: pg.PoolClient, payload: any): Promise<void> {
+async function ingestPayload(db: pg.PoolClient, payload: any, channel: ChannelName | null): Promise<void> {
+  const expectedPhoneId = channel ? config.channels[channel]?.phoneNumberId : undefined;
   for (const entry of payload?.entry ?? []) {
     for (const change of entry.changes ?? []) {
       const value = change.value ?? {};
       const metadata: Metadata = value.metadata ?? {};
+      if (expectedPhoneId && metadata.phone_number_id && metadata.phone_number_id !== expectedPhoneId) {
+        throw new Error(
+          `Event for phone_number_id ${metadata.phone_number_id} arrived on the ${channel} webhook ` +
+            `(expected ${expectedPhoneId})`,
+        );
+      }
       const names = new Map<string, string | undefined>(
         (value.contacts ?? []).map((c: any) => [c.wa_id, c.profile?.name]),
       );
 
       // Messages customers sent to the business number.
       for (const msg of (value.messages ?? []) as WaMessage[]) {
-        await saveMessage(db, metadata, msg, "inbound", msg.from, msg.from ? names.get(msg.from) : undefined);
+        const origin: Origin = { channel, direction: "inbound", senderType: "customer", source: "webhook" };
+        await saveMessage(db, metadata, msg, origin, msg.from, msg.from ? names.get(msg.from) : undefined);
       }
       // Messages staff sent from the WhatsApp Business app (coexistence mode,
-      // webhook field "smb_message_echoes"). Shape not yet confirmed against a
-      // real payload; if it differs, the raw event is still in webhook_events.
+      // webhook field "smb_message_echoes").
       for (const msg of (value.message_echoes ?? []) as WaMessage[]) {
-        await saveMessage(db, metadata, msg, "outbound", msg.to, undefined);
+        const origin: Origin = { channel, direction: "outbound", senderType: "staff", source: "echo" };
+        await saveMessage(db, metadata, msg, origin, msg.to, msg.to ? names.get(msg.to) : undefined);
       }
       for (const status of (value.statuses ?? []) as WaStatus[]) {
         await saveStatus(db, status);
@@ -146,7 +168,7 @@ async function ingestPayload(db: pg.PoolClient, payload: any): Promise<void> {
 /** Normalizes every stored webhook event that has not been processed yet. */
 export async function ingestPendingEvents(): Promise<void> {
   const { rows } = await pool.query(
-    `SELECT id, payload FROM webhook_events
+    `SELECT id, channel, payload FROM webhook_events
      WHERE processed_at IS NULL AND error IS NULL
      ORDER BY id LIMIT 100`,
   );
@@ -154,7 +176,7 @@ export async function ingestPendingEvents(): Promise<void> {
     const db = await pool.connect();
     try {
       await db.query("BEGIN");
-      await ingestPayload(db, event.payload);
+      await ingestPayload(db, event.payload, event.channel);
       await db.query("UPDATE webhook_events SET processed_at = now() WHERE id = $1", [event.id]);
       await db.query("COMMIT");
     } catch (err) {

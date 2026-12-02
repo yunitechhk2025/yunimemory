@@ -1,0 +1,42 @@
+// Calls to the WhatsApp Cloud API (Graph API).
+import { config, type ChannelConfig } from "./config.ts";
+
+export async function downloadMedia(
+  accessToken: string,
+  waMediaId: string,
+): Promise<{ data: Buffer; mimeType: string | null }> {
+  if (!accessToken) throw new Error("No access token configured for this channel");
+  const headers = { Authorization: `Bearer ${accessToken}` };
+
+  // Step 1: media ID -> short-lived download URL.
+  const metaRes = await fetch(`${config.graphUrl}/${waMediaId}`, { headers });
+  if (!metaRes.ok) throw new Error(`Media lookup failed: ${metaRes.status} ${await metaRes.text()}`);
+  const meta = (await metaRes.json()) as { url?: string; mime_type?: string };
+  if (!meta.url) throw new Error("Media lookup returned no url");
+
+  // Step 2: download the file itself (also needs the token).
+  const fileRes = await fetch(meta.url, { headers });
+  if (!fileRes.ok) throw new Error(`Media download failed: ${fileRes.status}`);
+  return { data: Buffer.from(await fileRes.arrayBuffer()), mimeType: meta.mime_type ?? null };
+}
+
+export async function sendText(
+  channel: ChannelConfig,
+  to: string,
+  body: string,
+): Promise<{ waMessageId: string; request: object }> {
+  if (!channel.accessToken || !channel.phoneNumberId) {
+    throw new Error(`Channel ${channel.name} needs an access token and phone number ID to send`);
+  }
+  const request = { messaging_product: "whatsapp", recipient_type: "individual", to, type: "text", text: { body } };
+  const res = await fetch(`${config.graphUrl}/${channel.phoneNumberId}/messages`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${channel.accessToken}`, "content-type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!res.ok) throw new Error(`Send failed: ${res.status} ${await res.text()}`);
+  const result = (await res.json()) as { messages?: { id?: string }[] };
+  const waMessageId = result.messages?.[0]?.id;
+  if (!waMessageId) throw new Error("Send response had no message id");
+  return { waMessageId, request };
+}

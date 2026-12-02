@@ -1,14 +1,16 @@
-// Background loop: normalize new webhook events, download media, transcribe audio.
+// Background loop: normalize new webhook events, download media, transcribe
+// audio, then answer users on the agent number.
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { config } from "./config.ts";
+import { replyToAgentConversations } from "./agent.ts";
+import { config, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 import { ingestPendingEvents } from "./ingest.ts";
+import { downloadMedia } from "./whatsapp.ts";
 
 const POLL_MS = 5000;
 const MAX_DOWNLOAD_ATTEMPTS = 5;
-const MAX_TRANSCRIBE_ATTEMPTS = 3;
 
 const EXTENSIONS: Record<string, string> = {
   "audio/ogg": "ogg",
@@ -28,33 +30,21 @@ function baseMime(mime: string | null | undefined): string {
   return (mime ?? "").split(";")[0].trim().toLowerCase();
 }
 
-async function downloadFromMeta(waMediaId: string): Promise<{ data: Buffer; mimeType: string | null }> {
-  if (!config.accessToken) throw new Error("WA_ACCESS_TOKEN is not set");
-  const headers = { Authorization: `Bearer ${config.accessToken}` };
-
-  // Step 1: media ID -> short-lived download URL.
-  const metaRes = await fetch(`${config.graphUrl}/${waMediaId}`, { headers });
-  if (!metaRes.ok) throw new Error(`Media lookup failed: ${metaRes.status} ${await metaRes.text()}`);
-  const meta = (await metaRes.json()) as { url?: string; mime_type?: string };
-  if (!meta.url) throw new Error("Media lookup returned no url");
-
-  // Step 2: download the file itself (also needs the token).
-  const fileRes = await fetch(meta.url, { headers });
-  if (!fileRes.ok) throw new Error(`Media download failed: ${fileRes.status}`);
-  return { data: Buffer.from(await fileRes.arrayBuffer()), mimeType: meta.mime_type ?? null };
-}
-
 async function downloadPendingMedia(): Promise<void> {
   // Retry with a growing delay: 1 min after the 1st failure, 2 min after the 2nd, ...
   const { rows } = await pool.query(
-    `SELECT id, wa_media_id, mime_type, created_at FROM media
-     WHERE status = 'pending'
-       AND (last_attempt_at IS NULL OR last_attempt_at < now() - make_interval(mins => attempts))
-     ORDER BY id LIMIT 10`,
+    `SELECT md.id, md.wa_media_id, md.mime_type, md.created_at, cv.channel
+     FROM media md
+     JOIN messages m ON m.id = md.message_id
+     JOIN conversations cv ON cv.id = m.conversation_id
+     WHERE md.status = 'pending'
+       AND (md.last_attempt_at IS NULL OR md.last_attempt_at < now() - make_interval(mins => md.attempts))
+     ORDER BY md.id LIMIT 10`,
   );
   for (const row of rows) {
     try {
-      const { data, mimeType } = await downloadFromMeta(row.wa_media_id);
+      const channel = row.channel === "human" || row.channel === "agent" ? config.channels[row.channel as ChannelName] : undefined;
+      const { data, mimeType } = await downloadMedia(channel?.accessToken ?? "", row.wa_media_id);
       const mime = mimeType ?? row.mime_type;
       const created: Date = row.created_at;
       const relPath = path.posix.join(
@@ -94,7 +84,7 @@ async function transcribePendingAudio(): Promise<void> {
      WHERE md.kind = 'audio' AND md.status = 'stored' AND md.transcribe_attempts < $1
        AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.media_id = md.id AND t.model = $2)
      ORDER BY md.id LIMIT 5`,
-    [MAX_TRANSCRIBE_ATTEMPTS, model],
+    [config.transcribe.maxAttempts, model],
   );
   for (const row of rows) {
     try {
@@ -142,6 +132,7 @@ export async function runWorker(): Promise<never> {
       await ingestPendingEvents();
       await downloadPendingMedia();
       await transcribePendingAudio();
+      await replyToAgentConversations();
     } catch (err) {
       console.error("worker tick failed:", err);
     }

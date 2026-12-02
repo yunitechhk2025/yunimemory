@@ -90,6 +90,31 @@ CREATE TABLE IF NOT EXISTS message_status_events (
   UNIQUE (wa_message_id, status, occurred_at)
 );
 
+-- Columns added after the first release.
+ALTER TABLE webhook_events ADD COLUMN IF NOT EXISTS channel text;  -- 'human' or 'agent'
+ALTER TABLE conversations  ADD COLUMN IF NOT EXISTS channel text;
+ALTER TABLE messages       ADD COLUMN IF NOT EXISTS sender_type text; -- customer, staff, agent
+ALTER TABLE messages       ADD COLUMN IF NOT EXISTS source text;      -- webhook, echo, api
+
+-- 8) One row per reply attempt on the agent number. trigger_message_id is the
+--    newest user message the reply answers; UNIQUE makes each batch answered once.
+CREATE TABLE IF NOT EXISTS agent_runs (
+  id                 bigserial PRIMARY KEY,
+  conversation_id    bigint NOT NULL REFERENCES conversations (id),
+  trigger_message_id bigint NOT NULL UNIQUE REFERENCES messages (id),
+  status             text NOT NULL CHECK (status IN ('running', 'replied', 'failed', 'skipped')),
+  model              text,
+  input              jsonb,                    -- messages sent to the LLM
+  output             text,                     -- text sent to the user
+  reply_message_id   bigint REFERENCES messages (id),
+  error              text,
+  latency_ms         int,
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  finished_at        timestamptz
+);
+CREATE INDEX IF NOT EXISTS agent_runs_conversation_idx
+  ON agent_runs (conversation_id, trigger_message_id);
+
 -- What AI jobs should read: one row per message with a single `content`
 -- column, whether the customer typed it or said it.
 CREATE OR REPLACE VIEW ai_messages AS
@@ -108,7 +133,9 @@ SELECT
   END               AS content_source,
   t.language        AS transcript_language,
   md.storage_path   AS media_path,
-  m.reply_to_wa_message_id
+  m.reply_to_wa_message_id,
+  cv.channel,
+  m.sender_type
 FROM messages m
 JOIN conversations cv ON cv.id = m.conversation_id
 JOIN contacts c ON c.id = cv.contact_id

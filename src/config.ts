@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 function required(name: string): string {
   const value = process.env[name];
   if (!value) {
@@ -6,20 +8,63 @@ function required(name: string): string {
   return value;
 }
 
+export type ChannelName = "human" | "agent";
+
+export interface ChannelConfig {
+  name: ChannelName;
+  verifyToken: string;
+  appSecret: string;
+  accessToken: string;
+  phoneNumberId: string;
+}
+
+/** A channel is enabled only when both its verify token and app secret are set. */
+function channel(name: ChannelName, prefix: string): ChannelConfig | undefined {
+  const verifyToken = process.env[`${prefix}_VERIFY_TOKEN`];
+  const appSecret = process.env[`${prefix}_APP_SECRET`];
+  if (!verifyToken || !appSecret) return undefined;
+  return {
+    name,
+    verifyToken,
+    appSecret,
+    accessToken: process.env[`${prefix}_ACCESS_TOKEN`] || "",
+    phoneNumberId: process.env[`${prefix}_PHONE_NUMBER_ID`] || "",
+  };
+}
+
+function systemPrompt(): string {
+  const file = process.env.AGENT_SYSTEM_PROMPT_FILE || "./prompts/agent-system.md";
+  try {
+    return readFileSync(file, "utf8").trim();
+  } catch {
+    return "You are a helpful customer service assistant. Answer briefly.";
+  }
+}
+
 const graphBase = (process.env.GRAPH_BASE_URL || "https://graph.facebook.com").replace(/\/$/, "");
 const graphVersion = process.env.GRAPH_API_VERSION;
 
 export const config = {
   port: Number(process.env.PORT || 3000),
   databaseUrl: required("DATABASE_URL"),
-  verifyToken: required("WA_VERIFY_TOKEN"),
-  appSecret: required("WA_APP_SECRET"),
-  accessToken: process.env.WA_ACCESS_TOKEN || "",
+  channels: {
+    human: channel("human", "WA_HUMAN"),
+    agent: channel("agent", "WA_AGENT"),
+  } as Record<ChannelName, ChannelConfig | undefined>,
   graphUrl: graphVersion ? `${graphBase}/${graphVersion}` : graphBase,
   mediaDir: process.env.MEDIA_DIR || "./data/media",
   transcribe: {
     baseUrl: (process.env.TRANSCRIBE_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, ""),
     apiKey: process.env.TRANSCRIBE_API_KEY || "",
     model: process.env.TRANSCRIBE_MODEL || "whisper-1",
+    maxAttempts: 3,
+  },
+  agent: {
+    baseUrl: (process.env.LLM_BASE_URL || "").replace(/\/$/, ""),
+    apiKey: process.env.LLM_API_KEY || "",
+    model: process.env.LLM_MODEL || "qwen-plus",
+    systemPrompt: systemPrompt(),
+    historyLimit: Number(process.env.AGENT_HISTORY_LIMIT || 20),
+    fallbackReply: process.env.AGENT_FALLBACK_REPLY || "抱歉，我暂时无法回答，请稍后再试。",
   },
 };
