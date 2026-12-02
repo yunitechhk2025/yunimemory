@@ -1,0 +1,55 @@
+# Rendered by the nginx image's envsubst step; only ${DOMAIN} and ${MTLS} are substituted.
+
+map "$ssl_client_verify|$ssl_client_s_dn" $meta_client_ok {
+    "~^SUCCESS\|(.*,)?CN=client\.webhooks\.fbclientcerts\.com(,|$)" 1;
+    default 0;
+}
+
+server {
+    listen 80;
+    server_name ${DOMAIN};
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${DOMAIN};
+
+    ssl_certificate /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+
+    include /etc/nginx/snippets/mtls-${MTLS}.conf;
+
+    # Above the app's 5mb raw body limit so the app, not nginx, rejects oversize bodies.
+    client_max_body_size 6m;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+
+    location /webhook/ {
+        set $webhook_auth "$mtls_required:$meta_client_ok";
+        if ($webhook_auth = "1:0") {
+            return 403;
+        }
+        proxy_pass http://app:3000;
+    }
+
+    location / {
+        proxy_pass http://app:3000;
+    }
+}

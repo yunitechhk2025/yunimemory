@@ -1,3 +1,6 @@
 node_modules/
 .env
 data/
+deploy/.env.prod
+deploy/letsencrypt/
+deploy/nginx/certs/*.pem
