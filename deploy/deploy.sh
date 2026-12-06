@@ -95,7 +95,11 @@ install_host_site() {
   fi
   rm -f "$rendered"
 
-  nginx -t
+  if ! nginx -t; then
+    echo "Host nginx config test failed after installing yunimemory site." >&2
+    nginx -t 2>&1 || true
+    exit 1
+  fi
   # Reload only — never stop host nginx or other sites.
   if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx; then
     systemctl reload nginx
