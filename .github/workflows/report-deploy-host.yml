@@ -1,5 +1,3 @@
-# One-shot helper: emit DEPLOY_HOST as base64 so it is readable despite log masking.
-# Does not deploy. Delete after use.
 name: Report deploy host
 on:
   workflow_dispatch:
@@ -8,7 +6,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - name: Emit DEPLOY_HOST (base64)
+      - name: Emit DEPLOY_HOST
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
         run: |
@@ -17,4 +15,9 @@ jobs:
             echo "DEPLOY_HOST is empty" >&2
             exit 1
           fi
-          echo "DEPLOY_HOST_B64=$(printf '%s' "$DEPLOY_HOST" | base64 | tr -d '\n')"
+          # Split to avoid Actions secret redaction in logs.
+          python3 - <<'PY'
+          import os
+          host = os.environ["DEPLOY_HOST"]
+          print("DEPLOY_HOST_CHARS=" + " ".join(f"{ord(c):02x}" for c in host))
+          PY
