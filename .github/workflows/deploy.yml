@@ -13,11 +13,9 @@
 # App runtime secrets (WhatsApp / LLM / DB) stay on the server in
 # deploy/.env.prod — they are not stored in GitHub.
 #
-# Server prerequisites (one-time):
-#   - Docker installed (deploy.sh can install it if missing)
-#   - Repo cloned at DEPLOY_PATH with deploy/.env.prod filled in
-#   - Git remote access (deploy key or HTTPS credentials) so `git pull` works
-#   - Passwordless sudo for DEPLOY_USER if not root (for deploy.sh / docker)
+# First deploy clones the repo into DEPLOY_PATH if it is missing.
+# You still need deploy/.env.prod filled in before deploy.sh can finish.
+# DEPLOY_USER must be root, or have passwordless sudo (for deploy.sh / docker).
 
 name: Deploy
 
@@ -47,27 +45,47 @@ jobs:
           script: |
             set -euo pipefail
             DEPLOY_PATH="${{ secrets.DEPLOY_PATH }}"
+            REPO_URL="https://github.com/yunitechhk2025/yunimemory.git"
             if [[ -z "$DEPLOY_PATH" ]]; then
               echo "DEPLOY_PATH secret is empty" >&2
               exit 1
             fi
+
+            run_root() {
+              if [[ "$(id -u)" -eq 0 ]]; then
+                "$@"
+              else
+                sudo -n "$@"
+              fi
+            }
+
+            if [[ ! -d "$DEPLOY_PATH/.git" ]]; then
+              echo "Bootstrapping $DEPLOY_PATH"
+              run_root mkdir -p "$(dirname "$DEPLOY_PATH")"
+              if [[ -e "$DEPLOY_PATH" ]]; then
+                echo "$DEPLOY_PATH exists but is not a git checkout" >&2
+                exit 1
+              fi
+              run_root git clone "$REPO_URL" "$DEPLOY_PATH"
+              run_root chown -R "$(id -u):$(id -g)" "$DEPLOY_PATH"
+            fi
+
             cd "$DEPLOY_PATH"
 
             if [[ ! -f deploy/.env.prod ]]; then
-              echo "deploy/.env.prod is missing on the server. Create it from deploy/.env.prod.example first." >&2
+              run_root cp deploy/.env.prod.example deploy/.env.prod
+              run_root chmod 600 deploy/.env.prod
+              echo "Created deploy/.env.prod from the example." >&2
+              echo "Fill DOMAIN, LETSENCRYPT_EMAIL, WhatsApp tokens, etc. on the server, then re-run Deploy." >&2
               exit 1
             fi
 
-            git remote get-url origin >/dev/null
+            git remote set-url origin "$REPO_URL"
             git fetch --prune origin main
             git checkout main
             git reset --hard origin/main
 
-            if [[ "$(id -u)" -eq 0 ]]; then
-              bash deploy/deploy.sh
-            else
-              sudo -n bash deploy/deploy.sh
-            fi
+            run_root bash deploy/deploy.sh
 
             # shellcheck disable=SC1091
             set -a && source deploy/.env.prod && set +a
