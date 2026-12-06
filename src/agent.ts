@@ -63,7 +63,40 @@ async function buildPrompt(conversationId: string, upToMessageId: string): Promi
     role: row.direction === "inbound" ? "user" : "assistant",
     content: row.content ?? `[用户发送了${TYPE_LABELS[row.type] ?? "一条消息"}，暂时无法读取内容]`,
   }));
-  return [{ role: "system", content: config.agent.systemPrompt }, ...history];
+  const staffChat = await humanChannelContext(conversationId, upToMessageId);
+  return [
+    { role: "system", content: config.agent.systemPrompt },
+    ...(staffChat ? [{ role: "system" as const, content: staffChat }] : []),
+    ...history,
+  ];
+}
+
+/** The same customer's recent chat with staff on the human number, as background for the agent. */
+async function humanChannelContext(conversationId: string, upToMessageId: string): Promise<string | null> {
+  if (config.agent.humanHistoryLimit <= 0) return null;
+  const { rows } = await pool.query(
+    `SELECT a.direction, a.type, a.content,
+            to_char(a.sent_at AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI') AS time
+     FROM ai_messages a
+     JOIN conversations cv ON cv.id = a.conversation_id
+     WHERE a.channel = 'human'
+       AND cv.contact_id = (SELECT contact_id FROM conversations WHERE id = $1)
+       AND a.sent_at <= (SELECT sent_at FROM messages WHERE id = $2)
+     ORDER BY a.sent_at DESC, a.message_id DESC LIMIT $3`,
+    [conversationId, upToMessageId, config.agent.humanHistoryLimit],
+  );
+  if (rows.length === 0) return null;
+  const lines = rows.reverse().map((row) => {
+    const speaker = row.direction === "inbound" ? "客户" : "店员";
+    return `[${row.time}] ${speaker}：${row.content ?? `[${TYPE_LABELS[row.type] ?? "一条消息"}，无法读取内容]`}`;
+  });
+  return (
+    "以下是这位客户之前在本店人工客服号码上与店员的聊天记录（香港时间），仅作为背景参考，不要逐字复述。" +
+    "回答时请与这些记录保持一致，不要重复询问客户已经提供过的信息；" +
+    "店员在记录中已经答应客户的事情（如价格、预约、优惠），相关时应予以承认和跟进。" +
+    "不要自称店员，也不要承诺记录中店员没有确认过的事情。\n\n" +
+    lines.join("\n")
+  );
 }
 
 async function answer(run: {

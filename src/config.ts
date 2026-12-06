@@ -67,6 +67,8 @@ export const config = {
     model: process.env.LLM_MODEL || "qwen-plus",
     systemPrompt: systemPrompt(),
     historyLimit: Number(process.env.AGENT_HISTORY_LIMIT || 20),
+    /** Messages from the same customer's human-number chat given as background; 0 disables. */
+    humanHistoryLimit: Number(process.env.AGENT_HUMAN_HISTORY_LIMIT || 30),
     fallbackReply: process.env.AGENT_FALLBACK_REPLY || "抱歉，我暂时无法回答，请稍后再试。",
   },
 };
