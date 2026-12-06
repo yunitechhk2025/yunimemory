@@ -175,7 +175,9 @@ async function answer(run: {
 
 /** Replies once to every agent-number conversation that has unanswered user messages. */
 export async function replyToAgentConversations(): Promise<void> {
-  if (!config.channels.agent) return;
+  const phoneNumberId = config.channels.agent?.phoneNumberId;
+  if (!phoneNumberId) return;
+  // Matching the number too: never reply to customers of any other business number.
   const { rows } = await pool.query(
     `SELECT cv.id AS conversation_id, c.wa_id, p.after_id,
             max(m.id) AS trigger_message_id, max(m.sent_at) AS last_inbound_at
@@ -186,10 +188,11 @@ export async function replyToAgentConversations(): Promise<void> {
        FROM agent_runs r WHERE r.conversation_id = cv.id
      ) p
      JOIN messages m ON m.conversation_id = cv.id AND m.direction = 'inbound' AND m.id > p.after_id
-     WHERE cv.channel = 'agent'
+     WHERE cv.channel = 'agent' AND cv.business_phone_number_id = $1
      GROUP BY cv.id, c.wa_id, p.after_id
      ORDER BY min(m.id)
      LIMIT 10`,
+    [phoneNumberId],
   );
   for (const row of rows) {
     await answer({

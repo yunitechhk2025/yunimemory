@@ -1,6 +1,6 @@
 // Turns a raw webhook payload into contacts / conversations / messages / media rows.
 import type pg from "pg";
-import { config, type ChannelName } from "./config.ts";
+import { config, type ChannelConfig, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 
 const MEDIA_TYPES = ["audio", "image", "video", "document", "sticker"];
@@ -84,7 +84,7 @@ async function saveMessage(
        SET last_message_at = GREATEST(conversations.last_message_at, EXCLUDED.last_message_at),
            business_display_number =
              COALESCE(EXCLUDED.business_display_number, conversations.business_display_number),
-           channel = COALESCE(conversations.channel, EXCLUDED.channel)
+           channel = COALESCE(EXCLUDED.channel, conversations.channel)
      RETURNING id`,
     [contact.rows[0].id, metadata.phone_number_id, metadata.display_phone_number ?? null, sentAt, origin.channel],
   );
@@ -131,18 +131,33 @@ async function saveStatus(db: pg.PoolClient, status: WaStatus): Promise<void> {
   );
 }
 
-async function ingestPayload(db: pg.PoolClient, payload: any, channel: ChannelName | null): Promise<void> {
-  const expectedPhoneId = channel ? config.channels[channel]?.phoneNumberId : undefined;
+/**
+ * The channel a business number belongs to. One Meta app (= one webhook URL)
+ * can deliver events for several numbers, so the URL's channel is only a
+ * fallback when that channel has no phone number ID configured.
+ */
+export function resolveChannel(
+  phoneNumberId: string | undefined,
+  webhookChannel: ChannelName | null,
+  channels: Record<ChannelName, ChannelConfig | undefined> = config.channels,
+): ChannelName | null {
+  if (phoneNumberId) {
+    if (phoneNumberId === channels.human?.phoneNumberId) return "human";
+    if (phoneNumberId === channels.agent?.phoneNumberId) return "agent";
+  }
+  if (!phoneNumberId || !(webhookChannel && channels[webhookChannel]?.phoneNumberId)) return webhookChannel;
+  throw new Error(
+    `Event for unassigned phone_number_id ${phoneNumberId} arrived on the ${webhookChannel} webhook; ` +
+      `set WA_HUMAN_PHONE_NUMBER_ID or WA_AGENT_PHONE_NUMBER_ID to ${phoneNumberId} to assign it to a channel`,
+  );
+}
+
+async function ingestPayload(db: pg.PoolClient, payload: any, webhookChannel: ChannelName | null): Promise<void> {
   for (const entry of payload?.entry ?? []) {
     for (const change of entry.changes ?? []) {
       const value = change.value ?? {};
       const metadata: Metadata = value.metadata ?? {};
-      if (expectedPhoneId && metadata.phone_number_id && metadata.phone_number_id !== expectedPhoneId) {
-        throw new Error(
-          `Event for phone_number_id ${metadata.phone_number_id} arrived on the ${channel} webhook ` +
-            `(expected ${expectedPhoneId})`,
-        );
-      }
+      const channel = resolveChannel(metadata.phone_number_id, webhookChannel);
       const names = new Map<string, string | undefined>(
         (value.contacts ?? []).map((c: any) => [c.wa_id, c.profile?.name]),
       );
