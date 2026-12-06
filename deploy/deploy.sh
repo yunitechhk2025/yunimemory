@@ -2,8 +2,10 @@
 # Usage (on the server, from anywhere): sudo bash deploy/deploy.sh
 #
 # Uses the host nginx (already on :80) as the public edge for $DOMAIN.
-# Does not stop host nginx or other vhosts. Certbot uses webroot, never
-# binds port 80.
+# Does not stop host nginx or other services. Certbot uses webroot, never
+# binds port 80. If $DOMAIN already has a Certbot-managed vhost (e.g. the
+# previous Telegram CS Agent site), that vhost is retargeted to the app
+# instead of installing a duplicate server_name.
 set -euo pipefail
 
 DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -69,12 +71,74 @@ compose() {
   docker compose -f "$DEPLOY_DIR/docker-compose.prod.yml" --env-file "$ENV_FILE" "$@"
 }
 
+reload_nginx() {
+  if ! nginx -t; then
+    echo "Host nginx config test failed." >&2
+    nginx -t 2>&1 || true
+    exit 1
+  fi
+  # Reload only — never stop host nginx or other sites/processes.
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx; then
+    systemctl reload nginx
+  else
+    nginx -s reload
+  fi
+}
+
 render_host_site() {
   local template="$1" dest="$2"
   sed -e "s/__DOMAIN__/${DOMAIN}/g" -e "s/__APP_UPSTREAM__/${APP_UPSTREAM}/g" "$template" >"$dest"
 }
 
-install_host_site() {
+# Retarget existing server_name $DOMAIN vhosts to APP_UPSTREAM (keeps Certbot SSL lines).
+patch_existing_domain_sites() {
+  python3 - "$DOMAIN" "$APP_UPSTREAM" <<'PY'
+import pathlib, re, sys
+
+domain, upstream = sys.argv[1], sys.argv[2]
+roots = [
+    pathlib.Path("/etc/nginx/sites-enabled"),
+    pathlib.Path("/etc/nginx/conf.d"),
+    pathlib.Path("/etc/nginx/sites-available"),
+]
+name_re = re.compile(r"server_name\s+[^;]*\b" + re.escape(domain) + r"\b[^;]*;")
+proxy_re = re.compile(r"(proxy_pass\s+)https?://[^;]+(;)")
+seen_inodes = set()
+changed = []
+
+for root in roots:
+    if not root.is_dir():
+        continue
+    for path in sorted(root.iterdir()):
+        if not path.is_file():
+            continue
+        if path.name.startswith(f"yunimemory-{domain}"):
+            continue
+        try:
+            inode = path.stat().st_ino
+        except OSError:
+            continue
+        if inode in seen_inodes:
+            continue
+        seen_inodes.add(inode)
+        text = path.read_text()
+        if not name_re.search(text):
+            continue
+        new_text, n = proxy_re.subn(rf"\g<1>http://{upstream}\g<2>", text)
+        if n == 0:
+            continue
+        path.write_text(new_text)
+        changed.append(str(path))
+
+if not changed:
+    sys.exit(2)
+print("Patched existing nginx site(s) for", domain + ":")
+for c in changed:
+    print(" ", c)
+PY
+}
+
+install_new_host_site() {
   local template="$1"
   local rendered
   rendered="$(mktemp)"
@@ -94,34 +158,44 @@ install_host_site() {
     exit 1
   fi
   rm -f "$rendered"
+}
 
-  if ! nginx -t; then
-    echo "Host nginx config test failed after installing yunimemory site." >&2
-    nginx -t 2>&1 || true
-    exit 1
-  fi
-  # Reload only — never stop host nginx or other sites.
-  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx; then
-    systemctl reload nginx
+remove_duplicate_yunimemory_site() {
+  rm -f "/etc/nginx/sites-enabled/yunimemory-${DOMAIN}.conf"
+  # Keep sites-available copy for reference but disable it so it cannot win/lose races.
+}
+
+ensure_host_routing() {
+  mkdir -p "$ACME_ROOT"
+  # Prefer retargeting the existing Certbot vhost for $DOMAIN (avoids duplicate server_name).
+  remove_duplicate_yunimemory_site
+  if patch_existing_domain_sites; then
+    echo "Using existing host nginx vhost for ${DOMAIN} → ${APP_UPSTREAM}"
   else
-    nginx -s reload
+    echo "No existing vhost for ${DOMAIN}; installing yunimemory site templates."
+    CERT_LIVE="/etc/letsencrypt/live/${DOMAIN}/fullchain.pem"
+    if [[ ! -f "$CERT_LIVE" ]]; then
+      install_new_host_site "$HOST_TMPL_DIR/yunimemory.http-only.conf.template"
+      reload_nginx
+      certbot certonly --webroot -w "$ACME_ROOT" \
+        --non-interactive --agree-tos --no-eff-email \
+        -m "$LETSENCRYPT_EMAIL" -d "$DOMAIN"
+    fi
+    install_new_host_site "$HOST_TMPL_DIR/yunimemory.conf.template"
   fi
+  reload_nginx
 }
 
 # App + db only; no container binds :80/:443.
 compose up -d --build --remove-orphans db app
 compose ps
 
-CERT_LIVE="/etc/letsencrypt/live/${DOMAIN}/fullchain.pem"
-if [[ ! -f "$CERT_LIVE" ]]; then
-  install_host_site "$HOST_TMPL_DIR/yunimemory.http-only.conf.template"
-  certbot certonly --webroot -w "$ACME_ROOT" \
-    --non-interactive --agree-tos --no-eff-email \
-    -m "$LETSENCRYPT_EMAIL" -d "$DOMAIN"
-fi
+ensure_host_routing
 
-install_host_site "$HOST_TMPL_DIR/yunimemory.conf.template"
-
-echo "Health: curl -fsS https://${DOMAIN}/health"
+echo "Local app health:"
 curl -fsS --retry 5 --retry-delay 2 "http://127.0.0.1:${APP_HOST_PORT}/health"
 echo
+echo "Origin HTTPS health (SNI ${DOMAIN}):"
+body="$(curl -skS --resolve "${DOMAIN}:443:127.0.0.1" "https://${DOMAIN}/health")"
+echo "$body"
+echo "$body" | grep -q '"ok":\s*true\|"ok":true'

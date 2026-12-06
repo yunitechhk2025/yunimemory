@@ -158,6 +158,7 @@ jobs:
 
             run_root bash deploy/deploy.sh
 
-            curl -fsS --retry 5 --retry-delay 3 "https://${DOMAIN}/health"
-            echo
+            body="$(curl -fsS --retry 5 --retry-delay 3 "https://${DOMAIN}/health")"
+            echo "$body"
+            echo "$body" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'
             echo "Deployed $(git rev-parse --short HEAD) → https://${DOMAIN}/health"
