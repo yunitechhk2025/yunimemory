@@ -16,6 +16,7 @@
 #   DOMAIN               Public hostname for TLS + health check
 #   LETSENCRYPT_EMAIL    Email for Let's Encrypt
 #   MTLS                 on|off (default off on first bootstrap)
+#   ADMIN_PASSWORD       Password for the /admin viewer (empty = viewer disabled)
 #   WA_HUMAN_* / WA_AGENT_* / LLM_* / TRANSCRIBE_API_KEY / GRAPH_API_VERSION
 #
 # First deploy clones the repo into DEPLOY_PATH if it is missing.
@@ -47,6 +48,7 @@ jobs:
           DOMAIN: ${{ secrets.DOMAIN }}
           LETSENCRYPT_EMAIL: ${{ secrets.LETSENCRYPT_EMAIL }}
           MTLS: ${{ secrets.MTLS }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
           WA_HUMAN_VERIFY_TOKEN: ${{ secrets.WA_HUMAN_VERIFY_TOKEN }}
           WA_HUMAN_APP_SECRET: ${{ secrets.WA_HUMAN_APP_SECRET }}
           WA_HUMAN_ACCESS_TOKEN: ${{ secrets.WA_HUMAN_ACCESS_TOKEN }}
@@ -66,7 +68,7 @@ jobs:
           password: ${{ secrets.DEPLOY_SSH_PASSWORD }}
           port: ${{ secrets.DEPLOY_PORT != '' && secrets.DEPLOY_PORT || 22 }}
           command_timeout: 25m
-          envs: DOMAIN,LETSENCRYPT_EMAIL,MTLS,WA_HUMAN_VERIFY_TOKEN,WA_HUMAN_APP_SECRET,WA_HUMAN_ACCESS_TOKEN,WA_HUMAN_PHONE_NUMBER_ID,WA_AGENT_VERIFY_TOKEN,WA_AGENT_APP_SECRET,WA_AGENT_ACCESS_TOKEN,WA_AGENT_PHONE_NUMBER_ID,GRAPH_API_VERSION,TRANSCRIBE_API_KEY,LLM_BASE_URL,LLM_API_KEY,LLM_MODEL
+          envs: DOMAIN,LETSENCRYPT_EMAIL,MTLS,ADMIN_PASSWORD,WA_HUMAN_VERIFY_TOKEN,WA_HUMAN_APP_SECRET,WA_HUMAN_ACCESS_TOKEN,WA_HUMAN_PHONE_NUMBER_ID,WA_AGENT_VERIFY_TOKEN,WA_AGENT_APP_SECRET,WA_AGENT_ACCESS_TOKEN,WA_AGENT_PHONE_NUMBER_ID,GRAPH_API_VERSION,TRANSCRIBE_API_KEY,LLM_BASE_URL,LLM_API_KEY,LLM_MODEL
           script: |
             set -euo pipefail
             DEPLOY_PATH="${{ secrets.DEPLOY_PATH }}"
@@ -123,6 +125,7 @@ jobs:
             set_kv DOMAIN "${DOMAIN:-}"
             set_kv LETSENCRYPT_EMAIL "${LETSENCRYPT_EMAIL:-}"
             set_kv MTLS "${MTLS:-}"
+            set_kv ADMIN_PASSWORD "${ADMIN_PASSWORD:-}"
             set_kv WA_HUMAN_VERIFY_TOKEN "${WA_HUMAN_VERIFY_TOKEN:-}"
             set_kv WA_HUMAN_APP_SECRET "${WA_HUMAN_APP_SECRET:-}"
             set_kv WA_HUMAN_ACCESS_TOKEN "${WA_HUMAN_ACCESS_TOKEN:-}"

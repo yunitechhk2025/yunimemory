@@ -1,0 +1,172 @@
+// Read-only viewer for the stored conversations, served at /admin.
+import { createHash, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import express from "express";
+import { config } from "./config.ts";
+import { pool } from "./db.ts";
+
+const page = await readFile(new URL("./admin.html", import.meta.url), "utf8");
+
+function digest(value: string): Buffer {
+  return createHash("sha256").update(value).digest();
+}
+
+function isAuthorized(header: string | undefined): boolean {
+  if (!header?.startsWith("Basic ")) return false;
+  const decoded = Buffer.from(header.slice(6), "base64").toString("utf8");
+  const password = decoded.slice(decoded.indexOf(":") + 1);
+  return timingSafeEqual(digest(password), digest(config.adminPassword));
+}
+
+function limit(value: unknown, fallback: number, max: number): number {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, max) : fallback;
+}
+
+export const admin = express.Router();
+
+admin.use((req, res, next) => {
+  if (!config.adminPassword) {
+    res.sendStatus(404);
+    return;
+  }
+  res.set("X-Robots-Tag", "noindex, nofollow");
+  res.set("Cache-Control", "no-store");
+  if (!isAuthorized(req.get("authorization"))) {
+    res.set("WWW-Authenticate", 'Basic realm="yunimemory", charset="UTF-8"');
+    res.sendStatus(401);
+    return;
+  }
+  next();
+});
+
+admin.get("/", (_req, res) => {
+  res.set(
+    "Content-Security-Policy",
+    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'",
+  );
+  res.type("html").send(page);
+});
+
+admin.get("/api/stats", async (_req, res) => {
+  const { rows } = await pool.query(`
+    SELECT
+      (SELECT count(*) FROM contacts)::int AS contacts,
+      (SELECT count(*) FROM conversations)::int AS conversations,
+      (SELECT count(*) FROM messages)::int AS messages,
+      (SELECT count(*) FROM webhook_events)::int AS events,
+      (SELECT count(*) FROM webhook_events WHERE processed_at IS NULL AND error IS NULL)::int AS events_pending,
+      (SELECT count(*) FROM webhook_events WHERE error IS NOT NULL)::int AS events_failed,
+      (SELECT count(*) FROM media WHERE status = 'failed')::int AS media_failed,
+      (SELECT count(*) FROM agent_runs)::int AS agent_runs,
+      (SELECT count(*) FROM agent_runs WHERE status = 'failed')::int AS agent_runs_failed
+  `);
+  res.json(rows[0]);
+});
+
+admin.get("/api/conversations", async (req, res) => {
+  const channel = req.query.channel === "human" || req.query.channel === "agent" ? req.query.channel : null;
+  const q = typeof req.query.q === "string" && req.query.q.trim() ? `%${req.query.q.trim()}%` : null;
+  const { rows } = await pool.query(
+    `SELECT cv.id, cv.channel, cv.business_display_number, cv.last_message_at,
+            c.wa_id, c.profile_name,
+            (SELECT count(*) FROM messages m WHERE m.conversation_id = cv.id)::int AS message_count,
+            last.content AS last_content, last.type AS last_type, last.direction AS last_direction
+     FROM conversations cv
+     JOIN contacts c ON c.id = cv.contact_id
+     LEFT JOIN LATERAL (
+       SELECT content, type, direction FROM ai_messages
+       WHERE conversation_id = cv.id
+       ORDER BY sent_at DESC, message_id DESC
+       LIMIT 1
+     ) last ON true
+     WHERE ($1::text IS NULL OR cv.channel = $1)
+       AND ($2::text IS NULL
+            OR c.wa_id ILIKE $2
+            OR c.profile_name ILIKE $2
+            OR EXISTS (SELECT 1 FROM ai_messages a WHERE a.conversation_id = cv.id AND a.content ILIKE $2))
+     ORDER BY cv.last_message_at DESC NULLS LAST, cv.id DESC
+     LIMIT $3`,
+    [channel, q, limit(req.query.limit, 200, 1000)],
+  );
+  res.json(rows);
+});
+
+admin.get("/api/conversations/:id/messages", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) {
+    res.sendStatus(400);
+    return;
+  }
+  const { rows } = await pool.query(
+    `SELECT * FROM (
+       SELECT a.message_id, a.direction, a.type, a.sent_at, a.content, a.content_source,
+              a.transcript_language, a.sender_type, a.reply_to_wa_message_id,
+              m.wa_message_id, m.source,
+              md.id AS media_id, md.kind AS media_kind, md.mime_type AS media_mime, md.status AS media_status,
+              md.error AS media_error,
+              (SELECT s.status FROM message_status_events s
+               WHERE s.wa_message_id = m.wa_message_id
+               ORDER BY s.occurred_at DESC LIMIT 1) AS delivery_status
+       FROM ai_messages a
+       JOIN messages m ON m.id = a.message_id
+       LEFT JOIN media md ON md.message_id = a.message_id
+       WHERE a.conversation_id = $1
+       ORDER BY a.sent_at DESC, a.message_id DESC
+       LIMIT $2
+     ) recent
+     ORDER BY sent_at, message_id`,
+    [id, limit(req.query.limit, 500, 5000)],
+  );
+  res.json(rows);
+});
+
+admin.get("/api/messages/:id/raw", async (req, res) => {
+  const { rows } = await pool.query("SELECT raw FROM messages WHERE id = $1", [Number(req.params.id) || 0]);
+  if (!rows[0]) {
+    res.sendStatus(404);
+    return;
+  }
+  res.json(rows[0].raw);
+});
+
+admin.get("/api/events", async (req, res) => {
+  const failedOnly = req.query.failed === "1";
+  const { rows } = await pool.query(
+    `SELECT id, received_at, channel, processed_at, error, payload
+     FROM webhook_events
+     WHERE NOT $1 OR error IS NOT NULL
+     ORDER BY id DESC
+     LIMIT $2`,
+    [failedOnly, limit(req.query.limit, 100, 500)],
+  );
+  res.json(rows);
+});
+
+admin.get("/api/agent-runs", async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT r.id, r.conversation_id, r.status, r.model, r.output, r.error, r.latency_ms,
+            r.created_at, r.finished_at, c.wa_id, c.profile_name
+     FROM agent_runs r
+     JOIN conversations cv ON cv.id = r.conversation_id
+     JOIN contacts c ON c.id = cv.contact_id
+     ORDER BY r.id DESC
+     LIMIT $1`,
+    [limit(req.query.limit, 100, 500)],
+  );
+  res.json(rows);
+});
+
+admin.get("/media/:id", async (req, res) => {
+  const { rows } = await pool.query(
+    "SELECT storage_path, mime_type FROM media WHERE id = $1 AND status = 'stored'",
+    [Number(req.params.id) || 0],
+  );
+  if (!rows[0]?.storage_path) {
+    res.sendStatus(404);
+    return;
+  }
+  if (rows[0].mime_type) res.type(rows[0].mime_type.split(";")[0]);
+  res.sendFile(rows[0].storage_path, { root: path.resolve(config.mediaDir), dotfiles: "deny" });
+});

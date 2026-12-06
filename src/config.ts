@@ -53,6 +53,8 @@ export const config = {
   } as Record<ChannelName, ChannelConfig | undefined>,
   graphUrl: graphVersion ? `${graphBase}/${graphVersion}` : graphBase,
   mediaDir: process.env.MEDIA_DIR || "./data/media",
+  /** Empty disables the /admin viewer entirely. */
+  adminPassword: process.env.ADMIN_PASSWORD || "",
   transcribe: {
     baseUrl: (process.env.TRANSCRIBE_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, ""),
     apiKey: process.env.TRANSCRIBE_API_KEY || "",

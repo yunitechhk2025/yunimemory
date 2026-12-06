@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yuni Memory</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #fff; --border: #e3e5e8; --text: #1d2129; --muted: #6b7280;
+    --accent: #0f766e; --in: #fff; --out: #d9fdd3; --agent: #e0ecff; --danger: #b91c1c; --warn: #b45309;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang HK", "Microsoft JhengHei", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; }
+  nav { display: flex; gap: 4px; }
+  nav button { border: 0; background: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; color: var(--muted); }
+  nav button.active { background: var(--accent); color: #fff; }
+  .stats { display: flex; gap: 14px; margin-left: auto; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+  .stats b { color: var(--text); }
+  .stats .bad b { color: var(--danger); }
+  main { flex: 1; min-height: 0; display: flex; }
+  .view { flex: 1; min-height: 0; display: none; }
+  .view.active { display: flex; }
+
+  #chats aside { width: 340px; border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .filters { padding: 10px; display: flex; gap: 6px; border-bottom: 1px solid var(--border); }
+  .filters input, .filters select { font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+  .filters input { flex: 1; min-width: 0; }
+  #convList { overflow-y: auto; flex: 1; }
+  .conv { padding: 10px 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .conv:hover { background: #f8fafb; }
+  .conv.active { background: #e6f4f1; }
+  .conv .top { display: flex; justify-content: space-between; gap: 8px; }
+  .conv .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conv .time { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .conv .preview { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; background: #eef0f3; color: var(--muted); margin-right: 4px; vertical-align: 1px; }
+  .tag.human { background: #fef3c7; color: #92400e; }
+  .tag.agent { background: #dbeafe; color: #1e40af; }
+
+  #thread { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #threadHead { padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); min-height: 52px; }
+  #threadHead .sub { color: var(--muted); font-size: 12px; }
+  #messages { flex: 1; overflow-y: auto; padding: 16px; background: #efeae2; }
+  .empty { color: var(--muted); text-align: center; margin-top: 60px; }
+  .day { text-align: center; margin: 14px 0 8px; }
+  .day span { background: #fff; color: var(--muted); font-size: 12px; padding: 2px 10px; border-radius: 8px; }
+  .msg { display: flex; margin: 4px 0; }
+  .msg.outbound { justify-content: flex-end; }
+  .bubble { max-width: min(560px, 75%); padding: 6px 10px 4px; border-radius: 8px; background: var(--in); box-shadow: 0 1px 1px rgba(0,0,0,.08); white-space: pre-wrap; word-wrap: break-word; }
+  .msg.outbound .bubble { background: var(--out); }
+  .msg.outbound.agent .bubble { background: var(--agent); }
+  .bubble .who { font-size: 11px; font-weight: 600; color: var(--accent); margin-bottom: 2px; }
+  .bubble .meta { font-size: 11px; color: var(--muted); text-align: right; margin-top: 2px; }
+  .bubble .meta a { color: inherit; }
+  .bubble img, .bubble video { max-width: 100%; max-height: 320px; border-radius: 6px; display: block; margin: 2px 0; }
+  .bubble audio { width: 260px; max-width: 100%; display: block; margin: 2px 0; }
+  .bubble .note { font-size: 12px; color: var(--muted); font-style: italic; }
+  .bubble .transcript { font-size: 11px; color: var(--muted); }
+  .bubble .err { font-size: 12px; color: var(--danger); }
+
+  .tablewrap { flex: 1; overflow: auto; padding: 16px; }
+  .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border); }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; font-size: 13px; }
+  th { background: #fafbfc; font-weight: 600; position: sticky; top: 0; }
+  td.wrap { white-space: pre-wrap; word-break: break-word; max-width: 520px; }
+  .ok { color: var(--accent); } .fail { color: var(--danger); } .pending { color: var(--warn); }
+  details summary { cursor: pointer; color: var(--accent); }
+  pre { margin: 6px 0 0; max-height: 360px; overflow: auto; background: #f6f8fa; padding: 8px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+  button.link { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; }
+
+  @media (max-width: 760px) {
+    #chats aside { width: 100%; }
+    #chats.open aside { display: none; }
+    #chats:not(.open) #thread { display: none; }
+    #back { display: inline; }
+  }
+  #back { display: none; margin-right: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Yuni Memory</h1>
+  <nav>
+    <button data-view="chats" class="active">Chats</button>
+    <button data-view="events">Webhook events</button>
+    <button data-view="runs">Agent runs</button>
+  </nav>
+  <div class="stats" id="stats"></div>
+</header>
+<main>
+  <section class="view active" id="chats">
+    <aside>
+      <div class="filters">
+        <input id="search" type="search" placeholder="Search name, number, text…">
+        <select id="channel">
+          <option value="">All</option>
+          <option value="human">Human</option>
+          <option value="agent">Agent</option>
+        </select>
+      </div>
+      <div id="convList"></div>
+    </aside>
+    <div id="thread">
+      <div id="threadHead"><span class="sub">Select a conversation</span></div>
+      <div id="messages"><div class="empty">No conversation selected</div></div>
+    </div>
+  </section>
+
+  <section class="view" id="events">
+    <div class="tablewrap">
+      <div class="toolbar">
+        <label><input type="checkbox" id="failedOnly"> Failed only</label>
+      </div>
+      <table>
+        <thead><tr><th>ID</th><th>Received</th><th>Channel</th><th>Status</th><th>Payload</th></tr></thead>
+        <tbody id="eventRows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="view" id="runs">
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>ID</th><th>Created</th><th>Contact</th><th>Status</th><th>Model</th><th>Latency</th><th>Output / error</th></tr></thead>
+        <tbody id="runRows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+const state = { view: "chats", conversationId: null, conversations: [] };
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value == null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child == null || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+async function api(path) {
+  const res = await fetch("/admin/api/" + path, { credentials: "same-origin" });
+  if (!res.ok) throw new Error(path + ": HTTP " + res.status);
+  return res.json();
+}
+
+const fmtTime = (iso) => iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+const fmtDate = (iso) => iso ? new Date(iso).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" }) : "";
+const fmtFull = (iso) => iso ? new Date(iso).toLocaleString() : "";
+function fmtShort(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return d.toDateString() === new Date().toDateString() ? fmtTime(iso) : d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+const contactName = (row) => row.profile_name || (row.wa_id ? "+" + row.wa_id : "Unknown");
+
+async function loadStats() {
+  const s = await api("stats");
+  const item = (label, value, bad) => el("span", { class: bad && value ? "bad" : "" }, label + " ", el("b", {}, value));
+  document.getElementById("stats").replaceChildren(
+    item("Contacts", s.contacts),
+    item("Conversations", s.conversations),
+    item("Messages", s.messages),
+    item("Pending events", s.events_pending),
+    item("Failed events", s.events_failed, true),
+    item("Failed media", s.media_failed, true),
+    item("Failed agent runs", s.agent_runs_failed, true),
+  );
+}
+
+async function loadConversations() {
+  const params = new URLSearchParams();
+  const q = document.getElementById("search").value.trim();
+  const channel = document.getElementById("channel").value;
+  if (q) params.set("q", q);
+  if (channel) params.set("channel", channel);
+  state.conversations = await api("conversations?" + params);
+  const list = document.getElementById("convList");
+  if (!state.conversations.length) {
+    list.replaceChildren(el("div", { class: "empty" }, "No conversations"));
+    return;
+  }
+  list.replaceChildren(...state.conversations.map((c) => {
+    const preview = c.last_content || (c.last_type ? "[" + c.last_type + "]" : "");
+    return el("div", {
+      class: "conv" + (c.id === state.conversationId ? " active" : ""),
+      onclick: () => openConversation(c.id),
+    },
+      el("div", { class: "top" },
+        el("span", { class: "name" }, contactName(c)),
+        el("span", { class: "time" }, fmtShort(c.last_message_at)),
+      ),
+      el("div", { class: "preview" },
+        c.channel ? el("span", { class: "tag " + c.channel }, c.channel) : null,
+        c.last_direction === "outbound" ? "↪ " : "",
+        preview,
+      ),
+    );
+  }));
+}
+
+function senderLabel(m) {
+  if (m.direction === "inbound") return null;
+  if (m.sender_type === "agent") return "AI agent";
+  if (m.sender_type === "staff") return "Staff";
+  return "Business";
+}
+
+function renderMedia(m) {
+  const parts = [];
+  const src = m.media_id ? "/admin/media/" + m.media_id : null;
+  if (m.media_id && m.media_status === "stored") {
+    if (m.media_kind === "image" || m.media_kind === "sticker") parts.push(el("a", { href: src, target: "_blank" }, el("img", { src, loading: "lazy", alt: m.media_kind })));
+    else if (m.media_kind === "audio") parts.push(el("audio", { src, controls: true, preload: "none" }));
+    else if (m.media_kind === "video") parts.push(el("video", { src, controls: true, preload: "none" }));
+    else parts.push(el("a", { href: src, target: "_blank" }, "📎 Open " + (m.media_kind || "file")));
+  } else if (m.media_id) {
+    parts.push(el("div", { class: "note" }, "[" + m.media_kind + " — " + m.media_status + "]"));
+    if (m.media_error) parts.push(el("div", { class: "err" }, m.media_error));
+  } else if (!m.content) {
+    parts.push(el("div", { class: "note" }, "[" + m.type + "]"));
+  }
+  return parts;
+}
+
+async function openConversation(id) {
+  state.conversationId = id;
+  document.getElementById("chats").classList.add("open");
+  for (const node of document.querySelectorAll(".conv")) node.classList.remove("active");
+  const idx = state.conversations.findIndex((c) => c.id === id);
+  if (idx >= 0) document.querySelectorAll(".conv")[idx]?.classList.add("active");
+  await loadMessages(true);
+}
+
+async function loadMessages(scrollToEnd) {
+  const id = state.conversationId;
+  if (id == null) return;
+  const conv = state.conversations.find((c) => c.id === id);
+  const box = document.getElementById("messages");
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const rows = await api("conversations/" + id + "/messages");
+  if (id !== state.conversationId) return;
+
+  if (conv) {
+    document.getElementById("threadHead").replaceChildren(
+      el("button", { id: "back", class: "link", onclick: () => document.getElementById("chats").classList.remove("open") }, "← Back"),
+      el("b", {}, contactName(conv)), " ",
+      conv.channel ? el("span", { class: "tag " + conv.channel }, conv.channel) : null,
+      el("div", { class: "sub" },
+        "+" + conv.wa_id,
+        conv.business_display_number ? " · to " + conv.business_display_number : "",
+        " · " + conv.message_count + " messages"),
+    );
+  }
+
+  const signature = id + ":" + JSON.stringify(rows.map((m) => [m.message_id, m.content, m.media_status, m.delivery_status]));
+  if (!scrollToEnd && signature === state.signature) return;
+  state.signature = signature;
+  if (!rows.length) {
+    box.replaceChildren(el("div", { class: "empty" }, "No messages"));
+    return;
+  }
+  const nodes = [];
+  let lastDay = null;
+  for (const m of rows) {
+    const day = fmtDate(m.sent_at);
+    if (day !== lastDay) {
+      nodes.push(el("div", { class: "day" }, el("span", {}, day)));
+      lastDay = day;
+    }
+    const who = senderLabel(m);
+    const rawLink = el("button", { class: "link", title: "Show raw JSON", onclick: async (e) => {
+      const bubble = e.target.closest(".bubble");
+      const existing = bubble.querySelector("pre");
+      if (existing) { existing.remove(); return; }
+      bubble.append(el("pre", {}, JSON.stringify(await api("messages/" + m.message_id + "/raw"), null, 2)));
+    } }, "{ }");
+    nodes.push(el("div", { class: "msg " + m.direction + (m.sender_type === "agent" ? " agent" : "") },
+      el("div", { class: "bubble" },
+        who ? el("div", { class: "who" }, who) : null,
+        renderMedia(m),
+        m.content ? el("div", {}, m.content) : null,
+        m.content_source === "transcript" ? el("div", { class: "transcript" }, "🎙 transcript" + (m.transcript_language ? " (" + m.transcript_language + ")" : "")) : null,
+        el("div", { class: "meta", title: fmtFull(m.sent_at) },
+          fmtTime(m.sent_at),
+          m.delivery_status ? " · " + m.delivery_status : "",
+          " ", rawLink),
+      ),
+    ));
+  }
+  box.replaceChildren(...nodes);
+  if (scrollToEnd || nearBottom) box.scrollTop = box.scrollHeight;
+}
+
+async function loadEvents() {
+  const failed = document.getElementById("failedOnly").checked;
+  const rows = await api("events" + (failed ? "?failed=1" : ""));
+  document.getElementById("eventRows").replaceChildren(...rows.map((e) => {
+    const status = e.error ? el("span", { class: "fail" }, "failed") : e.processed_at ? el("span", { class: "ok" }, "processed") : el("span", { class: "pending" }, "pending");
+    return el("tr", {},
+      el("td", {}, e.id),
+      el("td", {}, fmtFull(e.received_at)),
+      el("td", {}, e.channel ? el("span", { class: "tag " + e.channel }, e.channel) : "—"),
+      el("td", {}, status, e.error ? el("div", { class: "fail" }, e.error) : null),
+      el("td", { class: "wrap" }, el("details", {}, el("summary", {}, "payload"), el("pre", {}, JSON.stringify(e.payload, null, 2)))),
+    );
+  }));
+  if (!rows.length) document.getElementById("eventRows").replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "empty" }, "No events")));
+}
+
+async function loadRuns() {
+  const rows = await api("agent-runs");
+  document.getElementById("runRows").replaceChildren(...rows.map((r) => el("tr", {},
+    el("td", {}, r.id),
+    el("td", {}, fmtFull(r.created_at)),
+    el("td", {}, el("button", { class: "link", onclick: () => { switchView("chats"); openConversation(r.conversation_id); } }, contactName(r))),
+    el("td", {}, el("span", { class: r.status === "replied" ? "ok" : r.status === "failed" ? "fail" : "pending" }, r.status)),
+    el("td", {}, r.model || "—"),
+    el("td", {}, r.latency_ms != null ? r.latency_ms + " ms" : "—"),
+    el("td", { class: "wrap" }, r.error ? el("span", { class: "fail" }, r.error) : (r.output || "")),
+  )));
+  if (!rows.length) document.getElementById("runRows").replaceChildren(el("tr", {}, el("td", { colspan: 7, class: "empty" }, "No agent runs")));
+}
+
+function switchView(view) {
+  state.view = view;
+  for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b.dataset.view === view);
+  for (const v of document.querySelectorAll(".view")) v.classList.toggle("active", v.id === view);
+  refresh();
+}
+
+async function refresh() {
+  try {
+    await loadStats();
+    if (state.view === "chats") { await loadConversations(); await loadMessages(false); }
+    if (state.view === "events") await loadEvents();
+    if (state.view === "runs") await loadRuns();
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => switchView(b.dataset.view));
+let searchTimer;
+document.getElementById("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadConversations, 250); });
+document.getElementById("channel").addEventListener("change", loadConversations);
+document.getElementById("failedOnly").addEventListener("change", loadEvents);
+
+refresh();
+setInterval(() => {
+  if (document.hidden) return;
+  if (state.view === "chats") refresh();
+  else loadStats().catch(console.error);
+}, 10000);
+</script>
+</body>
+</html>

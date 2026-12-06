@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import express from "express";
+import { admin } from "./admin.ts";
 import { config, type ChannelConfig } from "./config.ts";
 import { applySchema, pool } from "./db.ts";
 import { kick, runWorker } from "./worker.ts";
@@ -21,6 +22,8 @@ app.get("/health", async (_req, res) => {
   await pool.query("SELECT 1");
   res.json({ ok: true });
 });
+
+app.use("/admin", admin);
 
 // Meta calls this once when you register the webhook URL.
 app.get("/webhook/:channel", (req, res) => {
