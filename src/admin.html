@@ -150,7 +150,8 @@ function el(tag, attrs, ...children) {
 }
 
 async function api(path) {
-  const res = await fetch("/admin/api/" + path, { credentials: "same-origin" });
+  // location.origin drops user:pass@, which fetch() refuses in URLs.
+  const res = await fetch(location.origin + "/admin/api/" + path, { credentials: "same-origin" });
   if (!res.ok) throw new Error(path + ": HTTP " + res.status);
   return res.json();
 }
@@ -219,7 +220,7 @@ function senderLabel(m) {
 
 function renderMedia(m) {
   const parts = [];
-  const src = m.media_id ? "/admin/media/" + m.media_id : null;
+  const src = m.media_id ? location.origin + "/admin/media/" + m.media_id : null;
   if (m.media_id && m.media_status === "stored") {
     if (m.media_kind === "image" || m.media_kind === "sticker") parts.push(el("a", { href: src, target: "_blank" }, el("img", { src, loading: "lazy", alt: m.media_kind })));
     else if (m.media_kind === "audio") parts.push(el("audio", { src, controls: true, preload: "none" }));
