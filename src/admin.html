@@ -113,6 +113,7 @@
     <div class="tablewrap">
       <div class="toolbar">
         <label><input type="checkbox" id="failedOnly"> Failed only</label>
+        <button id="retryAll">Retry all failed</button>
       </div>
       <table>
         <thead><tr><th>ID</th><th>Received</th><th>Channel</th><th>Status</th><th>Payload</th></tr></thead>
@@ -154,6 +155,18 @@ async function api(path) {
   const res = await fetch(location.origin + "/admin/api/" + path, { credentials: "same-origin" });
   if (!res.ok) throw new Error(path + ": HTTP " + res.status);
   return res.json();
+}
+
+async function post(path) {
+  const res = await fetch(location.origin + "/admin/api/" + path, { method: "POST", credentials: "same-origin", headers: { "X-Requested-With": "yunimemory" } });
+  if (!res.ok) throw new Error(path + ": HTTP " + res.status);
+  return res.json();
+}
+
+async function retryEvents(path) {
+  try { await post(path); } catch (err) { alert(err.message); }
+  await loadStats().catch(console.error);
+  await loadEvents().catch(console.error);
 }
 
 const fmtTime = (iso) => iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
@@ -313,7 +326,9 @@ async function loadEvents() {
       el("td", {}, e.id),
       el("td", {}, fmtFull(e.received_at)),
       el("td", {}, e.channel ? el("span", { class: "tag " + e.channel }, e.channel) : "—"),
-      el("td", {}, status, e.error ? el("div", { class: "fail" }, e.error) : null),
+      el("td", {}, status,
+        e.error && !e.processed_at ? [" ", el("button", { class: "link", onclick: () => retryEvents("events/" + e.id + "/retry") }, "Retry")] : null,
+        e.error ? el("div", { class: "fail" }, e.error) : null),
       el("td", { class: "wrap" }, el("details", {}, el("summary", {}, "payload"), el("pre", {}, JSON.stringify(e.payload, null, 2)))),
     );
   }));
@@ -329,7 +344,11 @@ async function loadRuns() {
     el("td", {}, el("span", { class: r.status === "replied" ? "ok" : r.status === "failed" ? "fail" : "pending" }, r.status)),
     el("td", {}, r.model || "—"),
     el("td", {}, r.latency_ms != null ? r.latency_ms + " ms" : "—"),
-    el("td", { class: "wrap" }, r.error ? el("span", { class: "fail" }, r.error) : (r.output || "")),
+    el("td", { class: "wrap" },
+      r.error ? el("div", { class: "fail" }, r.error) : null,
+      r.output || "",
+      r.input ? el("details", {}, el("summary", {}, "prompt (" + r.input.length + " messages)"),
+        r.input.map((p) => el("pre", {}, p.role + ":\n" + p.content))) : null),
   )));
   if (!rows.length) document.getElementById("runRows").replaceChildren(el("tr", {}, el("td", { colspan: 7, class: "empty" }, "No agent runs")));
 }
@@ -357,6 +376,7 @@ let searchTimer;
 document.getElementById("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadConversations, 250); });
 document.getElementById("channel").addEventListener("change", loadConversations);
 document.getElementById("failedOnly").addEventListener("change", loadEvents);
+document.getElementById("retryAll").addEventListener("click", () => retryEvents("events/retry-failed"));
 
 refresh();
 setInterval(() => {

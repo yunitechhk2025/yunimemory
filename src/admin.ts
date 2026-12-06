@@ -1,10 +1,11 @@
-// Read-only viewer for the stored conversations, served at /admin.
+// Viewer for the stored conversations, served at /admin.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import express from "express";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
+import { kick } from "./worker.ts";
 
 const page = await readFile(new URL("./admin.html", import.meta.url), "utf8");
 
@@ -144,9 +145,35 @@ admin.get("/api/events", async (req, res) => {
   res.json(rows);
 });
 
+// Browsers auto-send basic auth cross-site; a custom header forces a CORS preflight that fails.
+function requireXhr(req: express.Request, res: express.Response): boolean {
+  if (req.get("x-requested-with") === "yunimemory") return true;
+  res.sendStatus(403);
+  return false;
+}
+
+admin.post("/api/events/retry-failed", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const { rowCount } = await pool.query(
+    "UPDATE webhook_events SET error = NULL WHERE processed_at IS NULL AND error IS NOT NULL",
+  );
+  kick();
+  res.json({ retried: rowCount ?? 0 });
+});
+
+admin.post("/api/events/:id/retry", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const { rowCount } = await pool.query(
+    "UPDATE webhook_events SET error = NULL WHERE id = $1 AND processed_at IS NULL AND error IS NOT NULL",
+    [Number(req.params.id) || 0],
+  );
+  kick();
+  res.json({ retried: rowCount ?? 0 });
+});
+
 admin.get("/api/agent-runs", async (req, res) => {
   const { rows } = await pool.query(
-    `SELECT r.id, r.conversation_id, r.status, r.model, r.output, r.error, r.latency_ms,
+    `SELECT r.id, r.conversation_id, r.status, r.model, r.input, r.output, r.error, r.latency_ms,
             r.created_at, r.finished_at, c.wa_id, c.profile_name
      FROM agent_runs r
      JOIN conversations cv ON cv.id = r.conversation_id
