@@ -1,0 +1,39 @@
+name: Diagnose nginx
+on:
+  workflow_dispatch:
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: appleboy/ssh-action@v1.2.2
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          password: ${{ secrets.DEPLOY_SSH_PASSWORD }}
+          command_timeout: 2m
+          script: |
+            set -euo pipefail
+            echo '=== listeners ==='
+            ss -lptn 'sport = :80 or sport = :443 or sport = :3920' || netstat -lptn | grep -E ':80|:443|:3920' || true
+            echo '=== yunimemory site files ==='
+            ls -la /etc/nginx/sites-enabled/yunimemory-* /etc/nginx/conf.d/yunimemory-* 2>/dev/null || true
+            echo '=== site contents ==='
+            for f in /etc/nginx/sites-enabled/yunimemory-* /etc/nginx/sites-available/yunimemory-* /etc/nginx/conf.d/yunimemory-*; do
+              [[ -f "$f" ]] || continue
+              echo "--- $f ---"
+              cat "$f"
+            done
+            echo '=== server_name lines ==='
+            nginx -T 2>/dev/null | grep -E 'server_name|listen |proxy_pass' | head -80 || true
+            echo '=== local app ==='
+            curl -sS -m 3 http://127.0.0.1:3920/health || true
+            echo
+            echo '=== local host80 ==='
+            curl -sS -m 3 -H 'Host: cs.yuniagent.ai' http://127.0.0.1/health | head -c 200 || true
+            echo
+            echo '=== local host443 ==='
+            curl -skS -m 3 -H 'Host: cs.yuniagent.ai' https://127.0.0.1/health | head -c 200 || true
+            echo
+            echo '=== cert ==='
+            ls -la /etc/letsencrypt/live/cs.yuniagent.ai/ 2>/dev/null || echo 'no cert dir'
