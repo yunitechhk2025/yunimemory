@@ -193,8 +193,21 @@ compose ps
 ensure_host_routing
 
 echo "Local app health:"
-curl -fsS --retry 5 --retry-delay 2 "http://127.0.0.1:${APP_HOST_PORT}/health"
-echo
+# A just-recreated container resets the port until Node is listening.
+ok=""
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  if ok="$(curl -fsS --max-time 3 "http://127.0.0.1:${APP_HOST_PORT}/health" 2>/dev/null)"; then
+    break
+  fi
+  ok=""
+  sleep 2
+done
+if [[ -z "$ok" ]]; then
+  echo "App did not become healthy on 127.0.0.1:${APP_HOST_PORT}" >&2
+  docker logs --tail 40 yunimemory-app-1 2>&1 | grep -E 'listening|Error|error' | sed -E 's/[A-Za-z0-9+\/]{20,}/***redacted***/g' >&2 || true
+  exit 1
+fi
+echo "$ok"
 echo "Origin HTTPS health (SNI ${DOMAIN}):"
 body="$(curl -skS --resolve "${DOMAIN}:443:127.0.0.1" "https://${DOMAIN}/health")"
 echo "$body"
