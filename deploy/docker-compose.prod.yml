@@ -35,7 +35,7 @@ services:
       AGENT_SYSTEM_PROMPT_FILE: ./prompts/agent-system.md
     ports:
       # Loopback only — host nginx proxies public traffic here.
-      - "127.0.0.1:${APP_HOST_PORT:-3020}:3000"
+      - "127.0.0.1:${APP_HOST_PORT:-3920}:3000"
     volumes:
       - media:/app/data/media
     depends_on:

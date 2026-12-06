@@ -1,5 +1,5 @@
 # Installed by deploy/deploy.sh onto the host nginx (sites-available or conf.d).
-# Placeholders: __DOMAIN__  __APP_UPSTREAM__  (e.g. 127.0.0.1:3020)
+# Placeholders: __DOMAIN__  __APP_UPSTREAM__  (e.g. 127.0.0.1:3920)
 #
 # Does not replace other host vhosts (e.g. Telegram CS Agent).
 
