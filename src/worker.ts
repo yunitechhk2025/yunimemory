@@ -7,6 +7,7 @@ import { replyToAgentConversations } from "./agent.ts";
 import { config, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 import { ingestPendingEvents } from "./ingest.ts";
+import { activeTranscribe } from "./transcribe.ts";
 import { downloadMedia } from "./whatsapp.ts";
 
 const POLL_MS = 5000;
@@ -14,10 +15,12 @@ const MAX_DOWNLOAD_ATTEMPTS = 5;
 
 const EXTENSIONS: Record<string, string> = {
   "audio/ogg": "ogg",
+  "audio/opus": "ogg",
   "audio/mpeg": "mp3",
   "audio/mp4": "m4a",
   "audio/aac": "aac",
   "audio/amr": "amr",
+  "audio/webm": "webm",
   "image/jpeg": "jpg",
   "image/png": "png",
   "image/webp": "webp",
@@ -43,8 +46,17 @@ async function downloadPendingMedia(): Promise<void> {
   );
   for (const row of rows) {
     try {
-      const channel = row.channel === "human" || row.channel === "agent" ? config.channels[row.channel as ChannelName] : undefined;
-      const { data, mimeType } = await downloadMedia(channel?.accessToken ?? "", row.wa_media_id);
+      const channelName = row.channel === "human" || row.channel === "agent" ? row.channel as ChannelName : undefined;
+      const channel = channelName ? config.channels[channelName] : undefined;
+      if (!channel?.accessToken) {
+        const which = channelName === "human"
+          ? "WA_HUMAN_ACCESS_TOKEN"
+          : channelName === "agent"
+            ? "WA_AGENT_ACCESS_TOKEN"
+            : "an access token";
+        throw new Error(`No access token for the ${channelName ?? "unknown"} channel (${which} is empty); the file cannot be downloaded`);
+      }
+      const { data, mimeType } = await downloadMedia(channel.accessToken, row.wa_media_id);
       const mime = mimeType ?? row.mime_type;
       const created: Date = row.created_at;
       const relPath = path.posix.join(
@@ -76,8 +88,9 @@ async function downloadPendingMedia(): Promise<void> {
 }
 
 async function transcribePendingAudio(): Promise<void> {
-  const { apiKey, baseUrl, model } = config.transcribe;
-  if (!apiKey) return; // transcription disabled
+  const settings = await activeTranscribe();
+  if (!settings) return; // transcription disabled (no admin row and no TRANSCRIBE_API_KEY)
+  const { apiKey, baseUrl, model } = settings;
 
   const { rows } = await pool.query(
     `SELECT md.id, md.storage_path, md.mime_type FROM media md
@@ -90,21 +103,23 @@ async function transcribePendingAudio(): Promise<void> {
     try {
       const data = await readFile(path.join(config.mediaDir, row.storage_path));
       const form = new FormData();
-      form.append("file", new Blob([data], { type: baseMime(row.mime_type) }), path.basename(row.storage_path));
+      form.append("file", new Blob([data], { type: baseMime(row.mime_type) || "application/octet-stream" }), path.basename(row.storage_path));
       form.append("model", model);
       form.append("response_format", "json");
       const res = await fetch(`${baseUrl}/audio/transcriptions`, {
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}` },
         body: form,
+        signal: AbortSignal.timeout(120_000),
       });
-      if (!res.ok) throw new Error(`Transcription failed: ${res.status} ${await res.text()}`);
+      if (!res.ok) throw new Error(`Transcription failed: ${res.status} ${(await res.text()).slice(0, 300)}`);
       const result = (await res.json()) as { text?: string; language?: string };
-      if (typeof result.text !== "string") throw new Error("Transcription response had no text");
+      const text = result.text?.trim();
+      if (!text) throw new Error("Transcription response had no text");
       await pool.query(
         `INSERT INTO transcripts (media_id, model, language, text) VALUES ($1, $2, $3, $4)
          ON CONFLICT (media_id, model) DO NOTHING`,
-        [row.id, model, result.language ?? null, result.text],
+        [row.id, model, result.language ?? null, text],
       );
     } catch (err) {
       await pool.query(

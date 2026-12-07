@@ -60,6 +60,9 @@
   .bubble .transcript { font-size: 11px; color: var(--muted); }
   .bubble .err { font-size: 12px; color: var(--danger); }
 
+  .sub { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
+  .card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--panel); margin-top: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 6px; }
   .tablewrap { flex: 1; overflow: auto; padding: 16px; }
   .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
   table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border); }
@@ -141,6 +144,20 @@
         <thead><tr><th>Order</th><th>Provider</th><th>Model</th><th>Base URL</th><th>Key</th><th></th></tr></thead>
         <tbody id="modelRows"></tbody>
       </table>
+      <div class="card">
+        <h2>Speech to text</h2>
+        <p class="sub">Voice notes stay stored as audio. Text is added with an OpenAI-compatible <code>/audio/transcriptions</code> call (default Whisper). Saving here overrides <code>TRANSCRIBE_*</code> without a redeploy. Leave the key blank to keep the current one.</p>
+        <p class="sub">Human-number voice notes cannot be downloaded while <code>WA_HUMAN_ACCESS_TOKEN</code> is empty, so they cannot be transcribed. Agent-number notes use <code>WA_AGENT_ACCESS_TOKEN</code>.</p>
+        <form id="sttForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
+          <input id="sttBase" required placeholder="https://api.openai.com/v1" style="flex:1;min-width:240px">
+          <input id="sttModel" required placeholder="whisper-1" value="whisper-1" style="width:150px">
+          <input id="sttKey" type="password" placeholder="API key" autocomplete="off" style="width:180px">
+          <label style="display:flex;align-items:center;gap:4px;font:inherit"><input id="sttEnabled" type="checkbox" checked> Enabled</label>
+          <button type="submit">Save</button>
+          <button type="button" id="sttClear">Use environment</button>
+        </form>
+        <p class="sub" id="sttStatus" style="margin:8px 0 0"></p>
+      </div>
     </div>
   </section>
 
@@ -402,6 +419,20 @@ async function loadModels() {
   if (!rows.length) document.getElementById("modelRows").replaceChildren(el("tr", {}, el("td", { colspan: 6, class: "empty" }, "No models")));
 }
 
+async function loadTranscribe() {
+  const cfg = await api("transcribe");
+  document.getElementById("sttBase").value = cfg.baseUrl || "https://api.openai.com/v1";
+  document.getElementById("sttModel").value = cfg.model || "whisper-1";
+  document.getElementById("sttEnabled").checked = cfg.source === "none" ? true : cfg.enabled;
+  document.getElementById("sttKey").value = "";
+  document.getElementById("sttKey").placeholder = cfg.keyHint ? "Leave blank to keep " + cfg.keyHint : "API key";
+  const where = cfg.source === "admin" ? "Saved in admin" : cfg.source === "env" ? "Using TRANSCRIBE_* from the server environment" : "Not configured";
+  const key = cfg.keyHint ? " · key " + cfg.keyHint : "";
+  const on = cfg.source === "none" ? "" : cfg.enabled ? " · on" : " · off";
+  document.getElementById("sttStatus").textContent = where + key + on + (cfg.source === "env" ? ". Saving here overrides it." : cfg.source === "none" ? ". Voice notes stay as audio until a key is saved." : ".");
+  document.getElementById("sttClear").hidden = cfg.source !== "admin";
+}
+
 async function loadRuns() {
   const rows = await api("agent-runs");
   document.getElementById("runRows").replaceChildren(...rows.map((r) => el("tr", {},
@@ -433,7 +464,7 @@ async function refresh() {
     if (state.view === "chats") { await loadConversations(); await loadMessages(false); }
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
-    if (state.view === "models") await loadModels();
+    if (state.view === "models") { await loadModels(); await loadTranscribe(); }
   } catch (err) {
     console.error(err);
   }
@@ -462,6 +493,28 @@ document.getElementById("modelForm").addEventListener("submit", async (e) => {
   }
 });
 applyProviderPreset();
+document.getElementById("sttForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await post("transcribe", {
+      baseUrl: document.getElementById("sttBase").value.trim(),
+      model: document.getElementById("sttModel").value.trim(),
+      apiKey: document.getElementById("sttKey").value.trim(),
+      enabled: document.getElementById("sttEnabled").checked,
+    });
+    await loadTranscribe();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+document.getElementById("sttClear").addEventListener("click", async () => {
+  try {
+    await del("transcribe");
+    await loadTranscribe();
+  } catch (err) {
+    alert(err.message);
+  }
+});
 document.getElementById("retryAll").addEventListener("click", () => retryEvents("events/retry-failed"));
 
 refresh();

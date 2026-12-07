@@ -128,6 +128,17 @@ CREATE TABLE IF NOT EXISTS llm_routes (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- 10) Speech-to-text settings saved from /admin. One row. When present, it
+--     overrides env TRANSCRIBE_*. api_key stays server-side; the viewer shows a hint.
+CREATE TABLE IF NOT EXISTS transcribe_config (
+  id         int PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  base_url   text NOT NULL,
+  model      text NOT NULL,
+  api_key    text NOT NULL DEFAULT '',
+  enabled    boolean NOT NULL DEFAULT true,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- What AI jobs should read: one row per message with a single `content`
 -- column, whether the customer typed it or said it.
 CREATE OR REPLACE VIEW ai_messages AS

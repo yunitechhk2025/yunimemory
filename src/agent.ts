@@ -2,6 +2,7 @@
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import { completeChat, type ChatMessage } from "./llm.ts";
+import { activeTranscribe } from "./transcribe.ts";
 import { sendText } from "./whatsapp.ts";
 
 const WHATSAPP_TEXT_LIMIT = 4096;
@@ -17,8 +18,7 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 /** True while a voice note in the batch is still being downloaded or transcribed. */
-async function audioStillProcessing(conversationId: string, afterId: string): Promise<boolean> {
-  const transcribing = Boolean(config.transcribe.apiKey);
+async function audioStillProcessing(conversationId: string, afterId: string, transcribing: boolean): Promise<boolean> {
   const { rowCount } = await pool.query(
     `SELECT 1 FROM messages m JOIN media md ON md.message_id = m.id
      WHERE m.conversation_id = $1 AND m.direction = 'inbound' AND m.id > $2 AND md.kind = 'audio'
@@ -84,9 +84,10 @@ async function answer(run: {
   afterId: string;
   triggerMessageId: string;
   lastInboundAt: Date;
+  transcribing: boolean;
 }): Promise<void> {
   const channel = config.channels.agent!;
-  if (await audioStillProcessing(run.conversationId, run.afterId)) return;
+  if (await audioStillProcessing(run.conversationId, run.afterId, run.transcribing)) return;
 
   // Claiming the trigger message guarantees at most one reply per batch,
   // even if Meta redelivers the webhook or the worker is restarted.
@@ -159,6 +160,7 @@ async function answer(run: {
 export async function replyToAgentConversations(): Promise<void> {
   const phoneNumberId = config.channels.agent?.phoneNumberId;
   if (!phoneNumberId) return;
+  const transcribing = (await activeTranscribe()) !== null;
   // Matching the number too: never reply to customers of any other business number.
   const { rows } = await pool.query(
     `SELECT cv.id AS conversation_id, c.wa_id, p.after_id,
@@ -183,6 +185,7 @@ export async function replyToAgentConversations(): Promise<void> {
       afterId: row.after_id,
       triggerMessageId: row.trigger_message_id,
       lastInboundAt: row.last_inbound_at,
+      transcribing,
     });
   }
 }
