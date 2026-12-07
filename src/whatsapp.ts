@@ -25,10 +25,29 @@ export async function sendText(
   to: string,
   body: string,
 ): Promise<{ waMessageId: string; request: object }> {
+  return send(channel, { messaging_product: "whatsapp", recipient_type: "individual", to, type: "text", text: { body } });
+}
+
+/** Emoji reaction shown on the customer's own message bubble. */
+export async function sendReaction(
+  channel: ChannelConfig,
+  to: string,
+  waMessageId: string,
+  emoji: string,
+): Promise<void> {
+  await send(channel, {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to,
+    type: "reaction",
+    reaction: { message_id: waMessageId, emoji },
+  });
+}
+
+async function send(channel: ChannelConfig, request: object): Promise<{ waMessageId: string; request: object }> {
   if (!channel.accessToken || !channel.phoneNumberId) {
     throw new Error(`Channel ${channel.name} needs an access token and phone number ID to send`);
   }
-  const request = { messaging_product: "whatsapp", recipient_type: "individual", to, type: "text", text: { body } };
   const res = await fetch(`${config.graphUrl}/${channel.phoneNumberId}/messages`, {
     method: "POST",
     headers: { Authorization: `Bearer ${channel.accessToken}`, "content-type": "application/json" },

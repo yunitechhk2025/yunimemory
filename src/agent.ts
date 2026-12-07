@@ -1,10 +1,11 @@
 // Answers users on the agent WhatsApp number with an LLM.
-import { config } from "./config.ts";
+import { config, type ChannelConfig } from "./config.ts";
 import { pool } from "./db.ts";
 import { completeChat, type ChatMessage } from "./llm.ts";
 import { transcriptionEnabled } from "./transcribe.ts";
-import { sendText } from "./whatsapp.ts";
+import { sendReaction, sendText } from "./whatsapp.ts";
 
+const ACK_EMOJI = "👌";
 const WHATSAPP_TEXT_LIMIT = 4096;
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -78,6 +79,16 @@ async function humanChannelContext(conversationId: string, upToMessageId: string
   );
 }
 
+/** 👌 on the customer's latest message so they know a reply is coming. Never blocks the reply. */
+async function acknowledge(channel: ChannelConfig, waId: string, triggerMessageId: string, runId: string): Promise<void> {
+  try {
+    const { rows } = await pool.query("SELECT wa_message_id FROM messages WHERE id = $1", [triggerMessageId]);
+    if (rows[0]?.wa_message_id) await sendReaction(channel, waId, rows[0].wa_message_id, ACK_EMOJI);
+  } catch (err) {
+    console.error(`agent run ${runId} could not send ${ACK_EMOJI} reaction:`, err);
+  }
+}
+
 async function answer(run: {
   conversationId: string;
   waId: string;
@@ -108,6 +119,8 @@ async function answer(run: {
     );
     return;
   }
+
+  await acknowledge(channel, run.waId, run.triggerMessageId, runId);
 
   const prompt = await buildPrompt(run.conversationId, run.triggerMessageId);
   let reply: string;
