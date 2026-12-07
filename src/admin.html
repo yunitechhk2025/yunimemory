@@ -101,6 +101,7 @@
     <button data-view="events">Webhook events</button>
     <button data-view="runs">Agent runs</button>
     <button data-view="models">Models</button>
+    <button data-view="google">Boss &amp; Google</button>
   </nav>
   <div class="stats" id="stats"></div>
 </header>
@@ -175,6 +176,45 @@
           <button type="button" id="sttClear">Use environment</button>
         </form>
         <p class="sub" id="sttStatus" style="margin:8px 0 0"></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" id="google">
+    <div class="tablewrap">
+      <div class="card" style="margin-top:0">
+        <h2>Boss numbers</h2>
+        <p class="sub">Only these WhatsApp numbers can use the Google Drive tools when they message the agent number. Customers never get them.</p>
+        <form id="bossForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
+          <input id="bossNumber" required placeholder="+852 5123 4567" style="width:200px">
+          <input id="bossLabel" placeholder="Name (optional)" style="width:200px">
+          <button type="submit">Add number</button>
+        </form>
+        <table style="margin-top:10px">
+          <thead><tr><th>Number</th><th>Name</th><th>WhatsApp name</th><th>Added</th><th></th></tr></thead>
+          <tbody id="bossRows"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Google account</h2>
+        <p class="sub" id="googleStatus">Loading…</p>
+        <div class="toolbar">
+          <a id="googleConnect" href="/admin/google/connect"><button type="button">Connect Google</button></a>
+          <button type="button" id="googleTest">Test Drive</button>
+          <button type="button" id="googleDisconnect">Disconnect</button>
+        </div>
+        <div id="googleTestResult" class="sub"></div>
+        <details style="margin-top:10px">
+          <summary>Google OAuth client (one-time setup)</summary>
+          <p class="sub" style="margin-top:8px">In Google Cloud Console: enable the <b>Google Drive API</b> and <b>Google Sheets API</b>, set up the OAuth consent screen, then create an OAuth client of type <b>Web application</b> with this authorized redirect URI:</p>
+          <pre id="googleRedirect"></pre>
+          <form id="googleForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent;margin-top:8px">
+            <input id="googleClientId" required placeholder="Client ID (…apps.googleusercontent.com)" style="flex:1;min-width:280px">
+            <input id="googleClientSecret" type="password" placeholder="Client secret" autocomplete="off" style="width:220px">
+            <button type="submit">Save</button>
+          </form>
+        </details>
       </div>
     </div>
   </section>
@@ -618,6 +658,42 @@ async function loadRuns() {
   if (!rows.length) document.getElementById("runRows").replaceChildren(el("tr", {}, el("td", { colspan: 7, class: "empty" }, "No agent runs")));
 }
 
+async function loadBoss() {
+  const rows = await api("boss");
+  const body = document.getElementById("bossRows");
+  body.replaceChildren(...rows.map((r) => el("tr", {},
+    el("td", {}, "+" + r.wa_id),
+    el("td", {}, r.label || ""),
+    el("td", {}, r.profile_name || "—"),
+    el("td", {}, new Date(r.created_at).toLocaleString()),
+    el("td", {}, el("button", { class: "link", onclick: async () => {
+      if (!confirm("Remove +" + r.wa_id + " from boss numbers?")) return;
+      try { await del("boss/" + r.wa_id); await loadBoss(); } catch (err) { alert(err.message); }
+    } }, "Remove")),
+  )));
+  if (!rows.length) body.replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "empty" }, "No boss numbers yet")));
+}
+
+async function loadGoogle() {
+  const g = await api("google");
+  document.getElementById("googleRedirect").textContent = location.origin + "/admin/google/callback";
+  document.getElementById("googleClientId").value = g.clientId || "";
+  document.getElementById("googleClientSecret").value = "";
+  document.getElementById("googleClientSecret").placeholder = g.secretHint ? "Leave blank to keep " + g.secretHint : "Client secret";
+  const status = document.getElementById("googleStatus");
+  if (g.connected) {
+    status.replaceChildren(el("b", { class: "ok" }, "✓ Connected"), " as " + (g.email || "unknown") + (g.connectedAt ? " since " + new Date(g.connectedAt).toLocaleString() : ""));
+  } else if (g.clientId) {
+    status.replaceChildren(el("b", { class: "pending" }, "Not connected."), " Click Connect Google and sign in with the boss's Google account.");
+  } else {
+    status.replaceChildren(el("b", { class: "fail" }, "Not set up."), " Open the OAuth client section below first.");
+  }
+  document.getElementById("googleConnect").hidden = !g.clientId;
+  document.getElementById("googleTest").hidden = !g.connected;
+  document.getElementById("googleDisconnect").hidden = !g.connected;
+  document.querySelector("#google details").open = !g.clientId;
+}
+
 function switchView(view) {
   state.view = view;
   for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b.dataset.view === view);
@@ -632,6 +708,7 @@ async function refresh() {
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
     if (state.view === "models") { await loadModels(); await loadTranscribe(); }
+    if (state.view === "google") { await loadBoss(); await loadGoogle(); }
   } catch (err) {
     console.error(err);
   }
@@ -705,8 +782,52 @@ document.getElementById("sttClear").addEventListener("click", async () => {
 document.getElementById("retryAll").addEventListener("click", () => retryEvents("events/retry-failed"));
 document.getElementById("checkModels").addEventListener("click", checkModels);
 installModelDrag();
+document.getElementById("bossForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await post("boss", {
+      number: document.getElementById("bossNumber").value,
+      label: document.getElementById("bossLabel").value,
+    });
+    document.getElementById("bossNumber").value = "";
+    document.getElementById("bossLabel").value = "";
+    await loadBoss();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+document.getElementById("googleForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await post("google/client", {
+      clientId: document.getElementById("googleClientId").value.trim(),
+      clientSecret: document.getElementById("googleClientSecret").value.trim(),
+    });
+    await loadGoogle();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+document.getElementById("googleDisconnect").addEventListener("click", async () => {
+  if (!confirm("Disconnect Google? The agent will stop reading Drive files.")) return;
+  try { await post("google/disconnect"); await loadGoogle(); } catch (err) { alert(err.message); }
+});
+document.getElementById("googleTest").addEventListener("click", async () => {
+  const out = document.getElementById("googleTestResult");
+  out.textContent = "Reading Drive…";
+  try {
+    const r = await post("google/test");
+    if (!r.ok) { out.replaceChildren(el("span", { class: "err" }, "✗ " + r.error)); return; }
+    out.replaceChildren(el("b", { class: "ok" }, "✓ Drive works. Latest files:"),
+      el("ul", {}, ...r.files.map((f) => el("li", {}, f.name + (f.modifiedTime ? " · " + f.modifiedTime.slice(0, 10) : "")))));
+  } catch (err) {
+    out.replaceChildren(el("span", { class: "err" }, "✗ " + err.message));
+  }
+});
 
-refresh();
+const initialView = new URLSearchParams(location.search).get("view");
+if (initialView && document.getElementById(initialView)?.classList.contains("view")) switchView(initialView);
+else refresh();
 setInterval(() => {
   if (document.hidden) return;
   if (state.view === "chats") refresh();

@@ -8,9 +8,25 @@ const TIMEOUT_MS = 60_000;
 export const GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
 
 export interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
 }
+
+interface ToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+export interface Tools {
+  definitions: object[];
+  run: (name: string, args: Record<string, unknown>) => Promise<string>;
+}
+
+const MAX_TOOL_ROUNDS = 6;
+const MAX_TOOL_RESULT = 50_000;
 
 interface Route {
   model: string;
@@ -93,14 +109,22 @@ export async function listRoutes(): Promise<ListedRoute[]> {
   return routes;
 }
 
-/** First model that answers wins. Later routes are fallbacks. */
-export async function completeChat(messages: ChatMessage[]): Promise<{ text: string; model: string }> {
+/**
+ * First model that answers wins. Later routes are fallbacks. With tools, the
+ * model may call them for a few rounds; `messages` is the full exchange, tool calls included.
+ */
+export async function completeChat(
+  messages: ChatMessage[],
+  tools?: Tools,
+): Promise<{ text: string; model: string; messages: ChatMessage[] }> {
   const routes = await enabledRoutes();
   if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
   const errors: string[] = [];
   for (const route of routes) {
     try {
-      return { text: await callOne(route, messages), model: route.model };
+      if (!tools) return { text: await callOne(route, messages), model: route.model, messages };
+      const exchange = [...messages];
+      return { text: await runWithTools(route, exchange, tools), model: route.model, messages: exchange };
     } catch (err) {
       errors.push(`${route.model}: ${err instanceof Error ? err.message : String(err)}`);
       console.error(`LLM ${route.model} failed:`, err);
@@ -269,17 +293,68 @@ async function enabledRoutes(): Promise<Route[]> {
 }
 
 async function callOne(route: Route, messages: ChatMessage[]): Promise<string> {
+  const content = messageText((await request(route, messages)).content);
+  if (!content) throw new Error("response had no content");
+  return content;
+}
+
+async function runWithTools(route: Route, exchange: ChatMessage[], tools: Tools): Promise<string> {
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const message = await request(route, exchange, tools.definitions);
+    const calls = message.tool_calls ?? [];
+    if (calls.length === 0) {
+      const content = messageText(message.content);
+      if (!content) throw new Error("response had no content");
+      return content;
+    }
+    // Pushed as returned: Gemini needs its thought signatures echoed back.
+    exchange.push(message);
+    for (const call of calls) {
+      exchange.push({ role: "tool", tool_call_id: call.id, content: await runTool(tools, call) });
+    }
+  }
+  const content = messageText((await request(route, exchange, tools.definitions, "none")).content);
+  if (!content) throw new Error("response had no content after tool calls");
+  return content;
+}
+
+async function runTool(tools: Tools, call: ToolCall): Promise<string> {
+  let args: Record<string, unknown> = {};
+  try {
+    args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
+  } catch {
+    return "Error: tool arguments were not valid JSON.";
+  }
+  try {
+    return (await tools.run(call.function.name, args)).slice(0, MAX_TOOL_RESULT);
+  } catch (err) {
+    console.error(`tool ${call.function.name} failed:`, err);
+    return `Error: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500);
+  }
+}
+
+async function request(
+  route: Route,
+  messages: ChatMessage[],
+  tools?: object[],
+  toolChoice?: "none",
+): Promise<ChatMessage> {
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${route.apiKey}`, "content-type": "application/json" },
-    body: JSON.stringify({ model: route.model, messages }),
+    body: JSON.stringify({
+      model: route.model,
+      messages,
+      ...(tools?.length ? { tools } : {}),
+      ...(tools?.length && toolChoice ? { tool_choice: toolChoice } : {}),
+    }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
-  const result = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-  const content = result.choices?.[0]?.message?.content?.trim();
-  if (!content) throw new Error("response had no content");
-  return content;
+  const result = (await res.json()) as { choices?: { message?: ChatMessage }[] };
+  const message = result.choices?.[0]?.message;
+  if (!message) throw new Error("response had no message");
+  return { ...message, role: "assistant" };
 }
 
 function hint(key: string): string {

@@ -1,7 +1,8 @@
 // Answers users on the agent WhatsApp number with an LLM.
 import { config, type ChannelConfig } from "./config.ts";
 import { pool } from "./db.ts";
-import { completeChat, type ChatMessage } from "./llm.ts";
+import { DRIVE_TOOLS, googleConnected, runDriveTool } from "./google.ts";
+import { completeChat, type ChatMessage, type Tools } from "./llm.ts";
 import { transcriptionEnabled } from "./transcribe.ts";
 import { markReadWithTyping, sendReaction, sendText } from "./whatsapp.ts";
 
@@ -79,6 +80,25 @@ async function humanChannelContext(conversationId: string, upToMessageId: string
   );
 }
 
+const BOSS_INSTRUCTIONS =
+  "你现在是在和老板本人对话，不是客户。用老板使用的语言回答（老板讲廣東話就用廣東話）。" +
+  "你可以使用 Google Drive 工具：drive_search 搜索文件、drive_list_folder 列出文件夹、" +
+  "drive_read_file 读取 Google Docs / Sheets / Slides / PDF / Word / Excel 的内容。" +
+  "只有老板的问题需要查看他的文件时才调用工具，不要乱搜。读取文件后根据内容简洁回答，并说明来自哪个文件。" +
+  "找到多个可能的文件时，先列出来问老板要哪一个。工具出错时如实告诉老板。";
+
+const BOSS_NOT_CONNECTED =
+  "你现在是在和老板本人对话，不是客户。Google 账号还没有连接，所以你现在无法查看他的 Google Drive 文件。" +
+  "如果老板要求查文件，告诉他先在后台 /admin 的「Boss & Google」页面连接 Google。";
+
+/** Drive tools and instructions when this WhatsApp number is listed as a boss number in /admin. */
+async function bossAccess(waId: string): Promise<{ instructions: string; tools?: Tools } | null> {
+  const { rowCount } = await pool.query("SELECT 1 FROM boss_numbers WHERE wa_id = $1", [waId]);
+  if (!rowCount) return null;
+  if (!(await googleConnected())) return { instructions: BOSS_NOT_CONNECTED };
+  return { instructions: BOSS_INSTRUCTIONS, tools: { definitions: DRIVE_TOOLS, run: runDriveTool } };
+}
+
 /**
  * Blue ticks, "typing…" and 👌 on the customer's latest message, sent in parallel
  * so they know a reply is coming. Failures are logged and never stop the reply.
@@ -133,14 +153,17 @@ async function answer(run: {
 
   const acknowledged = acknowledge(channel, run.waId, run.triggerMessageId, runId);
 
-  const prompt = await buildPrompt(run.conversationId, run.triggerMessageId);
+  let prompt = await buildPrompt(run.conversationId, run.triggerMessageId);
+  const boss = await bossAccess(run.waId);
+  if (boss) prompt.splice(1, 0, { role: "system", content: boss.instructions });
   let reply: string;
   let usedModel: string | null = null;
   let llmError: string | null = null;
   try {
-    const result = await completeChat(prompt);
+    const result = await completeChat(prompt, boss?.tools);
     reply = result.text;
     usedModel = result.model;
+    prompt = result.messages;
   } catch (err) {
     llmError = String(err);
     reply = config.agent.fallbackReply;

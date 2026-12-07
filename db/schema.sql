@@ -147,6 +147,26 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value int NOT NULL
 );
 
+-- 12) WhatsApp numbers (digits with country code, like wa_id) that may use the
+--     boss-only Google tools on the agent number. Managed in /admin.
+CREATE TABLE IF NOT EXISTS boss_numbers (
+  wa_id      text PRIMARY KEY CHECK (wa_id ~ '^[0-9]{6,20}$'),
+  label      text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- 13) The boss's Google account. One row. OAuth client from Google Cloud plus the
+--     refresh token from "Connect Google" in /admin. Secrets never leave the server.
+CREATE TABLE IF NOT EXISTS google_account (
+  id            int PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  client_id     text NOT NULL,
+  client_secret text NOT NULL,
+  refresh_token text,
+  email         text,
+  connected_at  timestamptz,
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+
 -- What AI jobs should read: one row per message with a single `content`
 -- column, whether the customer typed it or said it.
 CREATE OR REPLACE VIEW ai_messages AS

@@ -1,10 +1,18 @@
 // Viewer for the stored conversations, served at /admin.
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import express from "express";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
+import {
+  disconnectGoogle,
+  finishGoogleAuth,
+  googleAuthUrl,
+  googleView,
+  recentDriveFiles,
+  saveGoogleClient,
+} from "./google.ts";
 import { GEMINI_OPENAI_BASE, checkAllRoutes, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
 import { kick } from "./worker.ts";
@@ -286,6 +294,113 @@ admin.delete("/api/models/:id", async (req, res) => {
   if (!requireXhr(req, res)) return;
   await pool.query("DELETE FROM llm_routes WHERE id = $1", [Number(req.params.id) || 0]);
   res.json({ ok: true });
+});
+
+admin.get("/api/boss", async (_req, res) => {
+  const { rows } = await pool.query(
+    `SELECT b.wa_id, b.label, b.created_at, c.profile_name
+     FROM boss_numbers b LEFT JOIN contacts c ON c.wa_id = b.wa_id
+     ORDER BY b.created_at`,
+  );
+  res.json(rows);
+});
+
+admin.post("/api/boss", express.json({ limit: "8kb" }), async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const waId = typeof req.body?.number === "string" ? req.body.number.replace(/\D/g, "") : "";
+  const label = typeof req.body?.label === "string" ? req.body.label.trim().slice(0, 80) : "";
+  if (!/^[0-9]{6,20}$/.test(waId)) {
+    res.status(400).json({ error: "Enter the full number with country code, e.g. +852 5123 4567." });
+    return;
+  }
+  await pool.query(
+    `INSERT INTO boss_numbers (wa_id, label) VALUES ($1, $2)
+     ON CONFLICT (wa_id) DO UPDATE SET label = EXCLUDED.label`,
+    [waId, label],
+  );
+  res.json({ ok: true, waId });
+});
+
+admin.delete("/api/boss/:waId", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  await pool.query("DELETE FROM boss_numbers WHERE wa_id = $1", [String(req.params.waId)]);
+  res.json({ ok: true });
+});
+
+admin.get("/api/google", async (_req, res) => {
+  res.json(await googleView());
+});
+
+admin.post("/api/google/client", express.json({ limit: "8kb" }), async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const clientId = typeof req.body?.clientId === "string" ? req.body.clientId.trim() : "";
+  const clientSecret = typeof req.body?.clientSecret === "string" ? req.body.clientSecret.trim() : "";
+  try {
+    await saveGoogleClient(clientId, clientSecret);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : "Invalid Google client" });
+  }
+});
+
+admin.post("/api/google/disconnect", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  await disconnectGoogle();
+  res.json({ ok: true });
+});
+
+admin.post("/api/google/test", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  try {
+    const files = await recentDriveFiles(5);
+    res.json({ ok: true, files: files.map((f) => ({ name: f.name, mimeType: f.mimeType, modifiedTime: f.modifiedTime })) });
+  } catch (err) {
+    res.json({ ok: false, error: (err instanceof Error ? err.message : String(err)).slice(0, 500) });
+  }
+});
+
+// Google sends the browser back here; it must match the redirect URI saved in Google Cloud.
+function googleRedirectUri(req: express.Request): string {
+  const host = req.get("host") ?? "";
+  const local = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
+  return `${local ? "http" : "https"}://${host}/admin/google/callback`;
+}
+
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const oauthStates = new Map<string, number>();
+
+admin.get("/google/connect", async (req, res) => {
+  const now = Date.now();
+  for (const [key, expires] of oauthStates) if (expires < now) oauthStates.delete(key);
+  const state = randomBytes(24).toString("hex");
+  oauthStates.set(state, now + OAUTH_STATE_TTL_MS);
+  try {
+    res.redirect(await googleAuthUrl(googleRedirectUri(req), state));
+  } catch (err) {
+    res.status(400).type("text").send(err instanceof Error ? err.message : "Google is not configured");
+  }
+});
+
+admin.get("/google/callback", async (req, res) => {
+  const state = typeof req.query.state === "string" ? req.query.state : "";
+  const code = typeof req.query.code === "string" ? req.query.code : "";
+  const expires = oauthStates.get(state);
+  oauthStates.delete(state);
+  if (!expires || expires < Date.now()) {
+    res.status(400).type("text").send("This Google sign-in link expired. Go back to /admin and click Connect Google again.");
+    return;
+  }
+  if (!code) {
+    const reason = typeof req.query.error === "string" ? req.query.error : "no code returned";
+    res.status(400).type("text").send(`Google sign-in was cancelled or failed: ${reason}`);
+    return;
+  }
+  try {
+    await finishGoogleAuth(code, googleRedirectUri(req));
+    res.redirect("/admin/?view=google");
+  } catch (err) {
+    res.status(502).type("text").send(err instanceof Error ? err.message : "Google sign-in failed");
+  }
 });
 
 admin.get("/api/transcribe", async (_req, res) => {
