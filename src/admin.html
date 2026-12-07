@@ -146,7 +146,7 @@
       </table>
       <div class="card">
         <h2>Speech to text</h2>
-        <p class="sub">Voice notes stay stored as audio. Text is added with an OpenAI-compatible <code>/audio/transcriptions</code> call (default Whisper). Saving here overrides <code>TRANSCRIBE_*</code> without a redeploy. Leave the key blank to keep the current one.</p>
+        <p class="sub">Voice notes stay stored as audio. An enabled Gemini model transcribes them (no separate key). If Gemini is off or that call fails, text is added with an OpenAI-compatible <code>/audio/transcriptions</code> call (default Whisper). Saving here overrides <code>TRANSCRIBE_*</code> without a redeploy. Leave the key blank to keep the current one.</p>
         <p class="sub">Human-number voice notes cannot be downloaded while <code>WA_HUMAN_ACCESS_TOKEN</code> is empty, so they cannot be transcribed. Agent-number notes use <code>WA_AGENT_ACCESS_TOKEN</code>.</p>
         <form id="sttForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
           <input id="sttBase" required placeholder="https://api.openai.com/v1" style="flex:1;min-width:240px">
@@ -291,6 +291,7 @@ function renderMedia(m) {
     else if (m.media_kind === "audio") parts.push(el("audio", { src, controls: true, preload: "none" }));
     else if (m.media_kind === "video") parts.push(el("video", { src, controls: true, preload: "none" }));
     else parts.push(el("a", { href: src, target: "_blank" }, "📎 Open " + (m.media_kind || "file")));
+    if (m.media_kind === "audio" && m.transcribe_error && m.content_source !== "transcript") parts.push(el("div", { class: "err" }, m.transcribe_error));
   } else if (m.media_id) {
     parts.push(el("div", { class: "note" }, "[" + m.media_kind + " — " + m.media_status + "]"));
     if (m.media_error) parts.push(el("div", { class: "err" }, m.media_error));
@@ -330,7 +331,7 @@ async function loadMessages(scrollToEnd) {
     );
   }
 
-  const signature = id + ":" + JSON.stringify(rows.map((m) => [m.message_id, m.content, m.media_status, m.delivery_status]));
+  const signature = id + ":" + JSON.stringify(rows.map((m) => [m.message_id, m.content, m.media_status, m.delivery_status, m.transcribe_error]));
   if (!scrollToEnd && signature === state.signature) return;
   state.signature = signature;
   if (!rows.length) {
@@ -429,10 +430,11 @@ async function loadTranscribe() {
   document.getElementById("sttEnabled").checked = cfg.source === "none" ? true : cfg.enabled;
   document.getElementById("sttKey").value = "";
   document.getElementById("sttKey").placeholder = cfg.keyHint ? "Leave blank to keep " + cfg.keyHint : "API key";
-  const where = cfg.source === "admin" ? "Saved in admin" : cfg.source === "env" ? "Using TRANSCRIBE_* from the server environment" : "Not configured";
+  const gemini = cfg.geminiModel ? "Voice notes use Gemini " + cfg.geminiModel + ". " : "No enabled Gemini model. ";
+  const where = cfg.source === "admin" ? "Whisper fallback saved in admin" : cfg.source === "env" ? "Whisper fallback from TRANSCRIBE_*" : "No Whisper fallback";
   const key = cfg.keyHint ? " · key " + cfg.keyHint : "";
   const on = cfg.source === "none" ? "" : cfg.enabled ? " · on" : " · off";
-  document.getElementById("sttStatus").textContent = where + key + on + (cfg.source === "env" ? ". Saving here overrides it." : cfg.source === "none" ? ". Voice notes stay as audio until a key is saved." : ".");
+  document.getElementById("sttStatus").textContent = gemini + where + key + on + (cfg.source === "env" ? ". Saving here overrides the environment." : ".");
   document.getElementById("sttClear").hidden = cfg.source !== "admin";
 }
 

@@ -7,7 +7,7 @@ import { replyToAgentConversations } from "./agent.ts";
 import { config, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 import { ingestPendingEvents } from "./ingest.ts";
-import { activeTranscribe } from "./transcribe.ts";
+import { transcribeAudio, transcriptionEnabled } from "./transcribe.ts";
 import { downloadMedia } from "./whatsapp.ts";
 
 const POLL_MS = 5000;
@@ -88,45 +88,36 @@ async function downloadPendingMedia(): Promise<void> {
 }
 
 async function transcribePendingAudio(): Promise<void> {
-  const settings = await activeTranscribe();
-  if (!settings) return; // transcription disabled (no admin row and no TRANSCRIBE_API_KEY)
-  const { apiKey, baseUrl, model } = settings;
+  if (!(await transcriptionEnabled())) return;
 
   const { rows } = await pool.query(
     `SELECT md.id, md.storage_path, md.mime_type FROM media md
      WHERE md.kind = 'audio' AND md.status = 'stored' AND md.transcribe_attempts < $1
-       AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.media_id = md.id AND t.model = $2)
+       AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.media_id = md.id)
      ORDER BY md.id LIMIT 5`,
-    [config.transcribe.maxAttempts, model],
+    [config.transcribe.maxAttempts],
   );
   for (const row of rows) {
     try {
       const data = await readFile(path.join(config.mediaDir, row.storage_path));
-      const form = new FormData();
-      form.append("file", new Blob([data], { type: baseMime(row.mime_type) || "application/octet-stream" }), path.basename(row.storage_path));
-      form.append("model", model);
-      form.append("response_format", "json");
-      const res = await fetch(`${baseUrl}/audio/transcriptions`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}` },
-        body: form,
-        signal: AbortSignal.timeout(120_000),
+      const result = await transcribeAudio({
+        data,
+        mime: row.mime_type,
+        filename: path.basename(row.storage_path),
       });
-      if (!res.ok) throw new Error(`Transcription failed: ${res.status} ${(await res.text()).slice(0, 300)}`);
-      const result = (await res.json()) as { text?: string; language?: string };
-      const text = result.text?.trim();
-      if (!text) throw new Error("Transcription response had no text");
       await pool.query(
         `INSERT INTO transcripts (media_id, model, language, text) VALUES ($1, $2, $3, $4)
          ON CONFLICT (media_id, model) DO NOTHING`,
-        [row.id, model, result.language ?? null, text],
+        [row.id, result.model, result.language, result.text],
       );
+      await pool.query(`UPDATE media SET transcribe_error = NULL WHERE id = $1`, [row.id]);
     } catch (err) {
+      const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
       await pool.query(
         `UPDATE media SET transcribe_attempts = transcribe_attempts + 1, transcribe_error = $2 WHERE id = $1`,
-        [row.id, String(err)],
+        [row.id, message],
       );
-      console.error(`media ${row.id} transcription failed:`, err);
+      console.error(`media ${row.id} transcription failed: ${message}`);
     }
   }
 }

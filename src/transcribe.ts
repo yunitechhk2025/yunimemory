@@ -1,6 +1,12 @@
-// Speech-to-text target. A row in transcribe_config overrides env TRANSCRIBE_*.
+// Speech-to-text target. An enabled Gemini route is used first. A row in
+// transcribe_config (or env TRANSCRIBE_*) is the Whisper-compatible fallback.
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
+import { enabledGeminiModel, transcribeWithGemini } from "./llm.ts";
 
 export interface TranscribeTarget {
   baseUrl: string;
@@ -22,7 +28,49 @@ async function storedConfig(): Promise<StoredConfig | undefined> {
   return rows[0];
 }
 
-/** Settings the worker should call. Null means transcription is off. */
+/** True when voice notes should be transcribed (Gemini route or Whisper settings). */
+export async function transcriptionEnabled(): Promise<boolean> {
+  if (await enabledGeminiModel()) return true;
+  return (await activeTranscribe()) !== null;
+}
+
+/**
+ * Transcribe one stored audio file. Gemini chat/completions (input_audio) wins.
+ * Whisper /audio/transcriptions runs when Gemini is not enabled, or when the
+ * Gemini call fails and a separate speech-to-text key is configured.
+ */
+export async function transcribeAudio(input: {
+  data: Buffer;
+  mime: string | null;
+  filename: string;
+}): Promise<{ text: string; model: string; language: string | null }> {
+  const whisper = await activeTranscribe();
+  const gemini = await enabledGeminiModel();
+  if (!gemini && !whisper) throw new Error("Transcription is not configured");
+
+  let geminiError: string | null = null;
+  if (gemini) {
+    try {
+      const prepared = await audioForGemini(input.data, input.mime);
+      const result = await transcribeWithGemini(prepared.data, prepared.format);
+      return { text: result.text, model: result.model, language: null };
+    } catch (err) {
+      geminiError = (err instanceof Error ? err.message : String(err)).slice(0, 300);
+      console.error(`Gemini transcription failed: ${geminiError}`);
+      if (!whisper) throw new Error(geminiError);
+    }
+  }
+
+  if (!whisper) throw new Error(geminiError ?? "Transcription is not configured");
+  try {
+    return await whisperTranscribe(whisper, input);
+  } catch (err) {
+    const message = redact(err instanceof Error ? err.message : String(err), whisper.apiKey).slice(0, 300);
+    throw new Error(geminiError ? `${geminiError} | ${message}` : message);
+  }
+}
+
+/** Settings the worker should call for the Whisper fallback. Null means that fallback is off. */
 export async function activeTranscribe(): Promise<TranscribeTarget | null> {
   const row = await storedConfig();
   if (row) {
@@ -53,7 +101,9 @@ export async function transcribeView(): Promise<{
   enabled: boolean;
   keyHint: string;
   source: "admin" | "env" | "none";
+  geminiModel: string | null;
 }> {
+  const geminiModel = await enabledGeminiModel();
   const row = await storedConfig();
   if (row) {
     const apiKey = String(row.api_key || "").trim();
@@ -63,6 +113,7 @@ export async function transcribeView(): Promise<{
       enabled: Boolean(row.enabled),
       keyHint: apiKey ? hint(apiKey) : "",
       source: "admin",
+      geminiModel,
     };
   }
   if (config.transcribe.apiKey) {
@@ -72,6 +123,7 @@ export async function transcribeView(): Promise<{
       enabled: true,
       keyHint: hint(config.transcribe.apiKey),
       source: "env",
+      geminiModel,
     };
   }
   return {
@@ -80,6 +132,7 @@ export async function transcribeView(): Promise<{
     enabled: false,
     keyHint: "",
     source: "none",
+    geminiModel,
   };
 }
 
@@ -132,4 +185,108 @@ export async function saveTranscribeConfig(input: {
 
 export async function clearTranscribeConfig(): Promise<void> {
   await pool.query("DELETE FROM transcribe_config WHERE id = 1");
+}
+
+function baseMime(mime: string | null | undefined): string {
+  return (mime ?? "").split(";")[0].trim().toLowerCase();
+}
+
+function redact(message: string, secret: string): string {
+  return secret ? message.split(secret).join("••••") : message;
+}
+
+// The OpenAI-compatible Gemini endpoint accepts only wav and mp3 input_audio.
+const GEMINI_DIRECT: Record<string, "wav" | "mp3"> = {
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav",
+  "audio/mp3": "mp3",
+  "audio/mpeg": "mp3",
+  "audio/mpga": "mp3",
+};
+
+const AUDIO_EXT: Record<string, string> = {
+  "audio/ogg": "ogg",
+  "audio/opus": "ogg",
+  "audio/webm": "webm",
+  "audio/mp4": "m4a",
+  "audio/aac": "aac",
+  "audio/amr": "amr",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+};
+
+async function audioForGemini(data: Buffer, mime: string | null): Promise<{ data: Buffer; format: "wav" | "mp3" }> {
+  const direct = GEMINI_DIRECT[baseMime(mime)];
+  if (direct) return { data, format: direct };
+  const wav = await toWav(data, baseMime(mime));
+  if (wav.length > 15_000_000) throw new Error("Converted audio is too large to send inline");
+  return { data: wav, format: "wav" };
+}
+
+async function toWav(data: Buffer, mime: string): Promise<Buffer> {
+  if (data.length === 0) throw new Error("Audio file is empty");
+  const dir = await mkdtemp(path.join(tmpdir(), "yunimemory-audio-"));
+  const input = path.join(dir, `in.${AUDIO_EXT[mime] ?? "bin"}`);
+  const output = path.join(dir, "out.wav");
+  try {
+    await writeFile(input, data);
+    await runFfmpeg(input, output);
+    return await readFile(output);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+function runFfmpeg(input: string, output: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn("ffmpeg", [
+      "-nostdin", "-hide_banner", "-loglevel", "error",
+      "-y", "-i", input,
+      "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+      output,
+    ], { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 300) stderr += chunk.toString("utf8");
+    });
+    proc.on("error", (err) => reject(err));
+    proc.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`ffmpeg exited ${code}: ${stderr.trim().slice(0, 300)}`));
+    });
+  });
+}
+
+async function whisperTranscribe(target: TranscribeTarget, input: {
+  data: Buffer;
+  mime: string | null;
+  filename: string;
+}): Promise<{ text: string; model: string; language: string | null }> {
+  const bytes = new Uint8Array(input.data.byteLength);
+  bytes.set(input.data);
+  const form = new FormData();
+  form.append(
+    "file",
+    new Blob([bytes], { type: baseMime(input.mime) || "application/octet-stream" }),
+    input.filename,
+  );
+  form.append("model", target.model);
+  form.append("response_format", "json");
+  const res = await fetch(`${target.baseUrl}/audio/transcriptions`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${target.apiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(120_000),
+  });
+  if (!res.ok) {
+    const body = (await res.text()).slice(0, 300).split(target.apiKey).join("••••");
+    throw new Error(`Transcription failed: ${res.status} ${body}`);
+  }
+  const result = (await res.json()) as { text?: string; language?: string };
+  const text = result.text?.trim();
+  if (!text) throw new Error("Transcription response had no text");
+  return { text, model: target.model, language: result.language ?? null };
 }

@@ -108,7 +108,7 @@ admin.get("/api/conversations/:id/messages", async (req, res) => {
               a.transcript_language, a.sender_type, a.reply_to_wa_message_id,
               m.wa_message_id, m.source,
               md.id AS media_id, md.kind AS media_kind, md.mime_type AS media_mime, md.status AS media_status,
-              md.error AS media_error,
+              md.error AS media_error, md.transcribe_error, md.transcribe_attempts,
               (SELECT s.status FROM message_status_events s
                WHERE s.wa_message_id = m.wa_message_id
                ORDER BY s.occurred_at DESC LIMIT 1) AS delivery_status

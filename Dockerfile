@@ -3,6 +3,9 @@ FROM node:22.23-alpine
 ENV NODE_ENV=production
 WORKDIR /app
 
+# WhatsApp voice notes are ogg. Gemini's OpenAI-compatible audio API accepts wav and mp3.
+RUN apk add --no-cache ffmpeg
+
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 

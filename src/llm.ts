@@ -120,6 +120,64 @@ function publicError(err: unknown, secret: string): string {
   return message.slice(0, 300);
 }
 
+/** First enabled Gemini route's model, or null when voice notes should not use Gemini. */
+export async function enabledGeminiModel(): Promise<string | null> {
+  const route = await probeRoute();
+  return route?.model ?? null;
+}
+
+const TRANSCRIBE_PROMPT =
+  "Transcribe this audio verbatim. Write exactly what is spoken. " +
+  "If the speaker uses Cantonese (廣東話), keep the Cantonese wording as spoken. " +
+  "Do not translate it into Mandarin (普通話) or any other language. " +
+  "Do not add a translation, summary, labels, or commentary. Return only the transcript.";
+
+/**
+ * Official OpenAI-compatible audio input: chat/completions with input_audio.
+ * Documented formats are wav and mp3.
+ * https://ai.google.dev/gemini-api/docs/openai
+ */
+export async function transcribeWithGemini(
+  audio: Buffer,
+  format: "wav" | "mp3",
+): Promise<{ text: string; model: string }> {
+  const route = await probeRoute();
+  if (!route) throw new Error("No enabled Gemini route");
+  const res = await fetch(`${route.baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${route.apiKey}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      model: route.model,
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: TRANSCRIBE_PROMPT },
+          { type: "input_audio", input_audio: { data: audio.toString("base64"), format } },
+        ],
+      }],
+    }),
+    signal: AbortSignal.timeout(120_000),
+  });
+  if (!res.ok) {
+    const body = (await res.text()).slice(0, 300).split(route.apiKey).join("••••");
+    throw new Error(`HTTP ${res.status} ${body}`);
+  }
+  const result = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
+  const text = messageText(result.choices?.[0]?.message?.content);
+  if (!text) throw new Error("Transcription response had no text");
+  return { text, model: route.model };
+}
+
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => {
+    if (typeof part === "string") return part;
+    if (part && typeof part === "object" && "text" in part && typeof part.text === "string") return part.text;
+    return "";
+  }).join("").trim();
+}
+
 async function enabledRoutes(): Promise<Route[]> {
   const { rows } = await pool.query(
     `SELECT model, base_url, api_key FROM llm_routes

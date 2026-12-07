@@ -2,7 +2,7 @@
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import { completeChat, type ChatMessage } from "./llm.ts";
-import { activeTranscribe } from "./transcribe.ts";
+import { transcriptionEnabled } from "./transcribe.ts";
 import { sendText } from "./whatsapp.ts";
 
 const WHATSAPP_TEXT_LIMIT = 4096;
@@ -160,7 +160,7 @@ async function answer(run: {
 export async function replyToAgentConversations(): Promise<void> {
   const phoneNumberId = config.channels.agent?.phoneNumberId;
   if (!phoneNumberId) return;
-  const transcribing = (await activeTranscribe()) !== null;
+  const transcribing = await transcriptionEnabled();
   // Matching the number too: never reply to customers of any other business number.
   const { rows } = await pool.query(
     `SELECT cv.id AS conversation_id, c.wa_id, p.after_id,
