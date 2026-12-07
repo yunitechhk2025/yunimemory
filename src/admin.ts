@@ -5,6 +5,7 @@ import path from "node:path";
 import express from "express";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
+import { GEMINI_OPENAI_BASE, listRoutes } from "./llm.ts";
 import { kick } from "./worker.ts";
 
 const page = await readFile(new URL("./admin.html", import.meta.url), "utf8");
@@ -169,6 +170,52 @@ admin.post("/api/events/:id/retry", async (req, res) => {
   );
   kick();
   res.json({ retried: rowCount ?? 0 });
+});
+
+admin.get("/api/models", async (_req, res) => {
+  res.json(await listRoutes());
+});
+
+admin.post("/api/models", express.json({ limit: "32kb" }), async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const provider = req.body?.provider === "gemini" ? "gemini" : req.body?.provider === "openai" ? "openai" : null;
+  const model = typeof req.body?.model === "string" ? req.body.model.trim() : "";
+  const apiKey = typeof req.body?.apiKey === "string" ? req.body.apiKey.trim() : "";
+  let baseUrl = typeof req.body?.baseUrl === "string" ? req.body.baseUrl.trim().replace(/\/$/, "") : "";
+  if (provider === "gemini" && !baseUrl) baseUrl = GEMINI_OPENAI_BASE;
+  const priority = Number.isInteger(req.body?.priority) ? req.body.priority : 10;
+  if (!provider || !model || model.length > 120 || !apiKey || !baseUrl.startsWith("https://") || priority < 0 || priority > 1000) {
+    res.status(400).json({ error: "Need provider (gemini|openai), model, an https base URL, and an API key." });
+    return;
+  }
+  const { rows } = await pool.query(
+    `INSERT INTO llm_routes (provider, model, base_url, api_key, priority)
+     VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+    [provider, model, baseUrl, apiKey, priority],
+  );
+  res.status(201).json({ id: String(rows[0].id) });
+});
+
+admin.post("/api/models/:id", express.json({ limit: "8kb" }), async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) {
+    res.sendStatus(400);
+    return;
+  }
+  if (req.body?.enabled !== undefined) {
+    await pool.query("UPDATE llm_routes SET enabled = $2 WHERE id = $1", [id, Boolean(req.body.enabled)]);
+  }
+  if (Number.isInteger(req.body?.priority) && req.body.priority >= 0 && req.body.priority <= 1000) {
+    await pool.query("UPDATE llm_routes SET priority = $2 WHERE id = $1", [id, req.body.priority]);
+  }
+  res.json({ ok: true });
+});
+
+admin.delete("/api/models/:id", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  await pool.query("DELETE FROM llm_routes WHERE id = $1", [Number(req.params.id) || 0]);
+  res.json({ ok: true });
 });
 
 admin.get("/api/agent-runs", async (req, res) => {

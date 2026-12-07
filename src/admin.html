@@ -87,6 +87,7 @@
     <button data-view="chats" class="active">Chats</button>
     <button data-view="events">Webhook events</button>
     <button data-view="runs">Agent runs</button>
+    <button data-view="models">Models</button>
   </nav>
   <div class="stats" id="stats"></div>
 </header>
@@ -118,6 +119,27 @@
       <table>
         <thead><tr><th>ID</th><th>Received</th><th>Channel</th><th>Status</th><th>Payload</th></tr></thead>
         <tbody id="eventRows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="view" id="models">
+    <div class="tablewrap">
+      <p class="sub">The agent tries enabled models from top to bottom. If one fails, the next one answers. The env model is always the last fallback.</p>
+      <form id="modelForm" class="filters" style="flex-wrap:wrap;border:1px solid var(--border);border-radius:8px;margin-bottom:12px;background:#fff">
+        <select id="modelProvider">
+          <option value="gemini">Gemini</option>
+          <option value="openai">OpenAI-compatible</option>
+        </select>
+        <input id="modelName" required placeholder="gemini-2.5-flash" style="width:180px">
+        <input id="modelBase" required placeholder="Base URL" style="flex:1;min-width:240px">
+        <input id="modelKey" required type="password" placeholder="API key" autocomplete="off" style="width:180px">
+        <input id="modelPriority" type="number" min="0" max="1000" value="10" title="Lower runs first" style="width:70px">
+        <button type="submit">Add model</button>
+      </form>
+      <table>
+        <thead><tr><th>Order</th><th>Provider</th><th>Model</th><th>Base URL</th><th>Key</th><th></th></tr></thead>
+        <tbody id="modelRows"></tbody>
       </table>
     </div>
   </section>
@@ -157,8 +179,21 @@ async function api(path) {
   return res.json();
 }
 
-async function post(path) {
-  const res = await fetch(location.origin + "/admin/api/" + path, { method: "POST", credentials: "same-origin", headers: { "X-Requested-With": "yunimemory" } });
+async function post(path, body) {
+  const res = await fetch(location.origin + "/admin/api/" + path, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "X-Requested-With": "yunimemory", ...(body ? { "content-type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || path + ": HTTP " + res.status);
+  return res.json();
+}
+
+async function del(path) {
+  const res = await fetch(location.origin + "/admin/api/" + path, {
+    method: "DELETE", credentials: "same-origin", headers: { "X-Requested-With": "yunimemory" },
+  });
   if (!res.ok) throw new Error(path + ": HTTP " + res.status);
   return res.json();
 }
@@ -335,6 +370,38 @@ async function loadEvents() {
   if (!rows.length) document.getElementById("eventRows").replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "empty" }, "No events")));
 }
 
+const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
+
+function applyProviderPreset() {
+  const gemini = document.getElementById("modelProvider").value === "gemini";
+  const base = document.getElementById("modelBase");
+  const name = document.getElementById("modelName");
+  if (gemini) {
+    base.value = GEMINI_BASE;
+    if (!name.value || name.value === "qwen-plus") name.value = "gemini-2.5-flash";
+  } else if (base.value === GEMINI_BASE) {
+    base.value = "";
+    if (name.value === "gemini-2.5-flash") name.value = "";
+  }
+}
+
+async function loadModels() {
+  const rows = await api("models");
+  document.getElementById("modelRows").replaceChildren(...rows.map((r) => el("tr", {},
+    el("td", {}, r.source === "env" ? "last" : String(r.priority)),
+    el("td", {}, r.provider + (r.source === "env" ? " (env fallback)" : "")),
+    el("td", {}, r.model),
+    el("td", { class: "wrap" }, r.baseUrl),
+    el("td", {}, r.keyHint),
+    el("td", {}, r.source === "env" ? el("span", { class: "note" }, r.enabled ? "on" : "off") : el("span", {},
+      el("button", { class: "link", onclick: async () => { await post("models/" + r.id, { enabled: !r.enabled }); loadModels(); } }, r.enabled ? "Disable" : "Enable"),
+      " · ",
+      el("button", { class: "link", onclick: async () => { if (confirm("Remove " + r.model + "?")) { await del("models/" + r.id); loadModels(); } } }, "Remove"),
+    )),
+  )));
+  if (!rows.length) document.getElementById("modelRows").replaceChildren(el("tr", {}, el("td", { colspan: 6, class: "empty" }, "No models")));
+}
+
 async function loadRuns() {
   const rows = await api("agent-runs");
   document.getElementById("runRows").replaceChildren(...rows.map((r) => el("tr", {},
@@ -366,6 +433,7 @@ async function refresh() {
     if (state.view === "chats") { await loadConversations(); await loadMessages(false); }
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
+    if (state.view === "models") await loadModels();
   } catch (err) {
     console.error(err);
   }
@@ -376,6 +444,24 @@ let searchTimer;
 document.getElementById("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadConversations, 250); });
 document.getElementById("channel").addEventListener("change", loadConversations);
 document.getElementById("failedOnly").addEventListener("change", loadEvents);
+document.getElementById("modelProvider").addEventListener("change", applyProviderPreset);
+document.getElementById("modelForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await post("models", {
+      provider: document.getElementById("modelProvider").value,
+      model: document.getElementById("modelName").value.trim(),
+      baseUrl: document.getElementById("modelBase").value.trim(),
+      apiKey: document.getElementById("modelKey").value.trim(),
+      priority: Number(document.getElementById("modelPriority").value),
+    });
+    document.getElementById("modelKey").value = "";
+    await loadModels();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+applyProviderPreset();
 document.getElementById("retryAll").addEventListener("click", () => retryEvents("events/retry-failed"));
 
 refresh();

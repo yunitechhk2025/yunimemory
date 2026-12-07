@@ -1,11 +1,11 @@
 // Answers users on the agent WhatsApp number with an LLM.
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
+import { completeChat, type ChatMessage } from "./llm.ts";
 import { sendText } from "./whatsapp.ts";
 
 const WHATSAPP_TEXT_LIMIT = 4096;
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
-const LLM_TIMEOUT_MS = 60_000;
 
 const TYPE_LABELS: Record<string, string> = {
   audio: "一段语音",
@@ -15,27 +15,6 @@ const TYPE_LABELS: Record<string, string> = {
   sticker: "一个贴纸",
   location: "一个位置",
 };
-
-interface ChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
-}
-
-async function callLlm(messages: ChatMessage[]): Promise<string> {
-  const { baseUrl, apiKey, model } = config.agent;
-  if (!baseUrl || !apiKey) throw new Error("LLM_BASE_URL and LLM_API_KEY must be set");
-  const res = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-    body: JSON.stringify({ model, messages }),
-    signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
-  });
-  if (!res.ok) throw new Error(`LLM call failed: ${res.status} ${await res.text()}`);
-  const result = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-  const content = result.choices?.[0]?.message?.content?.trim();
-  if (!content) throw new Error("LLM response had no content");
-  return content;
-}
 
 /** True while a voice note in the batch is still being downloaded or transcribed. */
 async function audioStillProcessing(conversationId: string, afterId: string): Promise<boolean> {
@@ -115,7 +94,7 @@ async function answer(run: {
     `INSERT INTO agent_runs (conversation_id, trigger_message_id, status, model)
      VALUES ($1, $2, 'running', $3)
      ON CONFLICT (trigger_message_id) DO NOTHING RETURNING id`,
-    [run.conversationId, run.triggerMessageId, config.agent.model],
+    [run.conversationId, run.triggerMessageId, null],
   );
   if (claim.rowCount === 0) return;
   const runId = claim.rows[0].id;
@@ -131,9 +110,12 @@ async function answer(run: {
 
   const prompt = await buildPrompt(run.conversationId, run.triggerMessageId);
   let reply: string;
+  let usedModel: string | null = null;
   let llmError: string | null = null;
   try {
-    reply = await callLlm(prompt);
+    const result = await completeChat(prompt);
+    reply = result.text;
+    usedModel = result.model;
   } catch (err) {
     llmError = String(err);
     reply = config.agent.fallbackReply;
@@ -156,18 +138,18 @@ async function answer(run: {
     );
     await pool.query(
       `UPDATE agent_runs
-       SET status = $2, input = $3, output = $4, reply_message_id = $5, error = $6,
-           latency_ms = $7, finished_at = now()
+       SET status = $2, model = $3, input = $4, output = $5, reply_message_id = $6, error = $7,
+           latency_ms = $8, finished_at = now()
        WHERE id = $1`,
-      [runId, llmError ? "failed" : "replied", JSON.stringify(prompt), reply,
+      [runId, llmError ? "failed" : "replied", usedModel, JSON.stringify(prompt), reply,
        saved.rows[0]?.id ?? null, llmError, Date.now() - started],
     );
   } catch (err) {
     await pool.query(
       `UPDATE agent_runs
-       SET status = 'failed', input = $2, output = $3, error = $4, latency_ms = $5, finished_at = now()
+       SET status = 'failed', model = $2, input = $3, output = $4, error = $5, latency_ms = $6, finished_at = now()
        WHERE id = $1`,
-      [runId, JSON.stringify(prompt), reply, String(err), Date.now() - started],
+      [runId, usedModel, JSON.stringify(prompt), reply, String(err), Date.now() - started],
     );
     console.error(`agent run ${runId} could not send reply:`, err);
   }

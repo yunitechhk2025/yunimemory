@@ -115,6 +115,19 @@ CREATE TABLE IF NOT EXISTS agent_runs (
 CREATE INDEX IF NOT EXISTS agent_runs_conversation_idx
   ON agent_runs (conversation_id, trigger_message_id);
 
+-- 9) Extra LLMs the agent tries, in priority order, before the env LLM_* fallback.
+--    Added from /admin. api_key stays server-side; the viewer only shows a hint.
+CREATE TABLE IF NOT EXISTS llm_routes (
+  id         bigserial PRIMARY KEY,
+  provider   text NOT NULL CHECK (provider IN ('gemini', 'openai')),
+  model      text NOT NULL,
+  base_url   text NOT NULL,
+  api_key    text NOT NULL,
+  priority   int NOT NULL DEFAULT 10,
+  enabled    boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- What AI jobs should read: one row per message with a single `content`
 -- column, whether the customer typed it or said it.
 CREATE OR REPLACE VIEW ai_messages AS
