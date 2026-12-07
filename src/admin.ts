@@ -8,6 +8,7 @@ import { pool } from "./db.ts";
 import { GEMINI_OPENAI_BASE, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
 import { kick } from "./worker.ts";
+import { sendText } from "./whatsapp.ts";
 
 const page = await readFile(new URL("./admin.html", import.meta.url), "utf8");
 
@@ -123,6 +124,48 @@ admin.get("/api/conversations/:id/messages", async (req, res) => {
     [id, limit(req.query.limit, 500, 5000)],
   );
   res.json(rows);
+});
+
+const WHATSAPP_TEXT_LIMIT = 4096;
+
+admin.post("/api/conversations/:id/reply", express.json({ limit: "16kb" }), async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const id = Number(req.params.id);
+  const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+  if (!Number.isInteger(id) || !text || text.length > WHATSAPP_TEXT_LIMIT) {
+    res.status(400).json({ error: "Enter a message of at most 4096 characters." });
+    return;
+  }
+  const channel = config.channels.human;
+  if (!channel?.accessToken || !channel.phoneNumberId) {
+    res.status(400).json({ error: "Human number cannot send yet. Set WA_HUMAN_ACCESS_TOKEN and redeploy." });
+    return;
+  }
+  const { rows } = await pool.query(
+    `SELECT c.wa_id FROM conversations cv
+     JOIN contacts c ON c.id = cv.contact_id
+     WHERE cv.id = $1 AND cv.channel = 'human' AND cv.business_phone_number_id = $2`,
+    [id, channel.phoneNumberId],
+  );
+  if (!rows[0]) {
+    res.status(404).json({ error: "This chat is not on the human number." });
+    return;
+  }
+  try {
+    const sent = await sendText(channel, rows[0].wa_id, text);
+    await pool.query(
+      `INSERT INTO messages
+         (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
+       VALUES ($1, $2, 'outbound', 'text', $3, now(), $4, 'staff', 'admin')
+       ON CONFLICT (wa_message_id) DO NOTHING`,
+      [sent.waMessageId, id, text, JSON.stringify(sent.request)],
+    );
+    await pool.query("UPDATE conversations SET last_message_at = now() WHERE id = $1", [id]);
+    res.json({ ok: true, waMessageId: sent.waMessageId });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(502).json({ error: message.slice(0, 500) });
+  }
 });
 
 admin.get("/api/messages/:id/raw", async (req, res) => {

@@ -41,6 +41,11 @@
 
   #thread { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   #threadHead { padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); min-height: 52px; }
+  #replyForm { display: none; gap: 8px; padding: 10px; background: var(--panel); border-top: 1px solid var(--border); }
+  #replyForm.open { display: flex; }
+  #replyForm input { flex: 1; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+  #replyForm button { font: inherit; padding: 8px 14px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
+  #replyForm button:disabled { opacity: 0.6; cursor: default; }
   #threadHead .sub { color: var(--muted); font-size: 12px; }
   #messages { flex: 1; overflow-y: auto; padding: 16px; background: #efeae2; }
   .empty { color: var(--muted); text-align: center; margin-top: 60px; }
@@ -115,6 +120,10 @@
     <div id="thread">
       <div id="threadHead"><span class="sub">Select a conversation</span></div>
       <div id="messages"><div class="empty">No conversation selected</div></div>
+      <form id="replyForm">
+        <input id="replyText" maxlength="4096" placeholder="Reply as the human number…" autocomplete="off">
+        <button type="submit">Send</button>
+      </form>
     </div>
   </section>
 
@@ -324,6 +333,7 @@ async function loadMessages(scrollToEnd) {
   const rows = await api("conversations/" + id + "/messages");
   if (id !== state.conversationId) return;
 
+  document.getElementById("replyForm").classList.toggle("open", conv?.channel === "human");
   if (conv) {
     document.getElementById("threadHead").replaceChildren(
       el("button", { id: "back", class: "link", onclick: () => document.getElementById("chats").classList.remove("open") }, "← Back"),
@@ -594,6 +604,26 @@ let searchTimer;
 document.getElementById("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadConversations, 250); });
 document.getElementById("channel").addEventListener("change", loadConversations);
 document.getElementById("failedOnly").addEventListener("change", loadEvents);
+document.getElementById("replyForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = document.getElementById("replyText");
+  const text = input.value.trim();
+  const id = state.conversationId;
+  if (!text || id == null) return;
+  const button = e.target.querySelector("button");
+  button.disabled = true;
+  try {
+    await post("conversations/" + id + "/reply", { text });
+    input.value = "";
+    state.signature = "";
+    await loadConversations();
+    await loadMessages(true);
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    button.disabled = false;
+  }
+});
 document.getElementById("modelProvider").addEventListener("change", applyProviderPreset);
 document.getElementById("modelForm").addEventListener("submit", async (e) => {
   e.preventDefault();
