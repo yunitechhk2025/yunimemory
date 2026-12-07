@@ -72,6 +72,54 @@ export async function completeChat(messages: ChatMessage[]): Promise<{ text: str
   throw new Error(errors.join(" | "));
 }
 
+/** One short completion on a saved route. The API key stays in the database. */
+export async function testRoute(id?: number): Promise<{ ok: boolean; model: string; text?: string; error?: string }> {
+  const route = await probeRoute(id);
+  if (!route) {
+    return {
+      ok: false,
+      model: "",
+      error: id == null ? "No enabled Gemini route" : "Route not found",
+    };
+  }
+  try {
+    const text = await callOne(route, [{
+      role: "user",
+      content: "用廣東話用一句話介紹你自己，唔好用普通話。",
+    }]);
+    return { ok: true, model: route.model, text };
+  } catch (err) {
+    return { ok: false, model: route.model, error: publicError(err, route.apiKey) };
+  }
+}
+
+async function probeRoute(id?: number): Promise<Route | null> {
+  const { rows } = id == null
+    ? await pool.query(
+        `SELECT model, base_url, api_key FROM llm_routes
+         WHERE enabled AND provider = 'gemini'
+         ORDER BY priority, id
+         LIMIT 1`,
+      )
+    : await pool.query(
+        `SELECT model, base_url, api_key FROM llm_routes WHERE id = $1`,
+        [id],
+      );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    model: row.model as string,
+    baseUrl: String(row.base_url).replace(/\/$/, ""),
+    apiKey: row.api_key as string,
+  };
+}
+
+function publicError(err: unknown, secret: string): string {
+  let message = err instanceof Error ? err.message : String(err);
+  if (secret) message = message.split(secret).join("••••");
+  return message.slice(0, 300);
+}
+
 async function enabledRoutes(): Promise<Route[]> {
   const { rows } = await pool.query(
     `SELECT model, base_url, api_key FROM llm_routes

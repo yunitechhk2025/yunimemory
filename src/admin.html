@@ -137,7 +137,7 @@
         <input id="modelName" required placeholder="gemini-4-hydrogen" style="width:200px">
         <input id="modelBase" required placeholder="Base URL" style="flex:1;min-width:240px">
         <input id="modelKey" required type="password" placeholder="API key" autocomplete="off" style="width:180px">
-        <input id="modelPriority" type="number" min="0" max="1000" value="10" title="Lower runs first" style="width:70px">
+        <input id="modelPriority" type="number" min="0" max="1000" value="0" title="Lower runs first" style="width:70px">
         <button type="submit">Add model</button>
       </form>
       <table>
@@ -393,11 +393,14 @@ function applyProviderPreset() {
   const gemini = document.getElementById("modelProvider").value === "gemini";
   const base = document.getElementById("modelBase");
   const name = document.getElementById("modelName");
+  const priority = document.getElementById("modelPriority");
   if (gemini) {
     base.value = GEMINI_BASE;
+    priority.value = "0";
     if (!name.value || name.value === "qwen-plus" || name.value === "gemini-2.5-flash") name.value = "gemini-4-hydrogen";
   } else if (base.value === GEMINI_BASE) {
     base.value = "";
+    if (priority.value === "0") priority.value = "10";
     if (name.value === "gemini-4-hydrogen" || name.value === "gemini-2.5-flash") name.value = "";
   }
 }

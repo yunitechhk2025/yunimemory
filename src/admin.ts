@@ -5,7 +5,7 @@ import path from "node:path";
 import express from "express";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
-import { GEMINI_OPENAI_BASE, listRoutes } from "./llm.ts";
+import { GEMINI_OPENAI_BASE, listRoutes, testRoute } from "./llm.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
 import { kick } from "./worker.ts";
 
@@ -184,7 +184,7 @@ admin.post("/api/models", express.json({ limit: "32kb" }), async (req, res) => {
   const apiKey = typeof req.body?.apiKey === "string" ? req.body.apiKey.trim() : "";
   let baseUrl = typeof req.body?.baseUrl === "string" ? req.body.baseUrl.trim().replace(/\/$/, "") : "";
   if (provider === "gemini" && !baseUrl) baseUrl = GEMINI_OPENAI_BASE;
-  const priority = Number.isInteger(req.body?.priority) ? req.body.priority : 10;
+  const priority = Number.isInteger(req.body?.priority) ? req.body.priority : provider === "gemini" ? 0 : 10;
   if (!provider || !model || model.length > 120 || !apiKey || !baseUrl.startsWith("https://") || priority < 0 || priority > 1000) {
     res.status(400).json({ error: "Need provider (gemini|openai), model, an https base URL, and an API key." });
     return;
@@ -195,6 +195,17 @@ admin.post("/api/models", express.json({ limit: "32kb" }), async (req, res) => {
     [provider, model, baseUrl, apiKey, priority],
   );
   res.status(201).json({ id: String(rows[0].id) });
+});
+
+admin.post("/api/models/test", express.json({ limit: "8kb" }), async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const raw = req.body?.id;
+  const id = raw === undefined || raw === null || raw === "" ? undefined : Number(raw);
+  if (id !== undefined && !Number.isInteger(id)) {
+    res.status(400).json({ ok: false, model: "", error: "Invalid id" });
+    return;
+  }
+  res.json(await testRoute(id));
 });
 
 admin.post("/api/models/:id", express.json({ limit: "8kb" }), async (req, res) => {
