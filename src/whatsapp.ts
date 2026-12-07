@@ -44,7 +44,27 @@ export async function sendReaction(
   });
 }
 
+/**
+ * Blue ticks on this message (and every earlier one) plus "typing…".
+ * WhatsApp clears the typing indicator on the next reply or after 25 seconds.
+ */
+export async function markReadWithTyping(channel: ChannelConfig, waMessageId: string): Promise<void> {
+  await post(channel, {
+    messaging_product: "whatsapp",
+    status: "read",
+    message_id: waMessageId,
+    typing_indicator: { type: "text" },
+  });
+}
+
 async function send(channel: ChannelConfig, request: object): Promise<{ waMessageId: string; request: object }> {
+  const result = (await post(channel, request)) as { messages?: { id?: string }[] };
+  const waMessageId = result.messages?.[0]?.id;
+  if (!waMessageId) throw new Error("Send response had no message id");
+  return { waMessageId, request };
+}
+
+async function post(channel: ChannelConfig, request: object): Promise<unknown> {
   if (!channel.accessToken || !channel.phoneNumberId) {
     throw new Error(`Channel ${channel.name} needs an access token and phone number ID to send`);
   }
@@ -54,8 +74,5 @@ async function send(channel: ChannelConfig, request: object): Promise<{ waMessag
     body: JSON.stringify(request),
   });
   if (!res.ok) throw new Error(`Send failed: ${res.status} ${await res.text()}`);
-  const result = (await res.json()) as { messages?: { id?: string }[] };
-  const waMessageId = result.messages?.[0]?.id;
-  if (!waMessageId) throw new Error("Send response had no message id");
-  return { waMessageId, request };
+  return res.json();
 }

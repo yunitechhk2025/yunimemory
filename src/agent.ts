@@ -3,7 +3,7 @@ import { config, type ChannelConfig } from "./config.ts";
 import { pool } from "./db.ts";
 import { completeChat, type ChatMessage } from "./llm.ts";
 import { transcriptionEnabled } from "./transcribe.ts";
-import { sendReaction, sendText } from "./whatsapp.ts";
+import { markReadWithTyping, sendReaction, sendText } from "./whatsapp.ts";
 
 const ACK_EMOJI = "👌";
 const WHATSAPP_TEXT_LIMIT = 4096;
@@ -79,13 +79,24 @@ async function humanChannelContext(conversationId: string, upToMessageId: string
   );
 }
 
-/** 👌 on the customer's latest message so they know a reply is coming. Never blocks the reply. */
+/**
+ * Blue ticks, "typing…" and 👌 on the customer's latest message, sent in parallel
+ * so they know a reply is coming. Failures are logged and never stop the reply.
+ */
 async function acknowledge(channel: ChannelConfig, waId: string, triggerMessageId: string, runId: string): Promise<void> {
   try {
     const { rows } = await pool.query("SELECT wa_message_id FROM messages WHERE id = $1", [triggerMessageId]);
-    if (rows[0]?.wa_message_id) await sendReaction(channel, waId, rows[0].wa_message_id, ACK_EMOJI);
+    const waMessageId = rows[0]?.wa_message_id;
+    if (!waMessageId) return;
+    const results = await Promise.allSettled([
+      markReadWithTyping(channel, waMessageId),
+      sendReaction(channel, waId, waMessageId, ACK_EMOJI),
+    ]);
+    for (const r of results) {
+      if (r.status === "rejected") console.error(`agent run ${runId} acknowledgement failed:`, r.reason);
+    }
   } catch (err) {
-    console.error(`agent run ${runId} could not send ${ACK_EMOJI} reaction:`, err);
+    console.error(`agent run ${runId} acknowledgement failed:`, err);
   }
 }
 
@@ -120,7 +131,7 @@ async function answer(run: {
     return;
   }
 
-  await acknowledge(channel, run.waId, run.triggerMessageId, runId);
+  const acknowledged = acknowledge(channel, run.waId, run.triggerMessageId, runId);
 
   const prompt = await buildPrompt(run.conversationId, run.triggerMessageId);
   let reply: string;
@@ -136,6 +147,7 @@ async function answer(run: {
     console.error(`agent run ${runId} LLM call failed:`, err);
   }
   reply = reply.slice(0, WHATSAPP_TEXT_LIMIT);
+  await acknowledged;
 
   try {
     const sent = await sendText(channel, run.waId, reply);
