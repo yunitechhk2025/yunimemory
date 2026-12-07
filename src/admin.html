@@ -134,7 +134,7 @@
           <option value="gemini">Gemini</option>
           <option value="openai">OpenAI-compatible</option>
         </select>
-        <input id="modelName" required placeholder="gemini-2.5-flash" style="width:180px">
+        <input id="modelName" required placeholder="gemini-4-hydrogen" style="width:200px">
         <input id="modelBase" required placeholder="Base URL" style="flex:1;min-width:240px">
         <input id="modelKey" required type="password" placeholder="API key" autocomplete="off" style="width:180px">
         <input id="modelPriority" type="number" min="0" max="1000" value="10" title="Lower runs first" style="width:70px">
@@ -395,10 +395,10 @@ function applyProviderPreset() {
   const name = document.getElementById("modelName");
   if (gemini) {
     base.value = GEMINI_BASE;
-    if (!name.value || name.value === "qwen-plus") name.value = "gemini-2.5-flash";
+    if (!name.value || name.value === "qwen-plus" || name.value === "gemini-2.5-flash") name.value = "gemini-4-hydrogen";
   } else if (base.value === GEMINI_BASE) {
     base.value = "";
-    if (name.value === "gemini-2.5-flash") name.value = "";
+    if (name.value === "gemini-4-hydrogen" || name.value === "gemini-2.5-flash") name.value = "";
   }
 }
 
