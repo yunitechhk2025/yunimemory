@@ -82,7 +82,8 @@ async function humanChannelContext(conversationId: string, upToMessageId: string
 
 const BOSS_INSTRUCTIONS =
   "你现在是在和老板本人对话，不是客户。用老板使用的语言回答（老板讲廣東話就用廣東話）。" +
-  "你可以使用 Google Drive 工具：drive_search 搜索文件、drive_list_folder 列出文件夹、" +
+  "你可以使用 Google Drive 工具：drive_recent_files 列出最近修改的文件、drive_search 搜索文件、" +
+  "drive_list_folder 列出文件夹（\"root\" 是我的雲端硬碟最上层）、" +
   "drive_read_file 读取 Google Docs / Sheets / Slides / PDF / Word / Excel 的内容。" +
   "只有老板的问题需要查看他的文件时才调用工具，不要乱搜。读取文件后根据内容简洁回答，并说明来自哪个文件。" +
   "找到多个可能的文件时，先列出来问老板要哪一个。工具出错时如实告诉老板。";

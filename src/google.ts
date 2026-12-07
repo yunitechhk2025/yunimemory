@@ -252,7 +252,10 @@ export async function listDriveFolder(folder: string): Promise<string> {
   if (!target) return "Folder name or id is required.";
   let folderId = "";
   let folderName = target;
-  if (/^[\w-]{20,}$/.test(target)) {
+  if (/^(root|my drive|我的雲端硬碟|我的云端硬盘)$/i.test(target)) {
+    folderId = "root";
+    folderName = "My Drive";
+  } else if (/^[\w-]{20,}$/.test(target)) {
     try {
       const meta = (await google(`${DRIVE}/files/${target}?fields=id,name,mimeType&supportsAllDrives=true`)) as DriveFile;
       if (meta.mimeType === FOLDER) {
@@ -370,8 +373,19 @@ export const DRIVE_TOOLS = [
   {
     type: "function",
     function: {
+      name: "drive_recent_files",
+      description: "List the most recently modified files in the boss's Google Drive. Use for general questions like 'what is in my Drive' or 'my latest files'.",
+      parameters: {
+        type: "object",
+        properties: { limit: { type: "integer", description: "How many files, 1-30. Default 15." } },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "drive_list_folder",
-      description: "List every file in one Google Drive folder, given the folder name or id.",
+      description: "List every file in one Google Drive folder, given the folder name or id. Use \"root\" for the top level of My Drive.",
       parameters: {
         type: "object",
         properties: { folder: { type: "string", description: "Folder name or folder id" } },
@@ -397,6 +411,10 @@ export async function runDriveTool(name: string, args: Record<string, unknown>):
   const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
   switch (name) {
     case "drive_search": return searchDrive(text("query"));
+    case "drive_recent_files": {
+      const n = Number(args.limit);
+      return describe(await recentDriveFiles(Number.isInteger(n) && n >= 1 && n <= 30 ? n : 15));
+    }
     case "drive_list_folder": return listDriveFolder(text("folder"));
     case "drive_read_file": return readDriveFile(text("file_id"));
     default: return `Unknown tool ${name}`;
