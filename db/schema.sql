@@ -115,8 +115,9 @@ CREATE TABLE IF NOT EXISTS agent_runs (
 CREATE INDEX IF NOT EXISTS agent_runs_conversation_idx
   ON agent_runs (conversation_id, trigger_message_id);
 
--- 9) Extra LLMs the agent tries, in priority order, before the env LLM_* fallback.
+-- 9) Extra LLMs the agent tries, in priority order, together with the env LLM_* fallback.
 --    Added from /admin. api_key stays server-side; the viewer only shows a hint.
+--    Env order is app_settings.llm_env_priority (default 1000, so it stays last until dragged).
 CREATE TABLE IF NOT EXISTS llm_routes (
   id         bigserial PRIMARY KEY,
   provider   text NOT NULL CHECK (provider IN ('gemini', 'openai')),
@@ -137,6 +138,13 @@ CREATE TABLE IF NOT EXISTS transcribe_config (
   api_key    text NOT NULL DEFAULT '',
   enabled    boolean NOT NULL DEFAULT true,
   updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- 11) Small integer settings. llm_env_priority is the env LLM_* fallback's place
+--     in the model order. Missing key means 1000 (last until dragged in /admin).
+CREATE TABLE IF NOT EXISTS app_settings (
+  key   text PRIMARY KEY,
+  value int NOT NULL
 );
 
 -- What AI jobs should read: one row per message with a single `content`

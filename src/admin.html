@@ -416,11 +416,10 @@ async function loadModels() {
   const body = document.getElementById("modelRows");
   body.replaceChildren(...rows.map((r) => {
     const admin = r.source !== "env";
-    return el("tr", admin ? { "data-id": r.id, "data-priority": r.priority } : { "data-source": "env" },
-      el("td", { class: "handle" }, admin
-        ? el("button", { type: "button", class: "grip", title: "Drag to reorder", "aria-label": "Drag to reorder" }, "⠿")
-        : null),
-      el("td", { class: "order" }, admin ? String(r.priority) : "last"),
+    return el("tr", { "data-id": r.id, "data-priority": r.priority },
+      el("td", { class: "handle" },
+        el("button", { type: "button", class: "grip", title: "Drag to reorder", "aria-label": "Drag to reorder" }, "⠿")),
+      el("td", { class: "order" }, String(r.priority)),
       el("td", {}, r.provider + (admin ? "" : " (env fallback)")),
       el("td", {}, r.model),
       el("td", { class: "wrap" }, r.baseUrl),
@@ -432,8 +431,6 @@ async function loadModels() {
       ) : el("span", { class: "note" }, r.enabled ? "on" : "off")),
     );
   }));
-  const env = body.querySelector('tr[data-source="env"]');
-  if (env) body.appendChild(env);
   if (!rows.length) body.replaceChildren(el("tr", {}, el("td", { colspan: 7, class: "empty" }, "No models")));
 }
 
@@ -490,7 +487,6 @@ function installModelDrag() {
       const box = row.getBoundingClientRect();
       if (y < box.top + box.height / 2) { anchor = row; break; }
     }
-    if (!anchor) anchor = tbody.querySelector('tr[data-source="env"]');
     if (anchor) {
       if (drag.nextElementSibling !== anchor) tbody.insertBefore(drag, anchor);
     } else if (tbody.lastElementChild !== drag) {

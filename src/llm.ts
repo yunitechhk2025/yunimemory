@@ -1,4 +1,5 @@
-// Tries configured models in priority order. The env LLM_* settings are the last fallback.
+// Tries configured models in priority order. The env LLM_* model joins that order
+// via app_settings.llm_env_priority (default 1000, so it stays last until dragged).
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 
@@ -17,7 +18,7 @@ interface Route {
   apiKey: string;
 }
 
-export async function listRoutes(): Promise<{
+type ListedRoute = {
   id: string;
   provider: string;
   model: string;
@@ -26,12 +27,47 @@ export async function listRoutes(): Promise<{
   enabled: boolean;
   keyHint: string;
   source: "admin" | "env";
-}[]> {
-  const { rows } = await pool.query(
-    `SELECT id, provider, model, base_url, api_key, priority, enabled
-     FROM llm_routes ORDER BY priority, id`,
+};
+
+type OrderedRoute = Route & { priority: number; source: "admin" | "env" };
+
+const ENV_PRIORITY_KEY = "llm_env_priority";
+const ENV_PRIORITY_DEFAULT = 1000;
+
+function storedPriority(value: unknown): number | null {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  return Number.isInteger(n) && n >= 0 && n <= 1000 ? n : null;
+}
+
+/** Missing or invalid setting keeps the env model last, matching the old append-last order. */
+async function envLlmPriority(): Promise<number> {
+  const { rows } = await pool.query("SELECT value FROM app_settings WHERE key = $1", [ENV_PRIORITY_KEY]);
+  return storedPriority(rows[0]?.value) ?? ENV_PRIORITY_DEFAULT;
+}
+
+export async function setEnvLlmPriority(priority: number): Promise<void> {
+  await pool.query(
+    `INSERT INTO app_settings (key, value) VALUES ($1, $2)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [ENV_PRIORITY_KEY, priority],
   );
-  const admin = rows.map((row) => ({
+}
+
+/** Equal priorities keep admin routes ahead of env, so the default 1000 stays last. */
+function byRouteOrder(a: { priority: number; source: "admin" | "env" }, b: { priority: number; source: "admin" | "env" }): number {
+  return a.priority - b.priority || (a.source === "env" ? 1 : 0) - (b.source === "env" ? 1 : 0);
+}
+
+export async function listRoutes(): Promise<ListedRoute[]> {
+  const envOn = Boolean(config.agent.baseUrl && config.agent.apiKey);
+  const [{ rows }, envPriority] = await Promise.all([
+    pool.query(
+      `SELECT id, provider, model, base_url, api_key, priority, enabled
+       FROM llm_routes ORDER BY priority, id`,
+    ),
+    envOn ? envLlmPriority() : Promise.resolve(ENV_PRIORITY_DEFAULT),
+  ]);
+  const routes: ListedRoute[] = rows.map((row) => ({
     id: String(row.id),
     provider: row.provider as string,
     model: row.model as string,
@@ -41,22 +77,23 @@ export async function listRoutes(): Promise<{
     keyHint: hint(row.api_key as string),
     source: "admin" as const,
   }));
-  const env = config.agent.baseUrl && config.agent.apiKey
-    ? [{
-        id: "env",
-        provider: "env",
-        model: config.agent.model,
-        baseUrl: config.agent.baseUrl,
-        priority: 1000,
-        enabled: true,
-        keyHint: hint(config.agent.apiKey),
-        source: "env" as const,
-      }]
-    : [];
-  return [...admin, ...env];
+  if (envOn) {
+    routes.push({
+      id: "env",
+      provider: "env",
+      model: config.agent.model,
+      baseUrl: config.agent.baseUrl,
+      priority: envPriority,
+      enabled: true,
+      keyHint: hint(config.agent.apiKey),
+      source: "env",
+    });
+  }
+  routes.sort(byRouteOrder);
+  return routes;
 }
 
-/** First model that answers wins. Later routes (including the env model) are fallbacks. */
+/** First model that answers wins. Later routes are fallbacks. */
 export async function completeChat(messages: ChatMessage[]): Promise<{ text: string; model: string }> {
   const routes = await enabledRoutes();
   if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
@@ -179,18 +216,31 @@ function messageText(content: unknown): string {
 }
 
 async function enabledRoutes(): Promise<Route[]> {
-  const { rows } = await pool.query(
-    `SELECT model, base_url, api_key FROM llm_routes
-     WHERE enabled ORDER BY priority, id`,
-  );
-  const routes: Route[] = rows.map((row) => ({
-    model: row.model,
+  const envOn = Boolean(config.agent.baseUrl && config.agent.apiKey);
+  const [{ rows }, envPriority] = await Promise.all([
+    pool.query(
+      `SELECT model, base_url, api_key, priority FROM llm_routes
+       WHERE enabled ORDER BY priority, id`,
+    ),
+    envOn ? envLlmPriority() : Promise.resolve(ENV_PRIORITY_DEFAULT),
+  ]);
+  const routes: OrderedRoute[] = rows.map((row) => ({
+    model: row.model as string,
     baseUrl: String(row.base_url).replace(/\/$/, ""),
-    apiKey: row.api_key,
+    apiKey: row.api_key as string,
+    priority: row.priority as number,
+    source: "admin" as const,
   }));
-  if (config.agent.baseUrl && config.agent.apiKey) {
-    routes.push({ model: config.agent.model, baseUrl: config.agent.baseUrl, apiKey: config.agent.apiKey });
+  if (envOn) {
+    routes.push({
+      model: config.agent.model,
+      baseUrl: config.agent.baseUrl,
+      apiKey: config.agent.apiKey,
+      priority: envPriority,
+      source: "env",
+    });
   }
+  routes.sort(byRouteOrder);
   return routes;
 }
 

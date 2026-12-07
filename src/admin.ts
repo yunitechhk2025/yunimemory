@@ -5,7 +5,7 @@ import path from "node:path";
 import express from "express";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
-import { GEMINI_OPENAI_BASE, listRoutes, testRoute } from "./llm.ts";
+import { GEMINI_OPENAI_BASE, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
 import { kick } from "./worker.ts";
 
@@ -210,6 +210,16 @@ admin.post("/api/models/test", express.json({ limit: "8kb" }), async (req, res) 
 
 admin.post("/api/models/:id", express.json({ limit: "8kb" }), async (req, res) => {
   if (!requireXhr(req, res)) return;
+  if (req.params.id === "env") {
+    const priority = req.body?.priority;
+    if (!Number.isInteger(priority) || priority < 0 || priority > 1000) {
+      res.sendStatus(400);
+      return;
+    }
+    await setEnvLlmPriority(priority);
+    res.json({ ok: true });
+    return;
+  }
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) {
     res.sendStatus(400);
