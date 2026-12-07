@@ -119,15 +119,39 @@ export async function testRoute(id?: number): Promise<{ ok: boolean; model: stri
       error: id == null ? "No enabled Gemini route" : "Route not found",
     };
   }
+  return { model: route.model, ...(await probe(route)) };
+}
+
+const PROBE_PROMPT = "用廣東話用一句話介紹你自己，唔好用普通話。";
+
+async function probe(route: Route): Promise<{ ok: boolean; ms: number; text?: string; error?: string }> {
+  const started = Date.now();
   try {
-    const text = await callOne(route, [{
-      role: "user",
-      content: "用廣東話用一句話介紹你自己，唔好用普通話。",
-    }]);
-    return { ok: true, model: route.model, text };
+    const text = await callOne(route, [{ role: "user", content: PROBE_PROMPT }]);
+    return { ok: true, ms: Date.now() - started, text: text.slice(0, 300) };
   } catch (err) {
-    return { ok: false, model: route.model, error: publicError(err, route.apiKey) };
+    return { ok: false, ms: Date.now() - started, error: publicError(err, route.apiKey) };
   }
+}
+
+/** Calls every route (disabled ones too) from this server, so region blocks show up per model. */
+export async function checkAllRoutes(): Promise<{ id: string; model: string; ok: boolean; ms: number; text?: string; error?: string }[]> {
+  const { rows } = await pool.query("SELECT id, model, base_url, api_key FROM llm_routes ORDER BY priority, id");
+  const routes = rows.map((row) => ({
+    id: String(row.id),
+    model: row.model as string,
+    baseUrl: String(row.base_url).replace(/\/$/, ""),
+    apiKey: row.api_key as string,
+  }));
+  if (config.agent.baseUrl && config.agent.apiKey) {
+    routes.push({
+      id: "env",
+      model: config.agent.model,
+      baseUrl: config.agent.baseUrl.replace(/\/$/, ""),
+      apiKey: config.agent.apiKey,
+    });
+  }
+  return Promise.all(routes.map(async (route) => ({ id: route.id, model: route.model, ...(await probe(route)) })));
 }
 
 async function probeRoute(id?: number): Promise<Route | null> {

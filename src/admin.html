@@ -154,8 +154,12 @@
         <input id="modelPriority" type="number" min="0" max="1000" value="0" title="Lower runs first" style="width:70px">
         <button type="submit">Add model</button>
       </form>
+      <div class="toolbar">
+        <button type="button" id="checkModels">Check all models</button>
+        <span class="sub" id="checkStatus" style="margin:0">Sends a short Cantonese test from this server to every model, including disabled ones.</span>
+      </div>
       <table>
-        <thead><tr><th class="handle"></th><th>Order</th><th>Provider</th><th>Model</th><th>Base URL</th><th>Key</th><th></th></tr></thead>
+        <thead><tr><th class="handle"></th><th>Order</th><th>Provider</th><th>Model</th><th>Base URL</th><th>Key</th><th>Status</th><th></th></tr></thead>
         <tbody id="modelRows"></tbody>
       </table>
       <div class="card">
@@ -434,6 +438,7 @@ async function loadModels() {
       el("td", {}, r.model),
       el("td", { class: "wrap" }, r.baseUrl),
       el("td", {}, r.keyHint),
+      el("td", { class: "wrap" }, checkCell(modelChecks.get(r.id))),
       el("td", {}, admin ? el("span", {},
         el("button", { class: "link", onclick: async () => { await post("models/" + r.id, { enabled: !r.enabled }); loadModels(); } }, r.enabled ? "Disable" : "Enable"),
         " · ",
@@ -441,7 +446,40 @@ async function loadModels() {
       ) : el("span", { class: "note" }, r.enabled ? "on" : "off")),
     );
   }));
-  if (!rows.length) body.replaceChildren(el("tr", {}, el("td", { colspan: 7, class: "empty" }, "No models")));
+  if (!rows.length) body.replaceChildren(el("tr", {}, el("td", { colspan: 8, class: "empty" }, "No models")));
+}
+
+const modelChecks = new Map();
+
+function checkCell(c) {
+  if (!c) return el("span", { class: "note" }, "Not checked");
+  if (c === "running") return el("span", { class: "pending" }, "Checking…");
+  const time = (c.ms / 1000).toFixed(1) + "s";
+  if (c.ok) return el("div", {}, el("b", { class: "ok" }, "✓ Active"), " · " + time, el("div", { class: "note" }, c.text || ""));
+  const region = /location is not supported/i.test(c.error || "") ? " (blocked in this server's region)" : "";
+  return el("div", {}, el("b", { class: "fail" }, "✗ Failed" + region), " · " + time, el("div", { class: "err" }, c.error || ""));
+}
+
+async function checkModels() {
+  const button = document.getElementById("checkModels");
+  const status = document.getElementById("checkStatus");
+  button.disabled = true;
+  for (const row of document.querySelectorAll("#modelRows tr[data-id]")) modelChecks.set(row.dataset.id, "running");
+  status.textContent = "Checking every model…";
+  await loadModels();
+  try {
+    const results = await post("models/check", {});
+    modelChecks.clear();
+    for (const r of results) modelChecks.set(r.id, r);
+    const active = results.filter((r) => r.ok).length;
+    status.textContent = active + " of " + results.length + " models active · checked " + new Date().toLocaleTimeString();
+  } catch (err) {
+    modelChecks.clear();
+    status.textContent = "Check failed: " + err.message;
+  } finally {
+    button.disabled = false;
+    await loadModels().catch(() => {});
+  }
 }
 
 function modelStep(count) {
@@ -665,6 +703,7 @@ document.getElementById("sttClear").addEventListener("click", async () => {
   }
 });
 document.getElementById("retryAll").addEventListener("click", () => retryEvents("events/retry-failed"));
+document.getElementById("checkModels").addEventListener("click", checkModels);
 installModelDrag();
 
 refresh();

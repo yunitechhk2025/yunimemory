@@ -5,7 +5,7 @@ import path from "node:path";
 import express from "express";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
-import { GEMINI_OPENAI_BASE, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
+import { GEMINI_OPENAI_BASE, checkAllRoutes, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
 import { kick } from "./worker.ts";
 import { sendText } from "./whatsapp.ts";
@@ -249,6 +249,11 @@ admin.post("/api/models/test", express.json({ limit: "8kb" }), async (req, res) 
     return;
   }
   res.json(await testRoute(id));
+});
+
+admin.post("/api/models/check", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  res.json(await checkAllRoutes());
 });
 
 admin.post("/api/models/:id", express.json({ limit: "8kb" }), async (req, res) => {
