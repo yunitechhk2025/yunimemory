@@ -73,6 +73,11 @@
   details summary { cursor: pointer; color: var(--accent); }
   pre { margin: 6px 0 0; max-height: 360px; overflow: auto; background: #f6f8fa; padding: 8px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
   button.link { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; }
+  button.grip { border: 0; background: none; color: var(--muted); cursor: grab; padding: 2px 6px; font: inherit; font-size: 16px; line-height: 1; touch-action: none; user-select: none; }
+  button.grip:hover { color: var(--text); }
+  tr.dragging td { background: #e6f4f1; }
+  th.handle, td.handle { width: 28px; padding-right: 0; text-align: center; }
+  body.reordering, body.reordering * { cursor: grabbing; user-select: none; }
 
   @media (max-width: 760px) {
     #chats aside { width: 100%; }
@@ -128,7 +133,7 @@
 
   <section class="view" id="models">
     <div class="tablewrap">
-      <p class="sub">The agent tries enabled models from top to bottom. If one fails, the next one answers. The env model is always the last fallback.</p>
+      <p class="sub">The agent tries enabled models from top to bottom. Drag the handle to change that order. If one fails, the next one answers. The env model is always the last fallback.</p>
       <form id="modelForm" class="filters" style="flex-wrap:wrap;border:1px solid var(--border);border-radius:8px;margin-bottom:12px;background:#fff">
         <select id="modelProvider">
           <option value="gemini">Gemini</option>
@@ -141,7 +146,7 @@
         <button type="submit">Add model</button>
       </form>
       <table>
-        <thead><tr><th>Order</th><th>Provider</th><th>Model</th><th>Base URL</th><th>Key</th><th></th></tr></thead>
+        <thead><tr><th class="handle"></th><th>Order</th><th>Provider</th><th>Model</th><th>Base URL</th><th>Key</th><th></th></tr></thead>
         <tbody id="modelRows"></tbody>
       </table>
       <div class="card">
@@ -408,19 +413,132 @@ function applyProviderPreset() {
 
 async function loadModels() {
   const rows = await api("models");
-  document.getElementById("modelRows").replaceChildren(...rows.map((r) => el("tr", {},
-    el("td", {}, r.source === "env" ? "last" : String(r.priority)),
-    el("td", {}, r.provider + (r.source === "env" ? " (env fallback)" : "")),
-    el("td", {}, r.model),
-    el("td", { class: "wrap" }, r.baseUrl),
-    el("td", {}, r.keyHint),
-    el("td", {}, r.source === "env" ? el("span", { class: "note" }, r.enabled ? "on" : "off") : el("span", {},
-      el("button", { class: "link", onclick: async () => { await post("models/" + r.id, { enabled: !r.enabled }); loadModels(); } }, r.enabled ? "Disable" : "Enable"),
-      " · ",
-      el("button", { class: "link", onclick: async () => { if (confirm("Remove " + r.model + "?")) { await del("models/" + r.id); loadModels(); } } }, "Remove"),
-    )),
-  )));
-  if (!rows.length) document.getElementById("modelRows").replaceChildren(el("tr", {}, el("td", { colspan: 6, class: "empty" }, "No models")));
+  const body = document.getElementById("modelRows");
+  body.replaceChildren(...rows.map((r) => {
+    const admin = r.source !== "env";
+    return el("tr", admin ? { "data-id": r.id, "data-priority": r.priority } : { "data-source": "env" },
+      el("td", { class: "handle" }, admin
+        ? el("button", { type: "button", class: "grip", title: "Drag to reorder", "aria-label": "Drag to reorder" }, "⠿")
+        : null),
+      el("td", { class: "order" }, admin ? String(r.priority) : "last"),
+      el("td", {}, r.provider + (admin ? "" : " (env fallback)")),
+      el("td", {}, r.model),
+      el("td", { class: "wrap" }, r.baseUrl),
+      el("td", {}, r.keyHint),
+      el("td", {}, admin ? el("span", {},
+        el("button", { class: "link", onclick: async () => { await post("models/" + r.id, { enabled: !r.enabled }); loadModels(); } }, r.enabled ? "Disable" : "Enable"),
+        " · ",
+        el("button", { class: "link", onclick: async () => { if (confirm("Remove " + r.model + "?")) { await del("models/" + r.id); loadModels(); } } }, "Remove"),
+      ) : el("span", { class: "note" }, r.enabled ? "on" : "off")),
+    );
+  }));
+  const env = body.querySelector('tr[data-source="env"]');
+  if (env) body.appendChild(env);
+  if (!rows.length) body.replaceChildren(el("tr", {}, el("td", { colspan: 7, class: "empty" }, "No models")));
+}
+
+function modelStep(count) {
+  return count > 1 && (count - 1) * 10 > 1000 ? 1 : 10;
+}
+
+let modelSaving = false;
+let modelSaveQueued = false;
+
+async function saveModelOrder() {
+  if (modelSaving) { modelSaveQueued = true; return; }
+  modelSaving = true;
+  try {
+    while (true) {
+      modelSaveQueued = false;
+      const rows = [...document.querySelectorAll("#modelRows tr[data-id]")];
+      const step = modelStep(rows.length);
+      const updates = [];
+      rows.forEach((row, i) => {
+        const priority = i * step;
+        const cell = row.querySelector("td.order");
+        if (cell) cell.textContent = String(priority);
+        if (Number(row.dataset.priority) !== priority) updates.push({ row, priority });
+      });
+      for (const update of updates) {
+        if (modelSaveQueued) break;
+        await post("models/" + update.row.dataset.id, { priority: update.priority });
+        update.row.dataset.priority = String(update.priority);
+      }
+      if (!modelSaveQueued) break;
+    }
+  } catch (err) {
+    modelSaveQueued = false;
+    alert(err.message);
+    try { await loadModels(); } catch (reloadErr) { alert(reloadErr.message); }
+  } finally {
+    modelSaving = false;
+  }
+}
+
+function installModelDrag() {
+  const tbody = document.getElementById("modelRows");
+  let drag = null;
+  let pointerId = null;
+  let origin = "";
+
+  const ids = () => [...tbody.querySelectorAll("tr[data-id]")].map((row) => row.dataset.id).join(",");
+
+  function place(y) {
+    const rows = [...tbody.querySelectorAll("tr[data-id]")].filter((row) => row !== drag);
+    let anchor = null;
+    for (const row of rows) {
+      const box = row.getBoundingClientRect();
+      if (y < box.top + box.height / 2) { anchor = row; break; }
+    }
+    if (!anchor) anchor = tbody.querySelector('tr[data-source="env"]');
+    if (anchor) {
+      if (drag.nextElementSibling !== anchor) tbody.insertBefore(drag, anchor);
+    } else if (tbody.lastElementChild !== drag) {
+      tbody.appendChild(drag);
+    }
+  }
+
+  function clearDrag() {
+    if (!drag) return;
+    drag.classList.remove("dragging");
+    drag = null;
+    pointerId = null;
+    document.body.classList.remove("reordering");
+  }
+
+  tbody.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const grip = e.target.closest("button.grip");
+    if (!grip || !tbody.contains(grip)) return;
+    const row = grip.closest("tr[data-id]");
+    if (!row) return;
+    drag = row;
+    pointerId = e.pointerId;
+    origin = ids();
+    row.classList.add("dragging");
+    document.body.classList.add("reordering");
+    try { grip.setPointerCapture(e.pointerId); } catch { /* needs a live pointer */ }
+    e.preventDefault();
+  });
+
+  tbody.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== pointerId) return;
+    place(e.clientY);
+  });
+
+  tbody.addEventListener("pointerup", async (e) => {
+    if (!drag || e.pointerId !== pointerId) return;
+    const changed = ids() !== origin;
+    clearDrag();
+    if (changed) await saveModelOrder();
+  });
+
+  tbody.addEventListener("pointercancel", async (e) => {
+    if (!drag || e.pointerId !== pointerId) return;
+    const changed = ids() !== origin;
+    clearDrag();
+    if (changed) await loadModels().catch((err) => alert(err.message));
+  });
 }
 
 async function loadTranscribe() {
@@ -521,6 +639,7 @@ document.getElementById("sttClear").addEventListener("click", async () => {
   }
 });
 document.getElementById("retryAll").addEventListener("click", () => retryEvents("events/retry-failed"));
+installModelDrag();
 
 refresh();
 setInterval(() => {
