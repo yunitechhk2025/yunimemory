@@ -94,12 +94,12 @@ const LINKED_READ_CHARS = 12_000;
 const LINKED_LIST_CAP = 20;
 
 export const LINKED_CHAT_INSTRUCTIONS =
-  "已連結的手機（另一部 WhatsApp，不是客服號碼 +852 5361 5061）：" +
-  "只有老闆問到那部手機上的某個聊天、群組或裡面的訊息時，才用 linked_list_chats 和 linked_read_chat。不要主動翻這些聊天。\n" +
-  "linked_list_chats 列出最近的聊天：名稱、是群組還是一對一、最後訊息時間、一句預覽。" +
-  "老闆講了人名或群名時，把名稱放進 query。如果多個聊天都可能，把名稱列出來問老闆是哪一個，不要自己猜。\n" +
+  "已連結的手機（可以有多部，都不是客服號碼 +852 5361 5061）：" +
+  "只有老闆問到這些手機上的某個聊天、群組或裡面的訊息時，才用 linked_list_chats 和 linked_read_chat。不要主動翻這些聊天，也不要回覆這些訊息。\n" +
+  "linked_list_chats 列出每部已連結手機最近的聊天。每一行有 id、電話標籤、名稱、是群組還是一對一、最後訊息時間、一句預覽。" +
+  "同一個人在不同手機上是不同的聊天。老闆講了人名或群名時，把名稱放進 query。如果多個聊天都可能，把名稱和所屬手機列出來問老闆是哪一個，不要自己猜。\n" +
   "老闆選定之後，用那個 id 呼叫 linked_read_chat。只根據工具返回的內容回答，不要編造沒有出現過的訊息。" +
-  "圖片、語音和 PDF 只會有一句註明。你不能在那部手機上發送、回覆或標示已讀。";
+  "圖片、語音和 PDF 只會有一句註明。你不能在這些手機上發送、回覆、反應或標示已讀。";
 
 const LINKED_TOOLS = [
   {
@@ -107,7 +107,7 @@ const LINKED_TOOLS = [
     function: {
       name: "linked_list_chats",
       description:
-        "List recent chats on the boss's linked phone, a separate WhatsApp from this agent number. Each line has an id, title, group or 1:1, last message time in Asia/Hong_Kong, and a short preview. No raw WhatsApp id is included. Use only when the boss asks about a chat on the linked phone. If several chats could match, show the list and ask which one. Do not invent messages. This cannot send.",
+        "List recent chats from every linked phone. These are separate WhatsApp numbers, not this agent number. Each line has an id, the phone label, title, group or 1:1, last message time in Asia/Hong_Kong, and a short preview. No raw WhatsApp id is included. The same person on two phones is two chats. Use only when the boss asks about a chat on a linked phone. If several chats could match, show the list including the phone label and ask which one. Do not invent messages. This cannot send.",
       parameters: {
         type: "object",
         properties: {
@@ -121,7 +121,7 @@ const LINKED_TOOLS = [
     function: {
       name: "linked_read_chat",
       description:
-        "Read one chat from the linked phone. Pass the numeric id from linked_list_chats. Messages are newest last, capped at about 40 messages or 12000 characters. Each line has the sender, Hong Kong time, and text. Image, voice note, and PDF messages are a short note plus any caption or transcript. Protocol stubs with no text are omitted. A missed call is one short line. Do not invent messages that are not in the result. This cannot send or reply.",
+        "Read one chat from a linked phone. Pass the numeric id from linked_list_chats. The result names which phone the chat is on. Messages are newest last, capped at about 40 messages or 12000 characters. Each line has the sender, Hong Kong time, and text. Image, voice note, and PDF messages are a short note plus any caption or transcript. Protocol stubs with no text are omitted. A missed call is one short line. Do not invent messages that are not in the result. This cannot send or reply.",
       parameters: {
         type: "object",
         properties: {
@@ -155,13 +155,13 @@ async function formatLinkedList(args: Record<string, unknown>): Promise<string> 
   if (!chats.length) {
     return query.trim()
       ? "No linked chat matches that name. Call linked_list_chats without a query to see recent chats."
-      : "No chats are stored from the linked phone yet.";
+      : "No chats are stored from the linked phones yet.";
   }
   const lines = chats.map((chat) => {
     const kind = chat.isGroup ? "group" : "1:1";
     const who = chat.preview ? (chat.fromMe ? "You: " : chat.isGroup ? `${chat.sender}: ` : "") : "";
     const preview = chat.preview ? ` — ${who}${chat.preview}` : "";
-    return `id ${chat.id} | ${chat.safeTitle} | ${kind} | ${chat.hkTime}${preview}`;
+    return `id ${chat.id} | ${chat.phoneLabel} | ${chat.safeTitle} | ${kind} | ${chat.hkTime}${preview}`;
   });
   if (more) lines.push("More chats are not shown. Pass a query with the name.");
   return lines.join("\n");
@@ -172,7 +172,7 @@ async function formatLinkedRead(args: Record<string, unknown>): Promise<string> 
   if (id == null) return "Need the numeric id from linked_list_chats. If several chats match, ask the boss which one.";
   const chat = await readLinkedChat(id, LINKED_READ_CAP, false);
   if (!chat) return "No linked chat with that id. Call linked_list_chats and ask the boss which chat.";
-  const header = `${chat.safeTitle} (${chat.isGroup ? "group" : "1:1"})`;
+  const header = `${chat.safeTitle} (${chat.isGroup ? "group" : "1:1"}) on ${chat.phoneLabel}`;
   const readable = chat.messages.filter((message) => message.note !== "System message" || message.text || message.transcript);
   if (!readable.length) return `${header}\nNo readable messages in this chat.`;
   const lineOf = (message: (typeof readable)[number]): string => {
@@ -202,7 +202,7 @@ async function runLinkedTool(name: string, args: Record<string, unknown>): Promi
     return `Unknown tool ${name}`;
   } catch (err) {
     console.error(`linked chat tool ${name} failed:`, err);
-    return "Could not read the linked phone's chats.";
+    return "Could not read the linked phones' chats.";
   }
 }
 

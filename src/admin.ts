@@ -16,7 +16,7 @@ import {
 } from "./google.ts";
 import { GEMINI_OPENAI_BASE, checkAllRoutes, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
-import { disconnectLinkedDevice, linkedDeviceView, readLinkedChat } from "./linked-device.ts";
+import { addLinkedPhone, disconnectLinkedDevice, linkedDeviceView, readLinkedChat } from "./linked-device.ts";
 import { kick } from "./worker.ts";
 import { sendText } from "./whatsapp.ts";
 
@@ -445,7 +445,8 @@ admin.delete("/api/transcribe", async (req, res) => {
 
 admin.get("/api/linked", async (req, res) => {
   const q = typeof req.query.q === "string" ? req.query.q : null;
-  res.json(await linkedDeviceView(q));
+  const session = typeof req.query.session === "string" ? req.query.session : null;
+  res.json(await linkedDeviceView(q, session));
 });
 
 admin.get("/api/linked/chats/:id/messages", async (req, res) => {
@@ -463,6 +464,7 @@ admin.get("/api/linked/chats/:id/messages", async (req, res) => {
     id: chat.id,
     title: chat.title,
     is_group: chat.isGroup,
+    phone_label: chat.phoneLabel,
     older_omitted: chat.olderOmitted,
     messages: chat.messages.map((message) => ({
       sender: message.sender,
@@ -476,9 +478,30 @@ admin.get("/api/linked/chats/:id/messages", async (req, res) => {
   });
 });
 
-admin.post("/api/linked/disconnect", async (req, res) => {
+admin.post("/api/linked/phones", async (req, res) => {
   if (!requireXhr(req, res)) return;
-  await disconnectLinkedDevice();
+  try {
+    const phone = await addLinkedPhone();
+    res.json({ ok: true, id: phone.id });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Could not add a phone";
+    res.status(400).json({ error: message });
+  }
+});
+
+admin.post("/api/linked/phones/:id/disconnect", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const raw = req.params.id;
+  const id = typeof raw === "string" ? raw : Array.isArray(raw) ? raw[0] ?? "" : "";
+  if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) {
+    res.sendStatus(400);
+    return;
+  }
+  const removed = await disconnectLinkedDevice(id);
+  if (!removed) {
+    res.sendStatus(404);
+    return;
+  }
   res.json({ ok: true });
 });
 

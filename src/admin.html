@@ -30,8 +30,18 @@
   #convList, #linkedList { overflow-y: auto; flex: 1; min-height: 0; }
   .linked-status { padding: 10px 12px; border-bottom: 1px solid var(--border); }
   .linked-status .sub { margin: 0 0 8px; }
-  .linked-status img:not([hidden]) { display: block; margin: 8px 0; }
   .linked-status button { font: inherit; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); cursor: pointer; }
+  .linked-status button:disabled { opacity: 0.55; cursor: default; }
+  #linkedAdd { margin-top: 4px; }
+  .linked-phone { padding: 8px 0; border-top: 1px solid var(--border); }
+  .linked-phone:first-child { border-top: 0; padding-top: 0; }
+  .linked-phone .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .linked-phone .sub { margin: 0; }
+  .linked-phone img { display: block; margin-top: 8px; background: #fff; padding: 8px; border-radius: 8px; }
+  #linkedFilters { flex-wrap: wrap; }
+  #linkedPhoneFilter { flex: 1 1 100%; }
+  .linked-section { padding: 8px 12px 2px; font-size: 12px; font-weight: 600; color: var(--muted); background: #f8fafb; position: sticky; top: 0; }
+  .tag.phone { background: #e0f2fe; color: #075985; }
   .tag.group { background: #ede9fe; color: #5b21b6; }
   .conv { padding: 10px 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
   .conv:hover { background: #f8fafb; }
@@ -189,17 +199,20 @@
   <section class="view" id="linked">
     <aside>
       <div class="linked-status">
-        <p id="linkedStatus" class="sub">Loading…</p>
-        <img id="linkedQr" alt="QR code to link WhatsApp" width="280" height="280" hidden style="background:#fff;padding:8px;border-radius:8px">
-        <button type="button" id="linkedDisconnect" hidden>Disconnect</button>
+        <div id="linkedPhones"><p class="sub">Loading…</p></div>
+        <button type="button" id="linkedAdd">Add phone</button>
+        <p class="sub" id="linkedHint">Up to 5 phones. Each phone scans its own QR. Disconnect logs out that phone only.</p>
         <details id="linkedHelp">
           <summary>About this link</summary>
-          <p class="sub">Read-only. This session cannot send, reply, react, or mark chats read. It does not use the Cloud API agent number (+852 5361 5061), and nothing captured here is answered.</p>
-          <p class="sub">On the phone, open WhatsApp Business, then Settings → Linked devices → Link a device, and scan this code. The phone's chats, groups, and contacts keep working.</p>
+          <p class="sub">Read-only. These sessions cannot send, reply, react, or mark chats read. They do not use the Cloud API agent number (+852 5361 5061), and nothing captured here is answered.</p>
+          <p class="sub">On the phone, open WhatsApp Business, then Settings → Linked devices → Link a device, and scan that phone's code. The phone's chats, groups, and contacts keep working.</p>
           <p class="sub">Unofficial linked-device clients can be disconnected, or the number restricted, by WhatsApp.</p>
         </details>
       </div>
-      <div class="filters">
+      <div class="filters" id="linkedFilters">
+        <select id="linkedPhoneFilter" aria-label="Filter by phone">
+          <option value="">All phones</option>
+        </select>
         <input id="linkedSearch" type="search" placeholder="Search name or text…">
       </div>
       <div id="linkedList"></div>
@@ -214,7 +227,7 @@
     <div class="tablewrap">
       <div class="card" style="margin-top:0">
         <h2>Boss numbers</h2>
-        <p class="sub">Only these WhatsApp numbers can use Google Drive, Calendar, Gmail drafts, to-dos, meeting notes, and the chats on the linked phone when they message the agent number. Customers never get them. The agent never sends email, and it never sends on the linked phone.</p>
+        <p class="sub">Only these WhatsApp numbers can use Google Drive, Calendar, Gmail drafts, to-dos, meeting notes, and the chats on the linked phones when they message the agent number. Customers never get them. The agent never sends email, and it never sends on a linked phone.</p>
         <form id="bossForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
           <input id="bossNumber" required placeholder="+852 5123 4567" style="width:200px">
           <input id="bossLabel" placeholder="Name (optional)" style="width:200px">
@@ -269,7 +282,7 @@
 </main>
 
 <script>
-const state = { view: "chats", conversationId: null, conversations: [], linkedChatId: null, linkedChats: [], linkedPhase: null, linkedSignature: "" };
+const state = { view: "chats", conversationId: null, conversations: [], linkedChatId: null, linkedChats: [], linkedSignature: "" };
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -787,6 +800,7 @@ document.getElementById("linkedSearch").addEventListener("input", () => {
   clearTimeout(linkedSearchTimer);
   linkedSearchTimer = setTimeout(() => loadLinked().catch(console.error), 250);
 });
+document.getElementById("linkedPhoneFilter").addEventListener("change", () => loadLinked().catch(console.error));
 document.getElementById("channel").addEventListener("change", loadConversations);
 document.getElementById("failedOnly").addEventListener("change", loadEvents);
 document.getElementById("replyForm").addEventListener("submit", async (e) => {
@@ -869,70 +883,123 @@ document.getElementById("bossForm").addEventListener("submit", async (e) => {
   }
 });
 let linkedLoad = 0;
+let linkedQrPhones = "";
+function linkedPhoneStatus(phone) {
+  if (phone.phase === "open") return "Connected";
+  if (phone.phase === "qr") return "Waiting for scan";
+  if (phone.phase === "close") return phone.lastError || "Not linked";
+  return phone.phone ? "Reconnecting. No new scan needed." : "Connecting…";
+}
+function renderLinkedPhones(phones) {
+  const box = document.getElementById("linkedPhones");
+  if (!phones.length) {
+    delete box.dataset.ids;
+    box.replaceChildren(el("p", { class: "sub" }, "No phones linked yet."));
+    return;
+  }
+  const wanted = phones.map((phone) => phone.id).join(",");
+  if (box.dataset.ids !== wanted) {
+    box.dataset.ids = wanted;
+    box.replaceChildren(...phones.map((phone) => el("div", { class: "linked-phone", "data-id": phone.id })));
+  }
+  for (const phone of phones) {
+    const node = box.querySelector('.linked-phone[data-id="' + phone.id + '"]');
+    if (!node) continue;
+    let row = node.querySelector(".row");
+    if (!row) {
+      row = el("div", { class: "row" },
+        el("div", {}, el("b", {}), el("div", { class: "sub" })),
+        el("button", { type: "button" }, "Disconnect"),
+      );
+      node.prepend(row);
+    }
+    const label = row.querySelector("b");
+    label.className = phone.phase === "close" ? "fail" : phone.phase === "open" ? "ok" : "";
+    label.textContent = phone.label;
+    row.querySelector(".sub").textContent = linkedPhoneStatus(phone);
+    row.querySelector("button").onclick = () => disconnectLinkedPhone(phone.id, phone.label);
+    const showQr = phone.phase === "qr" && typeof phone.qrDataUrl === "string" && phone.qrDataUrl.startsWith("data:image/");
+    let img = node.querySelector("img");
+    if (showQr) {
+      if (!img) {
+        img = el("img", { alt: "QR code to link this phone", width: "280", height: "280" });
+        node.append(img);
+      }
+      if (img.getAttribute("src") !== phone.qrDataUrl) img.src = phone.qrDataUrl;
+      img.alt = "QR code to link " + phone.label;
+    } else if (img) {
+      img.remove();
+    }
+  }
+}
+function linkedChatRow(c) {
+  const prefix = c.from_me ? "You: " : (c.is_group && c.sender && c.sender !== "Unknown" ? c.sender + ": " : "");
+  return el("div", {
+    class: "conv" + (c.id === state.linkedChatId ? " active" : ""),
+    "data-id": String(c.id),
+    onclick: () => openLinkedChat(c.id),
+  },
+    el("div", { class: "top" },
+      el("span", { class: "name" }, c.title),
+      el("span", { class: "time" }, fmtShort(c.last_at)),
+    ),
+    el("div", { class: "preview" },
+      el("span", { class: "tag phone" }, c.phone_label || "Phone"),
+      el("span", { class: "tag" + (c.is_group ? " group" : "") }, c.is_group ? "group" : "1:1"),
+      prefix,
+      c.preview || "",
+    ),
+  );
+}
+function linkedChatNodes(chats) {
+  const filter = document.getElementById("linkedPhoneFilter").value;
+  const phones = new Set(chats.map((c) => c.session_id));
+  if (filter || phones.size < 2) return chats.map(linkedChatRow);
+  const groups = new Map();
+  for (const c of chats) {
+    if (!groups.has(c.session_id)) groups.set(c.session_id, []);
+    groups.get(c.session_id).push(c);
+  }
+  const nodes = [];
+  for (const rows of groups.values()) {
+    nodes.push(el("div", { class: "linked-section" }, rows[0].phone_label || "Phone"));
+    for (const c of rows) nodes.push(linkedChatRow(c));
+  }
+  return nodes;
+}
 async function loadLinked() {
   const ticket = ++linkedLoad;
   const params = new URLSearchParams();
   const q = document.getElementById("linkedSearch").value.trim();
+  const session = document.getElementById("linkedPhoneFilter").value;
   if (q) params.set("q", q);
+  if (session) params.set("session", session);
   const data = await api("linked" + (params.toString() ? "?" + params : ""));
   if (ticket !== linkedLoad) return;
-  const status = document.getElementById("linkedStatus");
-  const qr = document.getElementById("linkedQr");
-  const button = document.getElementById("linkedDisconnect");
-  const help = document.getElementById("linkedHelp");
-  const phone = data.phone ? "+" + data.phone : "";
-  const counts = (data.chats || 0) + " chats, " + (data.messages || 0) + " messages stored";
-  qr.hidden = true;
-  if (data.phase === "open") {
-    status.replaceChildren(el("b", { class: "ok" }, phone ? "Linked as " + phone : "Linked"), ". " + counts + ". A restart keeps this link.");
-    button.hidden = false;
-    button.textContent = "Disconnect";
-  } else if (data.phase === "qr" && typeof data.qrDataUrl === "string" && data.qrDataUrl.startsWith("data:image/")) {
-    if (qr.getAttribute("src") !== data.qrDataUrl) qr.src = data.qrDataUrl;
-    qr.hidden = false;
-    status.textContent = "Scan this QR from the phone. It refreshes on its own. " + counts + ".";
-    button.hidden = true;
-  } else if (data.phase === "close") {
-    status.replaceChildren(
-      el("b", { class: "fail" }, data.lastError || "Not linked"),
-      phone ? " Last number: " + phone + "." : "",
-      " " + counts + ".",
-    );
-    button.hidden = false;
-    button.textContent = "Show a new QR";
-  } else {
-    status.textContent = (phone ? "Reconnecting " + phone + ". No new scan needed. " : "Connecting… ") + counts + ".";
-    button.hidden = !phone;
-    button.textContent = "Disconnect";
-  }
-  if (state.linkedPhase !== data.phase) {
-    state.linkedPhase = data.phase;
-    help.open = data.phase !== "open";
-  }
+  const phones = data.phones || [];
+  renderLinkedPhones(phones);
+  const add = document.getElementById("linkedAdd");
+  add.disabled = phones.length >= (data.maxPhones || 5);
+  add.title = add.disabled ? "At most 5 phones. Disconnect one before adding another." : "";
+  document.getElementById("linkedHint").textContent =
+    "Up to 5 phones. Each phone scans its own QR. Disconnect logs out that phone only. " +
+    (data.chats || 0) + " chats, " + (data.messages || 0) + " messages stored.";
+  const waiting = phones.filter((phone) => phone.phase === "qr").map((phone) => phone.id).join(",");
+  if (waiting && waiting !== linkedQrPhones) document.getElementById("linkedHelp").open = true;
+  linkedQrPhones = waiting;
+  const select = document.getElementById("linkedPhoneFilter");
+  select.replaceChildren(
+    el("option", { value: "" }, "All phones"),
+    ...(data.filters || []).map((phone) => el("option", { value: phone.id }, phone.label)),
+  );
+  if ([...select.options].some((option) => option.value === session)) select.value = session;
   state.linkedChats = data.chatList || [];
   const list = document.getElementById("linkedList");
   const scroll = list.scrollTop;
   if (!state.linkedChats.length) {
     list.replaceChildren(el("div", { class: "empty" }, q ? "No matching chats" : "No linked chats yet"));
   } else {
-    list.replaceChildren(...state.linkedChats.map((c) => {
-      const prefix = c.from_me ? "You: " : (c.is_group && c.sender && c.sender !== "Unknown" ? c.sender + ": " : "");
-      return el("div", {
-        class: "conv" + (c.id === state.linkedChatId ? " active" : ""),
-        "data-id": String(c.id),
-        onclick: () => openLinkedChat(c.id),
-      },
-        el("div", { class: "top" },
-          el("span", { class: "name" }, c.title),
-          el("span", { class: "time" }, fmtShort(c.last_at)),
-        ),
-        el("div", { class: "preview" },
-          el("span", { class: "tag" + (c.is_group ? " group" : "") }, c.is_group ? "group" : "1:1"),
-          prefix,
-          c.preview || "",
-        ),
-      );
-    }));
+    list.replaceChildren(...linkedChatNodes(state.linkedChats));
   }
   list.scrollTop = scroll;
   if (state.linkedChatId != null) await loadLinkedMessages(false);
@@ -959,6 +1026,7 @@ async function loadLinkedMessages(scrollToEnd) {
   document.getElementById("linkedThreadHead").replaceChildren(
     el("button", { class: "back link", onclick: () => document.getElementById("linked").classList.remove("open") }, "← Back"),
     el("b", {}, view.title || "Chat"), " ",
+    el("span", { class: "tag phone" }, view.phone_label || "Phone"),
     el("span", { class: "tag" + (view.is_group ? " group" : "") }, view.is_group ? "group" : "1:1"),
     el("div", { class: "sub" }, view.older_omitted ? "Latest messages" : rows.length + " messages"),
   );
@@ -993,17 +1061,28 @@ async function loadLinkedMessages(scrollToEnd) {
   if (scrollToEnd || nearBottom) box.scrollTop = box.scrollHeight;
 }
 
-document.getElementById("linkedDisconnect").addEventListener("click", async () => {
-  const button = document.getElementById("linkedDisconnect");
-  const loggingOut = button.textContent === "Disconnect";
-  if (loggingOut && !confirm("Log out this linked device only? The phone keeps its chats. A new QR appears after.")) return;
-  button.disabled = true;
+const linkedBusy = new Set();
+async function disconnectLinkedPhone(id, label) {
+  if (linkedBusy.has(id)) return;
+  if (!confirm("Log out " + label + " only? Other linked phones stay connected. This phone keeps its WhatsApp chats.")) return;
+  linkedBusy.add(id);
   try {
-    await post("linked/disconnect");
+    await post("linked/phones/" + encodeURIComponent(id) + "/disconnect");
     await loadLinked();
   } catch (err) {
     alert(err.message);
   } finally {
+    linkedBusy.delete(id);
+  }
+}
+document.getElementById("linkedAdd").addEventListener("click", async () => {
+  const button = document.getElementById("linkedAdd");
+  button.disabled = true;
+  try {
+    await post("linked/phones");
+    await loadLinked();
+  } catch (err) {
+    alert(err.message);
     button.disabled = false;
   }
 });

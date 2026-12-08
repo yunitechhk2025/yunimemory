@@ -1,9 +1,16 @@
-// Read-only WhatsApp companion ("Number A"). A linked device on the owner's
-// phone. It stores history and new messages. It never sends, replies, reacts,
-// marks anything read, or triggers the Cloud API agent (+852 5361 5061).
-// Boss numbers can read this history. Customers are never offered that.
+// Read-only WhatsApp companions. Several phones can be linked at once.
+// Each one has its own Baileys socket, QR, and auth directory on the
+// linked_auth volume. The original single-phone files stay in the auth
+// root and load as the "legacy" phone, so a phone that is already open
+// does not scan again. A new phone is phones/<id>/ and never shares those
+// files.
+//
+// Every socket is sealed: it cannot send, reply, react, or mark chats read.
+// Nothing here calls the Cloud API agent (+852 5361 5061) or replies.
+// Boss numbers can read the stored history. Customers are never offered that.
+import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import makeWASocket, {
@@ -26,21 +33,32 @@ import { transcribeAudio, transcriptionEnabled } from "./transcribe.ts";
 
 type Phase = "connecting" | "qr" | "open" | "close";
 
-interface Runtime {
+/** Practical cap so a bug cannot open unlimited WhatsApp sockets. */
+export const MAX_LINKED_PHONES = 5;
+
+/** Auth files that predate multi-phone live in the auth root under this id. */
+const LEGACY_SESSION_ID = "legacy";
+
+const SESSION_ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
+
+interface Session {
+  id: string;
+  generation: number;
+  closeHandled: boolean;
+  removed: boolean;
+  live?: WASocket;
+  reconnectTimer?: ReturnType<typeof setTimeout>;
+  retryDelay: number;
   phase: Phase;
   qrDataUrl: string | null;
   phone: string | null;
   meJid: string | null;
   lastError: string | null;
+  ingestQueue: WAMessage[];
+  ingesting: boolean;
 }
 
-const runtime: Runtime = {
-  phase: "connecting",
-  qrDataUrl: null,
-  phone: null,
-  meJid: null,
-  lastError: null,
-};
+const sessions = new Map<string, Session>();
 
 const SKIP_TYPES = new Set([
   "protocolMessage",
@@ -95,36 +113,54 @@ interface QuietLogger {
   error(obj: unknown, msg?: string): void;
 }
 
-const logger: QuietLogger = {
-  level: "silent",
-  child() {
-    return logger;
-  },
-  trace() {},
-  debug() {},
-  info() {},
-  warn() {},
-  error(obj, msg) {
-    console.error(`linked device: ${safeError(msg ?? obj)}`);
-  },
-};
+function sessionLogger(id: string): QuietLogger {
+  const logger: QuietLogger = {
+    level: "silent",
+    child() {
+      return logger;
+    },
+    trace() {},
+    debug() {},
+    info() {},
+    warn() {},
+    error(obj, msg) {
+      console.error(`linked device ${id}: ${safeError(msg ?? obj)}`);
+    },
+  };
+  return logger;
+}
 
-let generation = 0;
-let closeHandled = false;
-let live: WASocket | undefined;
-let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-let retryDelay = 2000;
-
-const ingestQueue: WAMessage[] = [];
-let ingesting = false;
 const mediaQueue: Array<() => Promise<void>> = [];
 let mediaActive = 0;
 const transcriptQueue: Array<() => Promise<void>> = [];
 let transcribing = false;
 
+let bootPromise: Promise<void> | undefined;
+
+function createSession(id: string): Session {
+  return {
+    id,
+    generation: 0,
+    closeHandled: false,
+    removed: false,
+    retryDelay: 2000,
+    phase: "connecting",
+    qrDataUrl: null,
+    phone: null,
+    meJid: null,
+    lastError: null,
+    ingestQueue: [],
+    ingesting: false,
+  };
+}
+
 function safeError(err: unknown): string {
   const text = err instanceof Error ? err.message : typeof err === "string" ? err : "Linked device error";
   return text.replace(/\s+/g, " ").slice(0, 200);
+}
+
+function logLinked(id: string, err: unknown): void {
+  console.error(`linked device ${id}: ${safeError(err)}`);
 }
 
 function disconnectCode(err: unknown): number | undefined {
@@ -142,6 +178,11 @@ function phoneFromJid(jid: string | undefined | null): string | null {
 function phoneOf(me: { id?: string | null; phoneNumber?: string | null } | undefined | null): string | null {
   if (!me) return null;
   return phoneFromJid(me.id) ?? phoneFromJid(me.phoneNumber);
+}
+
+function linkedPhoneLabel(phone: string | null | undefined, sessionId: string): string {
+  if (phone && /^[0-9]{6,20}$/.test(phone)) return `+${phone}`;
+  return sessionId === LEGACY_SESSION_ID ? "Linked phone" : "New phone";
 }
 
 function ignoredJid(jid: string | null | undefined): boolean {
@@ -229,6 +270,20 @@ function safeFilePart(value: string): string {
   return cleaned || "file";
 }
 
+function assertSessionId(id: string): void {
+  if (!SESSION_ID.test(id)) throw new Error("Invalid linked phone");
+}
+
+/** Legacy auth is the directory itself. Every other phone is phones/<id>/. */
+function sessionAuthDir(id: string): string {
+  assertSessionId(id);
+  if (id === LEGACY_SESSION_ID) return config.linkedAuthDir;
+  const root = path.resolve(config.linkedAuthDir, "phones");
+  const dir = path.resolve(root, id);
+  if (dir !== path.join(root, id)) throw new Error("Invalid linked phone");
+  return dir;
+}
+
 function sealReadOnly(sock: WASocket): void {
   const refuse = (): Promise<never> => Promise.reject(new Error("Linked device is read-only"));
   const target = sock as unknown as Record<string, unknown>;
@@ -237,27 +292,28 @@ function sealReadOnly(sock: WASocket): void {
   }
 }
 
-function enqueueMessages(messages: WAMessage[]): void {
-  for (const msg of messages) ingestQueue.push(msg);
-  void drainIngest();
+function enqueueMessages(session: Session, messages: WAMessage[]): void {
+  for (const msg of messages) session.ingestQueue.push(msg);
+  void drainIngest(session);
 }
 
-async function drainIngest(): Promise<void> {
-  if (ingesting) return;
-  ingesting = true;
+async function drainIngest(session: Session): Promise<void> {
+  if (session.ingesting) return;
+  session.ingesting = true;
   try {
-    while (ingestQueue.length) {
-      const msg = ingestQueue.shift();
+    while (session.ingestQueue.length) {
+      const msg = session.ingestQueue.shift();
       if (!msg) break;
+      if (session.removed) break;
       try {
-        await storeMessage(msg);
+        await storeMessage(session, msg);
       } catch (err) {
-        console.error(`linked device: ${safeError(err)}`);
+        logLinked(session.id, err);
       }
     }
   } finally {
-    ingesting = false;
-    if (ingestQueue.length) void drainIngest();
+    session.ingesting = false;
+    if (session.ingestQueue.length && !session.removed) void drainIngest(session);
   }
 }
 
@@ -304,28 +360,38 @@ async function pumpTranscripts(): Promise<void> {
   }
 }
 
-async function upsertChat(jid: string, title: string | null, overwriteTitle: boolean): Promise<void> {
-  if (ignoredJid(jid)) return;
+async function ensureSessionRow(id: string, phone: string | null): Promise<void> {
+  await pool.query(
+    `INSERT INTO linked_sessions (id, phone)
+     VALUES ($1, $2)
+     ON CONFLICT (id) DO UPDATE
+       SET phone = COALESCE(EXCLUDED.phone, linked_sessions.phone)`,
+    [id, phone],
+  );
+}
+
+async function upsertChat(session: Session, jid: string, title: string | null, overwriteTitle: boolean): Promise<void> {
+  if (session.removed || ignoredJid(jid)) return;
   const isGroup = Boolean(isJidGroup(jid));
-  const clean = title?.trim() || null;
-  if (overwriteTitle && clean) {
+  const label = title?.trim() || null;
+  if (overwriteTitle && label) {
     await pool.query(
-      `INSERT INTO linked_chats (jid, title, is_group)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (jid) DO UPDATE
+      `INSERT INTO linked_chats (session_id, jid, title, is_group)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (session_id, jid) DO UPDATE
          SET title = EXCLUDED.title, is_group = EXCLUDED.is_group, updated_at = now()`,
-      [jid, clean, isGroup],
+      [session.id, jid, label, isGroup],
     );
     return;
   }
   await pool.query(
-    `INSERT INTO linked_chats (jid, title, is_group)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (jid) DO UPDATE
+    `INSERT INTO linked_chats (session_id, jid, title, is_group)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (session_id, jid) DO UPDATE
        SET is_group = EXCLUDED.is_group,
            title = COALESCE(linked_chats.title, EXCLUDED.title),
            updated_at = now()`,
-    [jid, clean, isGroup],
+    [session.id, jid, label, isGroup],
   );
 }
 
@@ -337,22 +403,22 @@ function contactLabel(contact: Partial<Contact>): string | null {
   return clean(contact.name) || clean(contact.verifiedName) || clean(contact.notify);
 }
 
-function rememberChat(chat: { id?: string | null; name?: string | null; displayName?: string | null }): void {
-  if (!chat.id) return;
+function rememberChat(session: Session, chat: { id?: string | null; name?: string | null; displayName?: string | null }): void {
+  if (!chat.id || session.removed) return;
   const label = chatLabel(chat);
-  void upsertChat(chat.id, label, Boolean(label)).catch((err) => console.error(`linked device: ${safeError(err)}`));
+  void upsertChat(session, chat.id, label, Boolean(label)).catch((err) => logLinked(session.id, err));
 }
 
-function rememberContact(contact: Partial<Contact>): void {
-  if (!contact.id) return;
+function rememberContact(session: Session, contact: Partial<Contact>): void {
+  if (!contact.id || session.removed) return;
   const label = contactLabel(contact);
-  void upsertChat(contact.id, label, Boolean(label)).catch((err) => console.error(`linked device: ${safeError(err)}`));
+  void upsertChat(session, contact.id, label, Boolean(label)).catch((err) => logLinked(session.id, err));
 }
 
-async function storeMessage(msg: WAMessage): Promise<void> {
+async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
   const waId = msg.key.id;
   const chatJid = msg.key.remoteJid;
-  if (!waId || !chatJid || ignoredJid(chatJid)) return;
+  if (!waId || !chatJid || ignoredJid(chatJid) || session.removed) return;
 
   const content = extractMessageContent(msg.message) ?? undefined;
   const contentType = getContentType(content);
@@ -361,45 +427,54 @@ async function storeMessage(msg: WAMessage): Promise<void> {
 
   const isGroup = Boolean(isJidGroup(chatJid));
   const fromMe = Boolean(msg.key.fromMe);
-  const senderJid = fromMe ? runtime.meJid : isGroup ? msg.key.participant || msg.participant || null : chatJid;
+  const senderJid = fromMe ? session.meJid : isGroup ? msg.key.participant || msg.participant || null : chatJid;
   const senderName = clean(msg.pushName);
   const title = !fromMe && !isGroup ? senderName : null;
-  await upsertChat(chatJid, title, false);
+  await upsertChat(session, chatJid, title, false);
 
   const saved = mediaToSave(content);
   const inserted = await pool.query(
     `INSERT INTO linked_messages
-       (wa_message_id, chat_jid, sender_jid, sender_name, sent_at, text_body, raw_type, from_me)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     ON CONFLICT (wa_message_id) DO NOTHING
+       (session_id, wa_message_id, chat_jid, sender_jid, sender_name, sent_at, text_body, raw_type, from_me)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (session_id, wa_message_id) DO NOTHING
      RETURNING id`,
-    [waId, chatJid, senderJid, senderName, sentAt(msg), textOf(content), rawTypeOf(contentType, msg.messageStubType), fromMe],
+    [session.id, waId, chatJid, senderJid, senderName, sentAt(msg), textOf(content), rawTypeOf(contentType, msg.messageStubType), fromMe],
   );
   let rowId = inserted.rows[0]?.id as number | undefined;
   if (!rowId && saved) {
     const existing = await pool.query(
-      `SELECT id FROM linked_messages WHERE wa_message_id = $1 AND media_path IS NULL`,
-      [waId],
+      `SELECT id FROM linked_messages
+       WHERE session_id = $1 AND wa_message_id = $2 AND media_path IS NULL`,
+      [session.id, waId],
     );
     rowId = existing.rows[0]?.id as number | undefined;
   }
   if (rowId && saved) {
     const id = rowId;
     const media = saved;
-    enqueueMedia(() => saveMedia(msg, id, chatJid, waId, media));
+    enqueueMedia(() => saveMedia(session, msg, id, chatJid, waId, media));
   }
 }
 
-async function saveMedia(msg: WAMessage, id: number, chatJid: string, waId: string, media: SavedMedia): Promise<void> {
-  const rel = path.posix.join("linked", safeFilePart(chatJid), `${safeFilePart(waId)}.${media.ext}`);
+function mediaRel(session: Session, chatJid: string, waId: string, ext: string): string {
+  // The original phone's files stay where they already are.
+  if (session.id === LEGACY_SESSION_ID) {
+    return path.posix.join("linked", safeFilePart(chatJid), `${safeFilePart(waId)}.${ext}`);
+  }
+  return path.posix.join("linked", safeFilePart(session.id), safeFilePart(chatJid), `${safeFilePart(waId)}.${ext}`);
+}
+
+async function saveMedia(session: Session, msg: WAMessage, id: number, chatJid: string, waId: string, media: SavedMedia): Promise<void> {
+  const rel = mediaRel(session, chatJid, waId, media.ext);
   const abs = path.join(config.mediaDir, rel);
   await mkdir(path.dirname(abs), { recursive: true });
-  const current = live;
-  if (!current) throw new Error("linked device is not connected");
+  const current = session.live;
+  if (!current || session.removed) throw new Error("linked device is not connected");
   let stream: AsyncIterable<Uint8Array>;
   try {
     stream = await downloadMediaMessage(msg, "stream", {}, {
-      logger,
+      logger: sessionLogger(session.id),
       reuploadRequest: (item) => current.updateMediaMessage(item),
     });
     await pipeline(stream, createWriteStream(abs));
@@ -446,35 +521,36 @@ async function transcribeVoice(id: number, abs: string, mime: string): Promise<v
   }
 }
 
-function scheduleReconnect(gen: number, delayMs: number): void {
-  if (gen !== generation) return;
-  if (reconnectTimer) clearTimeout(reconnectTimer);
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = undefined;
-    if (gen !== generation) return;
-    openSocket();
+function scheduleReconnect(session: Session, gen: number, delayMs: number): void {
+  if (gen !== session.generation || session.removed) return;
+  if (session.reconnectTimer) clearTimeout(session.reconnectTimer);
+  session.reconnectTimer = setTimeout(() => {
+    session.reconnectTimer = undefined;
+    if (gen !== session.generation || session.removed) return;
+    openSocket(session);
   }, delayMs);
 }
 
-function handleClose(gen: number, code: number | undefined): void {
-  if (gen !== generation) return;
-  closeHandled = true;
+function handleClose(session: Session, gen: number, code: number | undefined): void {
+  if (gen !== session.generation || session.removed) return;
+  session.closeHandled = true;
   if (code === DisconnectReason.loggedOut || code === DisconnectReason.badSession) {
-    // Bump first so the closed socket stops writing auth files, then delete them.
-    generation++;
-    const wipeGen = generation;
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = undefined;
+    // Bump first so the closed socket stops writing auth files, then delete
+    // only this phone's files. A new QR is for this phone. Others stay up.
+    session.generation++;
+    const wipeGen = session.generation;
+    if (session.reconnectTimer) {
+      clearTimeout(session.reconnectTimer);
+      session.reconnectTimer = undefined;
     }
-    runtime.phone = null;
-    runtime.meJid = null;
-    runtime.qrDataUrl = null;
-    runtime.lastError = null;
-    runtime.phase = "connecting";
-    void wipeAuth().then(() => {
-      if (wipeGen !== generation) return;
-      openSocket();
+    session.phone = null;
+    session.meJid = null;
+    session.qrDataUrl = null;
+    session.lastError = null;
+    session.phase = "connecting";
+    void wipeAuth(session.id).then(() => {
+      if (wipeGen !== session.generation || session.removed) return;
+      openSocket(session);
     });
     return;
   }
@@ -483,9 +559,9 @@ function handleClose(gen: number, code: number | undefined): void {
     code === DisconnectReason.connectionReplaced ||
     code === DisconnectReason.multideviceMismatch
   ) {
-    runtime.phase = "close";
-    runtime.qrDataUrl = null;
-    runtime.lastError =
+    session.phase = "close";
+    session.qrDataUrl = null;
+    session.lastError =
       code === DisconnectReason.forbidden
         ? "WhatsApp rejected this linked device."
         : code === DisconnectReason.connectionReplaced
@@ -493,95 +569,102 @@ function handleClose(gen: number, code: number | undefined): void {
           : "This linked device no longer matches the phone.";
     return;
   }
-  runtime.phase = "connecting";
-  runtime.qrDataUrl = null;
-  const delay = code === DisconnectReason.restartRequired ? 500 : retryDelay;
-  if (code !== DisconnectReason.restartRequired) retryDelay = Math.min(retryDelay * 2, 60_000);
-  if (code !== DisconnectReason.restartRequired) runtime.lastError = code ? `disconnected (${code})` : "disconnected";
-  scheduleReconnect(gen, delay);
+  session.phase = "connecting";
+  session.qrDataUrl = null;
+  const delay = code === DisconnectReason.restartRequired ? 500 : session.retryDelay;
+  if (code !== DisconnectReason.restartRequired) session.retryDelay = Math.min(session.retryDelay * 2, 60_000);
+  if (code !== DisconnectReason.restartRequired) session.lastError = code ? `disconnected (${code})` : "disconnected";
+  scheduleReconnect(session, gen, delay);
 }
 
-function wire(sock: WASocket, gen: number, saveCreds: () => Promise<void>): void {
+function wire(sock: WASocket, session: Session, gen: number, saveCreds: () => Promise<void>): void {
+  const current = () => gen === session.generation && !session.removed;
   sock.ev.on("creds.update", () => {
-    if (gen !== generation) return;
-    void saveCreds().catch((err) => console.error(`linked device: ${safeError(err)}`));
+    if (!current()) return;
+    void saveCreds().catch((err) => logLinked(session.id, err));
   });
   sock.ev.on("connection.update", (update) => {
-    if (gen !== generation) return;
-    void onConnection(sock, gen, update);
+    if (!current()) return;
+    void onConnection(session, sock, gen, update);
   });
   sock.ev.on("messaging-history.set", ({ chats, contacts, messages }) => {
-    if (gen !== generation) return;
-    for (const chat of chats) rememberChat(chat);
-    for (const contact of contacts) rememberContact(contact);
-    enqueueMessages(messages);
+    if (!current()) return;
+    for (const chat of chats) rememberChat(session, chat);
+    for (const contact of contacts) rememberContact(session, contact);
+    enqueueMessages(session, messages);
   });
   sock.ev.on("messages.upsert", ({ messages }) => {
-    if (gen !== generation) return;
-    enqueueMessages(messages);
+    if (!current()) return;
+    enqueueMessages(session, messages);
   });
   sock.ev.on("chats.upsert", (chats) => {
-    if (gen !== generation) return;
-    for (const chat of chats) rememberChat(chat);
+    if (!current()) return;
+    for (const chat of chats) rememberChat(session, chat);
   });
   sock.ev.on("chats.update", (chats) => {
-    if (gen !== generation) return;
-    for (const chat of chats) rememberChat(chat);
+    if (!current()) return;
+    for (const chat of chats) rememberChat(session, chat);
   });
   sock.ev.on("contacts.upsert", (contacts) => {
-    if (gen !== generation) return;
-    for (const contact of contacts) rememberContact(contact);
+    if (!current()) return;
+    for (const contact of contacts) rememberContact(session, contact);
   });
   sock.ev.on("contacts.update", (contacts) => {
-    if (gen !== generation) return;
-    for (const contact of contacts) rememberContact(contact);
+    if (!current()) return;
+    for (const contact of contacts) rememberContact(session, contact);
   });
   sock.ev.on("groups.upsert", (groups) => {
-    if (gen !== generation) return;
+    if (!current()) return;
     for (const group of groups) {
-      void upsertChat(group.id, group.subject, Boolean(group.subject)).catch((err) => {
-        console.error(`linked device: ${safeError(err)}`);
-      });
+      void upsertChat(session, group.id, group.subject, Boolean(group.subject)).catch((err) => logLinked(session.id, err));
     }
   });
   sock.ev.on("groups.update", (groups) => {
-    if (gen !== generation) return;
+    if (!current()) return;
     for (const group of groups) {
       if (!group.id || !group.subject) continue;
-      void upsertChat(group.id, group.subject, true).catch((err) => console.error(`linked device: ${safeError(err)}`));
+      void upsertChat(session, group.id, group.subject, true).catch((err) => logLinked(session.id, err));
     }
   });
 }
 
-async function onConnection(sock: WASocket, gen: number, update: { connection?: string; qr?: string; lastDisconnect?: { error?: Error } }): Promise<void> {
-  if (gen !== generation) return;
+async function onConnection(
+  session: Session,
+  sock: WASocket,
+  gen: number,
+  update: { connection?: string; qr?: string; lastDisconnect?: { error?: Error } },
+): Promise<void> {
+  if (gen !== session.generation || session.removed) return;
   if (update.qr) {
     try {
-      const showQr = runtime.phase !== "qr";
-      runtime.qrDataUrl = await toDataURL(update.qr, { margin: 1, width: 280, errorCorrectionLevel: "M" });
-      runtime.phase = "qr";
-      runtime.phone = null;
-      runtime.meJid = null;
-      runtime.lastError = null;
-      if (showQr) console.log("linked device: QR ready");
+      const showQr = session.phase !== "qr";
+      session.qrDataUrl = await toDataURL(update.qr, { margin: 1, width: 280, errorCorrectionLevel: "M" });
+      session.phase = "qr";
+      session.phone = null;
+      session.meJid = null;
+      session.lastError = null;
+      if (showQr) console.log(`linked device ${session.id}: QR ready`);
     } catch (err) {
-      runtime.lastError = safeError(err);
+      session.lastError = safeError(err);
     }
   }
   if (update.connection === "open") {
-    retryDelay = 2000;
-    runtime.phase = "open";
-    runtime.qrDataUrl = null;
-    runtime.lastError = null;
-    console.log("linked device: session open");
+    session.retryDelay = 2000;
+    session.phase = "open";
+    session.qrDataUrl = null;
+    session.lastError = null;
+    console.log(`linked device ${session.id}: session open`);
     const phone = phoneOf(sock.user);
-    if (phone) runtime.phone = phone;
-    if (sock.user?.id) runtime.meJid = sock.user.id;
+    if (phone) session.phone = phone;
+    if (sock.user?.id) session.meJid = sock.user.id;
+    if (session.phone) {
+      void ensureSessionRow(session.id, session.phone).catch((err) => logLinked(session.id, err));
+    }
     return;
   }
   if (update.connection === "close") {
-    if (live === sock) live = undefined;
-    handleClose(gen, disconnectCode(update.lastDisconnect?.error));
+    if (session.live === sock) session.live = undefined;
+    handleClose(session, gen, disconnectCode(update.lastDisconnect?.error));
   }
 }
 
@@ -594,33 +677,38 @@ async function retire(sock: WASocket | undefined): Promise<void> {
   }
 }
 
-function openSocket(): void {
-  const gen = ++generation;
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = undefined;
+function openSocket(session: Session): void {
+  const gen = ++session.generation;
+  if (session.reconnectTimer) {
+    clearTimeout(session.reconnectTimer);
+    session.reconnectTimer = undefined;
   }
-  void openSocketGen(gen);
+  void openSocketGen(session, gen);
 }
 
-async function openSocketGen(gen: number): Promise<void> {
-  const previous = live;
-  live = undefined;
+async function openSocketGen(session: Session, gen: number): Promise<void> {
+  const previous = session.live;
+  session.live = undefined;
   await retire(previous);
-  if (gen !== generation) return;
-  runtime.qrDataUrl = null;
-  runtime.phase = "connecting";
-  closeHandled = false;
+  if (gen !== session.generation || session.removed) return;
+  session.qrDataUrl = null;
+  session.phase = "connecting";
+  session.closeHandled = false;
   try {
-    await mkdir(config.linkedAuthDir, { recursive: true });
-    const { state, saveCreds } = await useMultiFileAuthState(config.linkedAuthDir);
-    if (gen !== generation) return;
+    const dir = sessionAuthDir(session.id);
+    await mkdir(dir, { recursive: true });
+    await ensureSessionRow(session.id, session.phone);
+    if (gen !== session.generation || session.removed) return;
+    const { state, saveCreds } = await useMultiFileAuthState(dir);
+    if (gen !== session.generation || session.removed) return;
     const phone = phoneOf(state.creds.me);
-    if (phone) runtime.phone = phone;
-    if (state.creds.me?.id) runtime.meJid = state.creds.me.id;
+    if (phone) session.phone = phone;
+    if (state.creds.me?.id) session.meJid = state.creds.me.id;
+    if (session.phone) await ensureSessionRow(session.id, session.phone);
+    if (gen !== session.generation || session.removed) return;
     const sock = makeWASocket({
       auth: state,
-      logger,
+      logger: sessionLogger(session.id),
       // The library otherwise marks the companion online and sends active
       // delivery receipts. Read receipts are readMessages, which is sealed off.
       markOnlineOnConnect: false,
@@ -636,50 +724,164 @@ async function openSocketGen(gen: number): Promise<void> {
       reconnect: false,
     });
     sealReadOnly(sock);
-    if (gen !== generation) {
+    if (gen !== session.generation || session.removed) {
       await retire(sock);
       return;
     }
-    live = sock;
-    wire(sock, gen, saveCreds);
+    session.live = sock;
+    wire(sock, session, gen, saveCreds);
     await sock.connect();
   } catch (err) {
     // A close event already decided whether to reconnect. connect() rejects
     // for that same close, including the restart WhatsApp asks for after a scan.
-    if (gen !== generation || closeHandled) return;
-    runtime.phase = "close";
-    runtime.lastError = safeError(err);
-    console.error(`linked device: ${runtime.lastError}`);
-    scheduleReconnect(gen, retryDelay);
-    retryDelay = Math.min(retryDelay * 2, 60_000);
+    if (gen !== session.generation || session.removed || session.closeHandled) return;
+    session.phase = "close";
+    session.lastError = safeError(err);
+    logLinked(session.id, session.lastError);
+    scheduleReconnect(session, gen, session.retryDelay);
+    session.retryDelay = Math.min(session.retryDelay * 2, 60_000);
   }
 }
 
-/** Start the companion. Failures stay in this session and do not stop the Cloud API agent. */
+async function hasLegacyAuth(): Promise<boolean> {
+  try {
+    await stat(path.join(config.linkedAuthDir, "creds.json"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Legacy first, then each phones/<id> directory. Does not create a session. */
+async function listStoredSessionIds(): Promise<string[]> {
+  const ids: string[] = [];
+  if (await hasLegacyAuth()) ids.push(LEGACY_SESSION_ID);
+  let entries;
+  try {
+    entries = await readdir(path.join(config.linkedAuthDir, "phones"), { withFileTypes: true });
+  } catch {
+    return ids;
+  }
+  const extra = entries
+    .filter((entry) => entry.isDirectory() && SESSION_ID.test(entry.name) && entry.name !== LEGACY_SESSION_ID)
+    .map((entry) => entry.name)
+    .sort();
+  ids.push(...extra);
+  return ids;
+}
+
+async function bootLinkedDevices(): Promise<void> {
+  await mkdir(config.linkedAuthDir, { recursive: true });
+  const ids = await listStoredSessionIds();
+  const start = ids.slice(0, MAX_LINKED_PHONES);
+  if (ids.length > MAX_LINKED_PHONES) {
+    console.error(`linked device: ${ids.length} phones on disk; starting ${MAX_LINKED_PHONES}`);
+  }
+  for (const id of start) {
+    if (sessions.has(id)) continue;
+    const session = createSession(id);
+    sessions.set(id, session);
+    openSocket(session);
+  }
+}
+
+async function ready(): Promise<void> {
+  if (bootPromise) await bootPromise;
+}
+
+/** Start every phone already stored. Failures stay in those sessions and do not stop the Cloud API agent. */
 export function startLinkedDevice(): void {
-  openSocket();
+  bootPromise = bootLinkedDevices().catch((err) => {
+    console.error(`linked device: ${safeError(err)}`);
+  });
 }
 
-async function wipeAuth(): Promise<void> {
-  await rm(config.linkedAuthDir, { recursive: true, force: true });
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  await rm(config.linkedAuthDir, { recursive: true, force: true });
-}
-
-/** Log out this companion only, then offer a fresh QR. Does not touch the Cloud API numbers. */
-export async function disconnectLinkedDevice(): Promise<void> {
-  generation++;
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = undefined;
+/** Delete one phone's auth files. The legacy phone's directory also holds phones/, so only files at the root go. */
+async function wipeAuth(id: string): Promise<void> {
+  if (id === LEGACY_SESSION_ID) {
+    await wipeLegacyFiles();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await wipeLegacyFiles();
+    return;
   }
-  const current = live;
-  live = undefined;
-  runtime.qrDataUrl = null;
-  runtime.phone = null;
-  runtime.meJid = null;
-  runtime.lastError = null;
-  runtime.phase = "connecting";
+  const dir = sessionAuthDir(id);
+  await rm(dir, { recursive: true, force: true });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await rm(dir, { recursive: true, force: true });
+}
+
+async function wipeLegacyFiles(): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(config.linkedAuthDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  await Promise.all(
+    entries
+      .filter((entry) => entry.isFile())
+      .map((entry) => rm(path.join(config.linkedAuthDir, entry.name), { force: true })),
+  );
+}
+
+function newSessionId(): string {
+  let id = randomBytes(8).toString("hex");
+  while (id === LEGACY_SESSION_ID || sessions.has(id)) id = randomBytes(8).toString("hex");
+  return id;
+}
+
+const PHONE_LIMIT = "At most 5 phones can be linked. Disconnect one before adding another.";
+
+function occupiedCount(stored: string[]): number {
+  return new Set([...sessions.keys(), ...stored]).size;
+}
+
+/** Create a session id, its own auth directory, and a QR. Does not touch other phones. */
+export async function addLinkedPhone(): Promise<{ id: string }> {
+  await ready();
+  const stored = await listStoredSessionIds();
+  if (occupiedCount(stored) >= MAX_LINKED_PHONES) throw new Error(PHONE_LIMIT);
+  const id = newSessionId();
+  const session = createSession(id);
+  sessions.set(id, session);
+  if (sessions.size > MAX_LINKED_PHONES) {
+    sessions.delete(id);
+    throw new Error(PHONE_LIMIT);
+  }
+  try {
+    await mkdir(sessionAuthDir(id), { recursive: true });
+    await ensureSessionRow(id, null);
+  } catch (err) {
+    session.removed = true;
+    sessions.delete(id);
+    await rm(sessionAuthDir(id), { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+  openSocket(session);
+  return { id };
+}
+
+/**
+ * Log out one phone and delete its auth. Other phones stay connected.
+ * Stored chats remain, labeled with this phone. Does not open a replacement QR.
+ */
+export async function disconnectLinkedDevice(sessionId: string): Promise<boolean> {
+  await ready();
+  if (!SESSION_ID.test(sessionId)) return false;
+  const session = sessions.get(sessionId);
+  if (!session) return false;
+  session.removed = true;
+  session.generation++;
+  if (session.reconnectTimer) {
+    clearTimeout(session.reconnectTimer);
+    session.reconnectTimer = undefined;
+  }
+  const current = session.live;
+  session.live = undefined;
+  session.qrDataUrl = null;
+  session.lastError = null;
+  session.phase = "close";
+  sessions.delete(sessionId);
   if (current) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -691,9 +893,8 @@ export async function disconnectLinkedDevice(): Promise<void> {
     if (timer) clearTimeout(timer);
     await retire(current);
   }
-  await wipeAuth();
-  retryDelay = 2000;
-  openSocket();
+  await wipeAuth(sessionId);
+  return true;
 }
 
 const JID_TITLE = /@(?:lid|s\.whatsapp\.net|g\.us|c\.us|newsletter|broadcast)$/i;
@@ -786,6 +987,9 @@ export interface LinkedChatSummary {
   preview: string;
   fromMe: boolean;
   sender: string;
+  sessionId: string;
+  /** Which linked phone this thread belongs to. */
+  phoneLabel: string;
 }
 
 export interface LinkedChatMessageView {
@@ -804,6 +1008,7 @@ export interface LinkedChatRead {
   title: string;
   safeTitle: string;
   isGroup: boolean;
+  phoneLabel: string;
   messages: LinkedChatMessageView[];
   olderOmitted: boolean;
 }
@@ -813,6 +1018,8 @@ interface ChatListRow {
   jid: string;
   title: string | null;
   is_group: boolean;
+  session_id: string;
+  session_phone: string | null;
   push_name: string | null;
   sent_at: Date;
   hk_time: string;
@@ -832,15 +1039,17 @@ function previewOf(rawType: string, hasMedia: boolean, textBody: string | null, 
 }
 
 const CHAT_LIST_SQL = `
-SELECT c.id, c.jid, c.title, c.is_group,
+SELECT c.id, c.jid, c.title, c.is_group, c.session_id, s.phone AS session_phone,
        push.name AS push_name,
        last.sent_at, last.hk_time, last.text_body, last.transcript, last.raw_type,
        last.from_me, last.sender_name, last.has_media
 FROM linked_chats c
+LEFT JOIN linked_sessions s ON s.id = c.session_id
 LEFT JOIN LATERAL (
   SELECT m.sender_name AS name
   FROM linked_messages m
   WHERE m.chat_jid = c.jid
+    AND m.session_id = c.session_id
     AND c.is_group = false
     AND m.from_me = false
     AND NULLIF(btrim(m.sender_name), '') IS NOT NULL
@@ -854,6 +1063,7 @@ JOIN LATERAL (
          (m.media_path IS NOT NULL) AS has_media
   FROM linked_messages m
   WHERE m.chat_jid = c.jid
+    AND m.session_id = c.session_id
   ORDER BY m.sent_at DESC, m.id DESC
   LIMIT 1
 ) last ON true
@@ -861,12 +1071,14 @@ WHERE ($1::text IS NULL
        OR COALESCE(c.title, '') ILIKE $1 ESCAPE '\\'
        OR COALESCE(push.name, '') ILIKE $1 ESCAPE '\\'
        OR EXISTS (
-         SELECT 1 FROM linked_messages s
-         WHERE s.chat_jid = c.jid
-           AND (COALESCE(s.text_body, '') ILIKE $1 ESCAPE '\\'
-                OR COALESCE(s.transcript, '') ILIKE $1 ESCAPE '\\'
-                OR COALESCE(s.sender_name, '') ILIKE $1 ESCAPE '\\')
+         SELECT 1 FROM linked_messages smsg
+         WHERE smsg.chat_jid = c.jid
+           AND smsg.session_id = c.session_id
+           AND (COALESCE(smsg.text_body, '') ILIKE $1 ESCAPE '\\'
+                OR COALESCE(smsg.transcript, '') ILIKE $1 ESCAPE '\\'
+                OR COALESCE(smsg.sender_name, '') ILIKE $1 ESCAPE '\\')
        ))
+  AND ($3::text IS NULL OR c.session_id = $3)
 ORDER BY last.sent_at DESC, c.id DESC
 LIMIT $2`;
 
@@ -884,14 +1096,21 @@ function mapChat(row: ChatListRow): LinkedChatSummary {
     preview: previewOf(row.raw_type, Boolean(row.has_media), row.text_body, row.transcript),
     fromMe,
     sender: senderLabel(fromMe, row.sender_name, names.title, isGroup),
+    sessionId: row.session_id,
+    phoneLabel: linkedPhoneLabel(row.session_phone, row.session_id),
   };
 }
 
-/** Recent linked chats. `more` means another page exists past `limit`. */
-export async function listLinkedChats(query: string | null, limit: number): Promise<{ chats: LinkedChatSummary[]; more: boolean }> {
+/** Recent linked chats from every phone, or one phone when `sessionId` is set. `more` means another page exists past `limit`. */
+export async function listLinkedChats(
+  query: string | null,
+  limit: number,
+  sessionId?: string | null,
+): Promise<{ chats: LinkedChatSummary[]; more: boolean }> {
   const cap = Math.min(Math.max(limit, 1), 200);
   const pattern = searchPattern(query, cap > 30 ? 200 : 80);
-  const { rows } = await pool.query<ChatListRow>(CHAT_LIST_SQL, [pattern, cap + 1]);
+  const phone = sessionId && SESSION_ID.test(sessionId) ? sessionId : null;
+  const { rows } = await pool.query<ChatListRow>(CHAT_LIST_SQL, [pattern, cap + 1, phone]);
   const more = rows.length > cap;
   return { chats: (more ? rows.slice(0, cap) : rows).map(mapChat), more };
 }
@@ -915,6 +1134,7 @@ SELECT m.sender_name, m.sent_at,
        (m.media_path IS NOT NULL) AS has_media, m.transcript_error
 FROM linked_messages m
 WHERE m.chat_jid = $1
+  AND m.session_id = $4
   AND (
     $3::boolean OR NOT (
       m.raw_type IN ('stub', 'unknown', 'protocol')
@@ -933,12 +1153,21 @@ LIMIT $2`;
  */
 export async function readLinkedChat(id: number, cap: number, includeSystem: boolean): Promise<LinkedChatRead | null> {
   if (!Number.isInteger(id) || id <= 0) return null;
-  const chat = await pool.query<{ id: unknown; jid: string; title: string | null; is_group: boolean; push_name: string | null }>(
-    `SELECT c.id, c.jid, c.title, c.is_group,
+  const chat = await pool.query<{
+    id: unknown;
+    jid: string;
+    title: string | null;
+    is_group: boolean;
+    session_id: string;
+    session_phone: string | null;
+    push_name: string | null;
+  }>(
+    `SELECT c.id, c.jid, c.title, c.is_group, c.session_id, s.phone AS session_phone,
             (
               SELECT m.sender_name
               FROM linked_messages m
               WHERE m.chat_jid = c.jid
+                AND m.session_id = c.session_id
                 AND c.is_group = false
                 AND m.from_me = false
                 AND NULLIF(btrim(m.sender_name), '') IS NOT NULL
@@ -946,6 +1175,7 @@ export async function readLinkedChat(id: number, cap: number, includeSystem: boo
               LIMIT 1
             ) AS push_name
      FROM linked_chats c
+     LEFT JOIN linked_sessions s ON s.id = c.session_id
      WHERE c.id = $1`,
     [id],
   );
@@ -954,7 +1184,7 @@ export async function readLinkedChat(id: number, cap: number, includeSystem: boo
   const isGroup = Boolean(row.is_group);
   const names = displayTitle(row.title, row.push_name, isGroup, row.jid);
   const limit = Math.min(Math.max(cap, 1), 500);
-  const messages = await pool.query<MessageRow>(CHAT_MESSAGES_SQL, [row.jid, limit + 1, includeSystem]);
+  const messages = await pool.query<MessageRow>(CHAT_MESSAGES_SQL, [row.jid, limit + 1, includeSystem, row.session_id]);
   const olderOmitted = messages.rows.length > limit;
   const kept = (olderOmitted ? messages.rows.slice(0, limit) : messages.rows).reverse();
   return {
@@ -962,6 +1192,7 @@ export async function readLinkedChat(id: number, cap: number, includeSystem: boo
     title: names.title,
     safeTitle: names.safeTitle,
     isGroup,
+    phoneLabel: linkedPhoneLabel(row.session_phone, row.session_id),
     olderOmitted,
     messages: kept.flatMap((message) => {
       const text = clean(message.text_body);
@@ -985,11 +1216,17 @@ export async function readLinkedChat(id: number, cap: number, includeSystem: boo
   };
 }
 
-export async function linkedDeviceView(query?: string | null): Promise<{
-  phase: Phase;
-  qrDataUrl: string | null;
-  phone: string | null;
-  lastError: string | null;
+export async function linkedDeviceView(query?: string | null, sessionFilter?: string | null): Promise<{
+  maxPhones: number;
+  phones: {
+    id: string;
+    label: string;
+    phone: string | null;
+    phase: Phase;
+    qrDataUrl: string | null;
+    lastError: string | null;
+  }[];
+  filters: { id: string; label: string }[];
   chats: number;
   messages: number;
   chatList: {
@@ -1000,19 +1237,46 @@ export async function linkedDeviceView(query?: string | null): Promise<{
     preview: string;
     from_me: boolean;
     sender: string;
+    session_id: string;
+    phone_label: string;
   }[];
 }> {
+  const sessionId = sessionFilter && SESSION_ID.test(sessionFilter) ? sessionFilter : null;
   const counts = await pool.query(
     `SELECT
        (SELECT count(*) FROM linked_chats)::int AS chats,
        (SELECT count(*) FROM linked_messages)::int AS messages`,
   );
-  const { chats } = await listLinkedChats(query ?? null, 200);
+  const { chats } = await listLinkedChats(query ?? null, 200, sessionId);
+  const liveIds = [...sessions.keys()];
+  const storedPhones = await pool.query<{ id: string; phone: string | null }>(
+    `SELECT s.id, s.phone
+     FROM linked_sessions s
+     WHERE EXISTS (SELECT 1 FROM linked_chats c WHERE c.session_id = s.id)
+        OR s.id = ANY($1::text[])
+     ORDER BY (s.id = 'legacy') DESC, s.created_at, s.id`,
+    [liveIds],
+  );
+  const filters: { id: string; label: string }[] = storedPhones.rows.map((row) => ({
+    id: row.id,
+    label: linkedPhoneLabel(sessions.get(row.id)?.phone ?? row.phone, row.id),
+  }));
+  const seen = new Set(filters.map((item) => item.id));
+  for (const session of sessions.values()) {
+    if (seen.has(session.id)) continue;
+    filters.push({ id: session.id, label: linkedPhoneLabel(session.phone, session.id) });
+  }
   return {
-    phase: runtime.phase,
-    qrDataUrl: runtime.phase === "qr" ? runtime.qrDataUrl : null,
-    phone: runtime.phone,
-    lastError: runtime.lastError,
+    maxPhones: MAX_LINKED_PHONES,
+    phones: [...sessions.values()].map((session) => ({
+      id: session.id,
+      label: linkedPhoneLabel(session.phone, session.id),
+      phone: session.phone,
+      phase: session.phase,
+      qrDataUrl: session.phase === "qr" ? session.qrDataUrl : null,
+      lastError: session.lastError,
+    })),
+    filters,
     chats: counts.rows[0]?.chats ?? 0,
     messages: counts.rows[0]?.messages ?? 0,
     chatList: chats.map((chat) => ({
@@ -1023,6 +1287,8 @@ export async function linkedDeviceView(query?: string | null): Promise<{
       preview: chat.preview,
       from_me: chat.fromMe,
       sender: chat.sender,
+      session_id: chat.sessionId,
+      phone_label: chat.phoneLabel,
     })),
   };
 }

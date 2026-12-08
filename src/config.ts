@@ -53,7 +53,7 @@ export const config = {
   } as Record<ChannelName, ChannelConfig | undefined>,
   graphUrl: graphVersion ? `${graphBase}/${graphVersion}` : graphBase,
   mediaDir: process.env.MEDIA_DIR || "./data/media",
-  /** Baileys auth for the read-only linked device. A restart must not need a new scan. */
+  /** Root of read-only linked-phone auth on the linked_auth volume. The original phone stays as files in this directory. Each extra phone is phones/<id>/. */
   linkedAuthDir: process.env.LINKED_AUTH_DIR || "./data/linked-auth",
   /** Empty disables the /admin viewer entirely. */
   adminPassword: process.env.ADMIN_PASSWORD || "",
