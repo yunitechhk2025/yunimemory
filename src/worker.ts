@@ -1,9 +1,11 @@
 // Background loop: normalize new webhook events (agent-number messages are
-// acked as soon as they are stored), download media, transcribe audio, then reply.
+// acked as soon as they are stored), download media, transcribe audio, reply,
+// then send a due boss brief. Briefs stay in this loop; there is no second process.
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { replyToAgentConversations } from "./agent.ts";
+import { sendDueBriefs } from "./briefs.ts";
 import { config, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 import { ingestPendingEvents } from "./ingest.ts";
@@ -139,6 +141,7 @@ export async function runWorker(): Promise<never> {
       await downloadPendingMedia();
       await transcribePendingAudio();
       await replyToAgentConversations();
+      await sendDueBriefs();
     } catch (err) {
       console.error("worker tick failed:", err);
     }

@@ -3,6 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import express from "express";
+import { briefSettings, saveBriefSettings } from "./briefs.ts";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import {
@@ -325,6 +326,22 @@ admin.delete("/api/boss/:waId", async (req, res) => {
   if (!requireXhr(req, res)) return;
   await pool.query("DELETE FROM boss_numbers WHERE wa_id = $1", [String(req.params.waId)]);
   res.json({ ok: true });
+});
+
+admin.get("/api/briefs", async (_req, res) => {
+  res.json(await briefSettings());
+});
+
+admin.post("/api/briefs", express.json({ limit: "2kb" }), async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const morning = req.body?.morning;
+  const friday = req.body?.friday;
+  if (typeof morning !== "boolean" || typeof friday !== "boolean") {
+    res.status(400).json({ error: "morning and friday must be true or false." });
+    return;
+  }
+  await saveBriefSettings({ morning, friday });
+  res.json({ ok: true, morning, friday });
 });
 
 admin.get("/api/google", async (_req, res) => {

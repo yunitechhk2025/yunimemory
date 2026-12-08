@@ -184,7 +184,7 @@
     <div class="tablewrap">
       <div class="card" style="margin-top:0">
         <h2>Boss numbers</h2>
-        <p class="sub">Only these WhatsApp numbers can use Google Drive, Calendar and Gmail drafts when they message the agent number. Customers never get them. The agent never sends email.</p>
+        <p class="sub">Only these WhatsApp numbers can use Google Drive, Calendar, Gmail drafts, to-dos and meeting notes when they message the agent number. Customers never get them. The agent never sends email.</p>
         <form id="bossForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
           <input id="bossNumber" required placeholder="+852 5123 4567" style="width:200px">
           <input id="bossLabel" placeholder="Name (optional)" style="width:200px">
@@ -194,6 +194,14 @@
           <thead><tr><th>Number</th><th>Name</th><th>WhatsApp name</th><th>Added</th><th></th></tr></thead>
           <tbody id="bossRows"></tbody>
         </table>
+      </div>
+
+      <div class="card">
+        <h2>Scheduled briefs</h2>
+        <p class="sub">Sent on the agent number to each boss number, in Cantonese. 08:30: today's calendar, time clashes, travel time when the next place is different, unread mail from the last two days (subject and sender name only), and open to-dos. Friday 18:00: open to-dos and Monday's first events. Times are Hong Kong. If that number has not written to the agent in 24 hours, the brief is skipped. Nothing is emailed. A restart later the same day does not send a second copy.</p>
+        <label style="display:flex;align-items:center;gap:6px;margin:8px 0"><input id="briefMorning" type="checkbox" checked> Morning brief, 08:30 (on by default)</label>
+        <label style="display:flex;align-items:center;gap:6px;margin:8px 0"><input id="briefFriday" type="checkbox"> Friday 18:00 weekend wrap (off by default)</label>
+        <p class="sub" id="briefStatus" style="margin:8px 0 0"></p>
       </div>
 
       <div class="card">
@@ -659,6 +667,31 @@ async function loadRuns() {
   if (!rows.length) document.getElementById("runRows").replaceChildren(el("tr", {}, el("td", { colspan: 7, class: "empty" }, "No agent runs")));
 }
 
+let briefReady = false;
+
+async function loadBriefs() {
+  briefReady = false;
+  const briefs = await api("briefs");
+  document.getElementById("briefMorning").checked = briefs.morning !== false;
+  document.getElementById("briefFriday").checked = briefs.friday === true;
+  document.getElementById("briefStatus").textContent = "";
+  briefReady = true;
+}
+
+async function saveBriefs() {
+  if (!briefReady) return;
+  const status = document.getElementById("briefStatus");
+  try {
+    await post("briefs", {
+      morning: document.getElementById("briefMorning").checked,
+      friday: document.getElementById("briefFriday").checked,
+    });
+    status.textContent = "Saved.";
+  } catch (err) {
+    status.textContent = err.message;
+  }
+}
+
 async function loadBoss() {
   const rows = await api("boss");
   const body = document.getElementById("bossRows");
@@ -709,7 +742,7 @@ async function refresh() {
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
     if (state.view === "models") { await loadModels(); await loadTranscribe(); }
-    if (state.view === "google") { await loadBoss(); await loadGoogle(); }
+    if (state.view === "google") { await loadBoss(); await loadBriefs(); await loadGoogle(); }
   } catch (err) {
     console.error(err);
   }
@@ -783,6 +816,8 @@ document.getElementById("sttClear").addEventListener("click", async () => {
 document.getElementById("retryAll").addEventListener("click", () => retryEvents("events/retry-failed"));
 document.getElementById("checkModels").addEventListener("click", checkModels);
 installModelDrag();
+document.getElementById("briefMorning").addEventListener("change", saveBriefs);
+document.getElementById("briefFriday").addEventListener("change", saveBriefs);
 document.getElementById("bossForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {

@@ -1,8 +1,11 @@
 // The boss's Google account: OAuth connection from /admin, plus the Drive,
 // Calendar and Gmail tools the agent can call. Gmail is drafts only: this file
-// has no send call, and it stores no contact addresses. PDF, Word and Excel
-// files are read by letting Drive convert a temporary copy, then deleting it.
+// has no send call, and it stores no contact addresses. New Google Docs are
+// uploaded through Drive and converted in place. PDF, Word and Excel files are
+// read by letting Drive convert a temporary copy, then deleting it.
+import { randomBytes } from "node:crypto";
 import { pool } from "./db.ts";
+import { hkDayRange } from "./hk-time.ts";
 
 const SCOPES = [
   "https://www.googleapis.com/auth/drive.readonly",
@@ -687,6 +690,173 @@ export async function googleAccessCheck(): Promise<{ name: string; ok: boolean; 
       return drafts.length ? `${drafts.length} drafts` : "No drafts";
     }),
   ]);
+}
+
+/**
+ * Creates a Google Doc by uploading HTML (then plain text) and converting it
+ * with the existing drive.file scope. No Docs API scope and no email.
+ */
+export async function createGoogleDoc(
+  title: string,
+  html: string,
+  plain: string,
+): Promise<{ name: string; link: string }> {
+  try {
+    try {
+      return await postGoogleDoc(title, "text/html; charset=UTF-8", html);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("Google Doc HTML upload failed:", message.slice(0, 200));
+      return await postGoogleDoc(title, "text/plain; charset=UTF-8", plain);
+    }
+  } catch (err) {
+    throw new Error(googleErrorMessage(err));
+  }
+}
+
+async function postGoogleDoc(
+  title: string,
+  contentType: string,
+  body: string,
+): Promise<{ name: string; link: string }> {
+  const boundary = `yunimemory${randomBytes(12).toString("hex")}`;
+  const meta = JSON.stringify({ name: title, mimeType: GOOGLE_DOC });
+  const payload = [
+    `--${boundary}`,
+    "Content-Type: application/json; charset=UTF-8",
+    "",
+    meta,
+    `--${boundary}`,
+    `Content-Type: ${contentType}`,
+    "",
+    body,
+    `--${boundary}--`,
+    "",
+  ].join("\r\n");
+  const created = (await google(
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,webViewLink",
+    {
+      method: "POST",
+      headers: { "content-type": `multipart/related; boundary=${boundary}` },
+      body: payload,
+    },
+  )) as { id?: string; name?: string; webViewLink?: string };
+  if (!created.id) throw new Error("Drive did not return a document id");
+  const name = created.name || title;
+  const link = created.webViewLink || `https://docs.google.com/document/d/${created.id}/edit`;
+  let exported = "";
+  try {
+    exported = (await exportText(created.id)).trim();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("Could not re-read new Google Doc:", message.slice(0, 200));
+    return { name, link };
+  }
+  if (!exported) {
+    await googleRaw(`${DRIVE}/files/${created.id}?supportsAllDrives=true`, { method: "DELETE" })
+      .catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error("Could not delete empty Google Doc:", message.slice(0, 200));
+      });
+    throw new Error("Drive created a document with no text");
+  }
+  return { name, link };
+}
+
+export interface DatedEvent {
+  summary: string;
+  location: string;
+  allDay: boolean;
+  startMs: number | null;
+  endMs: number | null;
+  when: string;
+}
+
+/** Events on one Hong Kong calendar date. Attendees are not requested, so no addresses are read. */
+export async function eventsOnHongKongDate(isoDate: string): Promise<DatedEvent[]> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return [];
+  const { timeMin, timeMax } = hkDayRange(isoDate);
+  const params = new URLSearchParams({
+    singleEvents: "true",
+    orderBy: "startTime",
+    maxResults: "40",
+    timeMin,
+    timeMax,
+    timeZone: HK,
+    fields: "items(id,summary,location,status,start,end)",
+  });
+  const result = (await google(`${CALENDAR}/events?${params}`)) as { items?: CalEvent[] };
+  return (result.items ?? []).filter((event) => event.status !== "cancelled").map(datedEvent);
+}
+
+function hkClock(ms: number): string {
+  return new Intl.DateTimeFormat("en-HK", {
+    timeZone: HK, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(new Date(ms));
+}
+
+function datedEvent(event: CalEvent): DatedEvent {
+  const summary = (event.summary || "(無標題)").replace(/\s+/g, " ").trim();
+  const location = (event.location || "").replace(/[\r\n]+/g, " ").trim();
+  if (event.start?.date && !event.start.dateTime) {
+    return { summary, location, allDay: true, startMs: null, endMs: null, when: "全日" };
+  }
+  const startMs = event.start?.dateTime ? new Date(event.start.dateTime).getTime() : NaN;
+  const endMs = event.end?.dateTime ? new Date(event.end.dateTime).getTime() : NaN;
+  const timed = !Number.isNaN(startMs) && !Number.isNaN(endMs);
+  return {
+    summary,
+    location,
+    allDay: false,
+    startMs: Number.isNaN(startMs) ? null : startMs,
+    endMs: Number.isNaN(endMs) ? null : endMs,
+    when: timed ? `${hkClock(startMs)}–${hkClock(endMs)}` : "時間未明",
+  };
+}
+
+export interface BriefMailLine {
+  subject: string;
+  sender: string;
+  date: string;
+}
+
+/** Unread mail from the last two days. Subject, display name and date only — the address is dropped. */
+export async function unreadMailForBrief(): Promise<{ items: BriefMailLine[]; more: boolean }> {
+  const params = new URLSearchParams({ q: "is:unread newer_than:2d", maxResults: "8" });
+  const list = (await google(`${GMAIL}/messages?${params}`)) as {
+    messages?: { id: string }[];
+    resultSizeEstimate?: number;
+  };
+  const ids = list.messages ?? [];
+  const messages = await Promise.all(ids.map((item) => gmailMessage(item.id, false)));
+  return {
+    items: messages.map((message) => ({
+      subject: mailField(gmailHeader(message.payload, "Subject"), "(無主題)"),
+      sender: mailField(gmailHeader(message.payload, "From"), "未具名"),
+      date: mailDate(gmailHeader(message.payload, "Date")),
+    })),
+    more: (list.resultSizeEstimate ?? ids.length) > ids.length,
+  };
+}
+
+function mailField(value: string, fallback: string): string {
+  const clean = value
+    .replace(/<[^>]*>/g, " ")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, " ")
+    .replace(/@/g, " ")
+    .replace(/["']/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  return clean || fallback;
+}
+
+function mailDate(raw: string): string {
+  const parsed = new Date(raw);
+  if (!raw.trim() || Number.isNaN(parsed.getTime())) return mailField(raw, "日期未明");
+  return new Intl.DateTimeFormat("zh-HK", {
+    timeZone: HK, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(parsed);
 }
 
 /** Tool definitions in OpenAI chat/completions format. */

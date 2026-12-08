@@ -1,7 +1,8 @@
 // Answers users on the agent WhatsApp number with an LLM.
 import { config, type ChannelConfig } from "./config.ts";
 import { pool } from "./db.ts";
-import { GOOGLE_TOOLS, googleConnected, runGoogleTool } from "./google.ts";
+import { BOSS_EXTRA_INSTRUCTIONS, BOSS_TOOLS, bossTimeLine, runBossTool } from "./boss-tools.ts";
+import { googleConnected } from "./google.ts";
 import { completeChat, type ChatMessage, type Tools } from "./llm.ts";
 import { transcriptionEnabled } from "./transcribe.ts";
 import { markReadWithTyping, sendReaction, sendText } from "./whatsapp.ts";
@@ -94,15 +95,18 @@ const BOSS_INSTRUCTIONS =
   "你没有发送邮件的功能，绝对不要说邮件已经发出。不要把邮箱地址当成联系人记下来。";
 
 const BOSS_NOT_CONNECTED =
-  "你现在是在和老板本人对话，不是客户。Google 账号还没有连接，所以你现在无法查看他的 Drive、Calendar 或 Gmail。" +
-  "如果老板要求查这些，告诉他先在后台 /admin 的「Boss & Google」页面连接 Google。";
+  "你现在是在和老板本人对话，不是客户。Google 账号还没有连接，所以你现在无法查看他的 Drive、Calendar、Gmail，也不能记待办或写会议纪要。" +
+  "如果老板要求这些，告诉他先在后台 /admin 的「Boss & Google」页面连接 Google。";
 
-/** Drive tools and instructions when this WhatsApp number is listed as a boss number in /admin. */
+/** Boss tools when this WhatsApp number is listed in /admin and Google is connected. */
 async function bossAccess(waId: string): Promise<{ instructions: string; tools?: Tools } | null> {
   const { rowCount } = await pool.query("SELECT 1 FROM boss_numbers WHERE wa_id = $1", [waId]);
   if (!rowCount) return null;
   if (!(await googleConnected())) return { instructions: BOSS_NOT_CONNECTED };
-  return { instructions: BOSS_INSTRUCTIONS, tools: { definitions: GOOGLE_TOOLS, run: runGoogleTool } };
+  return {
+    instructions: `${BOSS_INSTRUCTIONS}\n${BOSS_EXTRA_INSTRUCTIONS}\n${bossTimeLine()}`,
+    tools: { definitions: BOSS_TOOLS, run: runBossTool },
+  };
 }
 
 /**

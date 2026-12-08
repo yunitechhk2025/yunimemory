@@ -167,6 +167,38 @@ CREATE TABLE IF NOT EXISTS google_account (
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
 
+-- 14) One to-do list for the boss. No email addresses and no per-number split.
+CREATE TABLE IF NOT EXISTS todos (
+  id           bigserial PRIMARY KEY,
+  text         text NOT NULL,
+  status       text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  completed_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS todos_open_idx ON todos (created_at, id) WHERE status = 'open';
+
+-- 15) Scheduled brief toggles. app_settings stores integers only, so booleans live here.
+--     Morning defaults on. The Friday 18:00 wrap defaults off.
+CREATE TABLE IF NOT EXISTS brief_settings (
+  id               int PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  morning_enabled  boolean NOT NULL DEFAULT true,
+  friday_enabled   boolean NOT NULL DEFAULT false,
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO brief_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
+-- 16) One row per boss per Hong Kong date per brief. A later restart the same day
+--     does not send again. status skipped means the 24-hour window was closed.
+CREATE TABLE IF NOT EXISTS brief_deliveries (
+  kind        text NOT NULL CHECK (kind IN ('morning', 'friday')),
+  wa_id       text NOT NULL,
+  hk_date     date NOT NULL,
+  status      text NOT NULL CHECK (status IN ('sent', 'skipped')),
+  reason      text,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (kind, wa_id, hk_date)
+);
+
 -- What AI jobs should read: one row per message with a single `content`
 -- column, whether the customer typed it or said it.
 CREATE OR REPLACE VIEW ai_messages AS
