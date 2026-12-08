@@ -282,7 +282,7 @@
 </main>
 
 <script>
-const state = { view: "chats", conversationId: null, conversations: [], linkedChatId: null, linkedChats: [], linkedSignature: "" };
+const state = { view: "chats", conversationId: null, conversations: [], linkedChatId: null, linkedChats: [], linkedSignature: "", linkedListSignature: "" };
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -882,7 +882,8 @@ document.getElementById("bossForm").addEventListener("submit", async (e) => {
     alert(err.message);
   }
 });
-let linkedLoad = 0;
+let linkedJob = null;
+let linkedRerun = false;
 let linkedQrPhones = "";
 function linkedPhoneStatus(phone) {
   if (phone.phase === "open") return "Connected";
@@ -967,15 +968,33 @@ function linkedChatNodes(chats) {
   }
   return nodes;
 }
-async function loadLinked() {
-  const ticket = ++linkedLoad;
+function loadLinked() {
+  if (linkedJob) {
+    linkedRerun = true;
+    return linkedJob;
+  }
+  const job = (async () => {
+    try {
+      do {
+        linkedRerun = false;
+        await loadLinkedOnce();
+      } while (linkedRerun && !document.hidden && state.view === "linked");
+    } finally {
+      if (linkedJob === job) linkedJob = null;
+    }
+  })();
+  linkedJob = job;
+  return job;
+}
+async function loadLinkedOnce() {
   const params = new URLSearchParams();
   const q = document.getElementById("linkedSearch").value.trim();
   const session = document.getElementById("linkedPhoneFilter").value;
   if (q) params.set("q", q);
   if (session) params.set("session", session);
   const data = await api("linked" + (params.toString() ? "?" + params : ""));
-  if (ticket !== linkedLoad) return;
+  if (document.getElementById("linkedSearch").value.trim() !== q) return;
+  if (document.getElementById("linkedPhoneFilter").value !== session) return;
   const phones = data.phones || [];
   renderLinkedPhones(phones);
   const add = document.getElementById("linkedAdd");
@@ -988,20 +1007,28 @@ async function loadLinked() {
   if (waiting && waiting !== linkedQrPhones) document.getElementById("linkedHelp").open = true;
   linkedQrPhones = waiting;
   const select = document.getElementById("linkedPhoneFilter");
-  select.replaceChildren(
-    el("option", { value: "" }, "All phones"),
-    ...(data.filters || []).map((phone) => el("option", { value: phone.id }, phone.label)),
-  );
-  if ([...select.options].some((option) => option.value === session)) select.value = session;
-  state.linkedChats = data.chatList || [];
-  const list = document.getElementById("linkedList");
-  const scroll = list.scrollTop;
-  if (!state.linkedChats.length) {
-    list.replaceChildren(el("div", { class: "empty" }, q ? "No matching chats" : "No linked chats yet"));
-  } else {
-    list.replaceChildren(...linkedChatNodes(state.linkedChats));
+  const filterSig = JSON.stringify((data.filters || []).map((phone) => [phone.id, phone.label]));
+  if (select.dataset.sig !== filterSig) {
+    select.dataset.sig = filterSig;
+    select.replaceChildren(
+      el("option", { value: "" }, "All phones"),
+      ...(data.filters || []).map((phone) => el("option", { value: phone.id }, phone.label)),
+    );
+    if ([...select.options].some((option) => option.value === session)) select.value = session;
   }
-  list.scrollTop = scroll;
+  state.linkedChats = data.chatList || [];
+  const listSig = JSON.stringify(state.linkedChats.map((c) => [c.id, c.title, c.is_group, c.last_at, c.preview, c.from_me, c.sender, c.session_id, c.phone_label]));
+  if (listSig !== state.linkedListSignature) {
+    state.linkedListSignature = listSig;
+    const list = document.getElementById("linkedList");
+    const scroll = list.scrollTop;
+    if (!state.linkedChats.length) {
+      list.replaceChildren(el("div", { class: "empty" }, q ? "No matching chats" : "No linked chats yet"));
+    } else {
+      list.replaceChildren(...linkedChatNodes(state.linkedChats));
+    }
+    list.scrollTop = scroll;
+  }
   if (state.linkedChatId != null) await loadLinkedMessages(false);
 }
 
@@ -1023,6 +1050,10 @@ async function loadLinkedMessages(scrollToEnd) {
   const view = await api("linked/chats/" + id + "/messages");
   if (id !== state.linkedChatId) return;
   const rows = view.messages || [];
+  const signature = id + ":" + (view.title || "") + ":" + (view.phone_label || "") + ":" + (view.is_group ? "1" : "0") + ":" + (view.older_omitted ? "1" : "0") + ":" +
+    JSON.stringify(rows.map((m) => [m.sent_at, m.sender, m.from_me, m.text, m.note, m.transcript, m.transcript_error]));
+  if (!scrollToEnd && signature === state.linkedSignature) return;
+  state.linkedSignature = signature;
   document.getElementById("linkedThreadHead").replaceChildren(
     el("button", { class: "back link", onclick: () => document.getElementById("linked").classList.remove("open") }, "← Back"),
     el("b", {}, view.title || "Chat"), " ",
@@ -1030,9 +1061,6 @@ async function loadLinkedMessages(scrollToEnd) {
     el("span", { class: "tag" + (view.is_group ? " group" : "") }, view.is_group ? "group" : "1:1"),
     el("div", { class: "sub" }, view.older_omitted ? "Latest messages" : rows.length + " messages"),
   );
-  const signature = id + ":" + JSON.stringify(rows.map((m) => [m.sent_at, m.sender, m.text, m.note, m.transcript, m.transcript_error]));
-  if (!scrollToEnd && signature === state.linkedSignature) return;
-  state.linkedSignature = signature;
   if (!rows.length) {
     box.replaceChildren(el("div", { class: "empty" }, "No messages"));
     return;
@@ -1127,7 +1155,11 @@ setInterval(() => {
 setInterval(() => {
   if (document.hidden || state.view !== "linked") return;
   loadLinked().catch(console.error);
-}, 3000);
+}, 2000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || state.view !== "linked") return;
+  loadLinked().catch(console.error);
+});
 </script>
 </body>
 </html>

@@ -22,6 +22,7 @@ import makeWASocket, {
   isJidBroadcast,
   isJidGroup,
   isJidNewsletter,
+  proto,
   useMultiFileAuthState,
   WAMessageStubType,
 } from "@whiskeysockets/baileys";
@@ -54,8 +55,13 @@ interface Session {
   phone: string | null;
   meJid: string | null;
   lastError: string | null;
-  ingestQueue: WAMessage[];
-  ingesting: boolean;
+  /** Live messages. Drained on their own so a history backlog cannot hold them. */
+  liveQueue: WAMessage[];
+  /** History sync and offline catch-up. Inserted as it arrives, without blocking a live message. */
+  backlogQueue: WAMessage[];
+  ingestingLive: boolean;
+  ingestingBacklog: boolean;
+  flushTimer?: ReturnType<typeof setInterval>;
 }
 
 const sessions = new Map<string, Session>();
@@ -149,8 +155,10 @@ function createSession(id: string): Session {
     phone: null,
     meJid: null,
     lastError: null,
-    ingestQueue: [],
-    ingesting: false,
+    liveQueue: [],
+    backlogQueue: [],
+    ingestingLive: false,
+    ingestingBacklog: false,
   };
 }
 
@@ -292,19 +300,27 @@ function sealReadOnly(sock: WASocket): void {
   }
 }
 
-function enqueueMessages(session: Session, messages: WAMessage[]): void {
-  for (const msg of messages) session.ingestQueue.push(msg);
-  void drainIngest(session);
+function enqueueLive(session: Session, messages: WAMessage[]): void {
+  for (const msg of messages) session.liveQueue.push(msg);
+  void drainQueue(session, "live");
 }
 
-async function drainIngest(session: Session): Promise<void> {
-  if (session.ingesting) return;
-  session.ingesting = true;
+function enqueueBacklog(session: Session, messages: WAMessage[]): void {
+  for (const msg of messages) session.backlogQueue.push(msg);
+  void drainQueue(session, "backlog");
+}
+
+/** Insert each message as soon as it is queued. Live and history run side by side. */
+async function drainQueue(session: Session, kind: "live" | "backlog"): Promise<void> {
+  const live = kind === "live";
+  if (live ? session.ingestingLive : session.ingestingBacklog) return;
+  if (live) session.ingestingLive = true;
+  else session.ingestingBacklog = true;
+  const queue = live ? session.liveQueue : session.backlogQueue;
   try {
-    while (session.ingestQueue.length) {
-      const msg = session.ingestQueue.shift();
-      if (!msg) break;
-      if (session.removed) break;
+    while (queue.length) {
+      const msg = queue.shift();
+      if (!msg || session.removed) break;
       try {
         await storeMessage(session, msg);
       } catch (err) {
@@ -312,9 +328,33 @@ async function drainIngest(session: Session): Promise<void> {
       }
     }
   } finally {
-    session.ingesting = false;
-    if (session.ingestQueue.length && !session.removed) void drainIngest(session);
+    if (live) session.ingestingLive = false;
+    else session.ingestingBacklog = false;
+    if (queue.length && !session.removed) void drainQueue(session, kind);
   }
+}
+
+/**
+ * Baileys buffers messages.upsert and messaging-history.set while it downloads
+ * history and syncs app state, and a full archive keeps that buffer shut.
+ * Recent history still arrives. Flushing releases a live message that is
+ * already decrypted instead of waiting for the sync to finish.
+ */
+function watchLiveEvents(session: Session, sock: WASocket, gen: number): void {
+  if (session.flushTimer) clearInterval(session.flushTimer);
+  const timer = setInterval(() => {
+    if (gen !== session.generation || session.removed || session.live !== sock) {
+      clearInterval(timer);
+      if (session.flushTimer === timer) session.flushTimer = undefined;
+      return;
+    }
+    try {
+      if (sock.ev.isBuffering()) sock.ev.flush();
+    } catch (err) {
+      logLinked(session.id, err);
+    }
+  }, 200);
+  session.flushTimer = timer;
 }
 
 function enqueueMedia(job: () => Promise<void>): void {
@@ -591,11 +631,14 @@ function wire(sock: WASocket, session: Session, gen: number, saveCreds: () => Pr
     if (!current()) return;
     for (const chat of chats) rememberChat(session, chat);
     for (const contact of contacts) rememberContact(session, contact);
-    enqueueMessages(session, messages);
+    enqueueBacklog(session, messages);
   });
-  sock.ev.on("messages.upsert", ({ messages }) => {
+  sock.ev.on("messages.upsert", ({ messages, type }) => {
     if (!current()) return;
-    enqueueMessages(session, messages);
+    // notify is a message just sent or received. append is offline catch-up
+    // and must not stand in front of that.
+    if (type === "notify") enqueueLive(session, messages);
+    else enqueueBacklog(session, messages);
   });
   sock.ev.on("chats.upsert", (chats) => {
     if (!current()) return;
@@ -712,8 +755,11 @@ async function openSocketGen(session: Session, gen: number): Promise<void> {
       // The library otherwise marks the companion online and sends active
       // delivery receipts. Read receipts are readMessages, which is sealed off.
       markOnlineOnConnect: false,
-      // Recent history is what a linked device is pushed. Do not request the full archive.
+      // Recent history is what a linked device is pushed. A full archive is
+      // downloaded inside the library's event buffer, which holds live messages
+      // until that download finishes. Do not request it, and do not process it.
       syncFullHistory: false,
+      shouldSyncHistoryMessage: (msg) => msg.syncType !== proto.HistorySync.HistorySyncType.FULL,
       generateHighQualityLinkPreview: false,
       // Never retransmit stored messages in response to a retry receipt.
       getMessage: async () => undefined,
@@ -730,6 +776,7 @@ async function openSocketGen(session: Session, gen: number): Promise<void> {
     }
     session.live = sock;
     wire(sock, session, gen, saveCreds);
+    watchLiveEvents(session, sock, gen);
     await sock.connect();
   } catch (err) {
     // A close event already decided whether to reconnect. connect() rejects
@@ -872,6 +919,12 @@ export async function disconnectLinkedDevice(sessionId: string): Promise<boolean
   if (!session) return false;
   session.removed = true;
   session.generation++;
+  session.liveQueue.length = 0;
+  session.backlogQueue.length = 0;
+  if (session.flushTimer) {
+    clearInterval(session.flushTimer);
+    session.flushTimer = undefined;
+  }
   if (session.reconnectTimer) {
     clearTimeout(session.reconnectTimer);
     session.reconnectTimer = undefined;
