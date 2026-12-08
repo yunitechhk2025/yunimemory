@@ -4,6 +4,7 @@ import { pool } from "./db.ts";
 import { BOSS_EXTRA_INSTRUCTIONS, BOSS_TOOLS, bossTimeLine, runBossTool } from "./boss-tools.ts";
 import { googleConnected } from "./google.ts";
 import { completeChat, type ChatMessage, type Tools } from "./llm.ts";
+import { plainWhatsApp } from "./plain-whatsapp.ts";
 import { transcriptionEnabled } from "./transcribe.ts";
 import { markReadWithTyping, sendReaction, sendText } from "./whatsapp.ts";
 
@@ -94,11 +95,13 @@ const BOSS_INSTRUCTIONS =
   "Gmail：gmail_search 搜索，gmail_read 读全文，gmail_list_drafts 和 gmail_read_draft 看草稿，" +
   "gmail_create_draft 建草稿，gmail_update_draft 改草稿，gmail_delete_draft 删草稿。" +
   "草稿一律不填收件人，老板要自己在 Gmail 里填写收件人再按发送。回复某封邮件时带上 reply_to_message_id，草稿会接在原来的邮件串。" +
-  "你没有发送邮件的功能，绝对不要说邮件已经发出。不要把邮箱地址当成联系人记下来。";
+  "你没有发送邮件的功能，绝对不要说邮件已经发出。不要把邮箱地址当成联系人记下来。\n" +
+  "用普通句子回复，像一条 WhatsApp 消息。不要用标题、粗体、星号列表或井号，回复里不要出现 * 或 #。";
 
 const BOSS_NOT_CONNECTED =
   "你现在是在和老板本人对话，不是客户。Google 账号还没有连接，所以你现在无法查看他的 Drive、Calendar、Gmail，也不能记待办或写会议纪要。" +
-  "如果老板要求这些，告诉他先在后台 /admin 的「Boss & Google」页面连接 Google。";
+  "如果老板要求这些，告诉他先在后台 /admin 的「Boss & Google」页面连接 Google。" +
+  "用普通句子回复，像一条 WhatsApp 消息。不要用标题、粗体、星号列表或井号，回复里不要出现 * 或 #。";
 
 /** Boss tools when this WhatsApp number is listed in /admin and Google is connected. */
 async function bossAccess(waId: string): Promise<{ instructions: string; tools?: Tools } | null> {
@@ -293,7 +296,8 @@ async function answer(run: {
       reply = config.agent.fallbackReply;
       console.error(`agent run ${runId} LLM call failed:`, err);
     }
-    reply = reply.slice(0, WHATSAPP_TEXT_LIMIT);
+    // * and # look like raw markdown on WhatsApp. A # inside a URL stays.
+    reply = plainWhatsApp(reply).slice(0, WHATSAPP_TEXT_LIMIT);
 
     try {
       // Clear the dots before the message so WhatsApp shows the reply in their place.

@@ -14,6 +14,7 @@ import {
   type HkNow,
 } from "./hk-time.ts";
 import { completeChat } from "./llm.ts";
+import { plainWhatsApp } from "./plain-whatsapp.ts";
 import { listOpenTodos } from "./todos.ts";
 import { sendText } from "./whatsapp.ts";
 
@@ -28,7 +29,8 @@ let backoffUntil = 0;
 const PHRASE_SYSTEM =
   "將下面呢份資料改寫成一條短嘅廣東話 WhatsApp 訊息，畀老闆睇。" +
   "只可以根據資料寫，唔好加新事實，唔好寫任何電郵地址，唔好話已經發咗電郵或者會發電郵。" +
-  "如果資料有時間撞車或者跨區車程，必須寫清楚。用分段，保持簡短。";
+  "如果資料有時間撞車或者跨區車程，必須寫清楚。用分段，保持簡短。" +
+  "用普通句子。唔好用標題、粗體、星號列表或者井號，訊息裡唔好出現 * 或 #。";
 
 export async function briefSettings(): Promise<{ morning: boolean; friday: boolean }> {
   const { rows } = await pool.query(
@@ -88,7 +90,8 @@ async function deliver(kind: BriefKind, hk: HkNow): Promise<void> {
   );
   if (rows.length === 0) return;
 
-  const text = (await compose(kind, hk.date)).slice(0, TEXT_LIMIT);
+  // Same plain-text pass as a model reply. The fallback brief goes through it too.
+  const text = plainWhatsApp(await compose(kind, hk.date)).slice(0, TEXT_LIMIT);
   let sent = 0;
   let skipped = 0;
   for (const row of rows) {
