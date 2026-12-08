@@ -142,6 +142,8 @@ export async function runWorker(): Promise<never> {
       // Dots expire after ~25s. Refresh them before download and transcription, which can run longer.
       await keepPendingAgentTyping();
       await downloadPendingMedia();
+      // Transcription often runs longer than the indicator. Refresh first when the last one is old.
+      await keepPendingAgentTyping();
       await transcribePendingAudio();
       await replyToAgentConversations();
       await sendDueBriefs();

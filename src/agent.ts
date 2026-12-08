@@ -13,6 +13,8 @@ const WHATSAPP_TEXT_LIMIT = 4096;
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 // WhatsApp drops the typing indicator after about 25 seconds.
 const TYPING_REFRESH_MS = 20_000;
+// Older than this, send again before a long wait instead of hoping the interval lands in time.
+const TYPING_STALE_MS = 10_000;
 
 const TYPE_LABELS: Record<string, string> = {
   audio: "一段语音",
@@ -119,25 +121,56 @@ async function bossAccess(waId: string): Promise<{ instructions: string; tools?:
 }
 
 interface TypingRefresh {
-  timer: ReturnType<typeof setInterval>;
-  abort: AbortController;
+  waId: string;
   waMessageId: string;
+  timer?: ReturnType<typeof setInterval>;
+  lastRefreshAt: number;
+  stopped: boolean;
+  // One controller per attempt. Aborting a refresh must not poison the next one.
+  inflight: Set<AbortController>;
 }
 
 // One timer per customer, on the agent number only. The human number is never typed on.
 const typingRefreshers = new Map<string, TypingRefresh>();
+// Chats this process will still answer. A claimed run is not "done" until send or a real skip.
+const typingHeld = new Set<string>();
 
 function isAbort(err: unknown): boolean {
   return typeof err === "object" && err !== null && "name" in err && err.name === "AbortError";
 }
 
-function refreshTyping(waMessageId: string, signal: AbortSignal): void {
+function scheduleTyping(entry: TypingRefresh): void {
+  if (entry.timer) clearInterval(entry.timer);
+  entry.timer = setInterval(() => {
+    try {
+      if (!entry.stopped && typingRefreshers.get(entry.waId) === entry) refreshTyping(entry);
+    } catch (err) {
+      console.error("typing refresh failed:", err);
+    }
+  }, TYPING_REFRESH_MS);
+  entry.timer.unref();
+}
+
+function refreshTyping(entry: TypingRefresh): void {
+  if (entry.stopped) return;
   const channel = config.channels.agent;
-  if (!channel?.phoneNumberId || !waMessageId) return;
-  void markReadWithTyping(channel, waMessageId, signal).catch((err) => {
-    if (isAbort(err)) return;
-    console.error(`typing refresh failed for ${waMessageId}:`, err);
-  });
+  if (!channel?.phoneNumberId || !entry.waMessageId) return;
+  const attempt = new AbortController();
+  entry.inflight.add(attempt);
+  entry.lastRefreshAt = Date.now();
+  void markReadWithTyping(channel, entry.waMessageId, attempt.signal)
+    .catch((err: unknown) => {
+      // A failed or aborted attempt leaves the interval in place for the next one.
+      if (isAbort(err) || entry.stopped) return;
+      console.error(`typing refresh failed for ${entry.waMessageId}:`, err);
+    })
+    .finally(() => {
+      entry.inflight.delete(attempt);
+    });
+}
+
+function typingIsStale(entry: TypingRefresh): boolean {
+  return Date.now() - entry.lastRefreshAt >= TYPING_STALE_MS;
 }
 
 /** Keep the agent-number typing indicator up. A second call for this chat does not stack timers. */
@@ -147,36 +180,53 @@ function keepTyping(waId: string, waMessageId: string, immediate = false): void 
   if (!channel?.phoneNumberId) return;
 
   const existing = typingRefreshers.get(waId);
-  if (existing) {
+  if (existing && !existing.stopped) {
     existing.waMessageId = waMessageId;
+    // The interval is already running, but its next tick can be too late for a long await.
+    if (immediate && typingIsStale(existing)) {
+      refreshTyping(existing);
+      scheduleTyping(existing);
+    }
     return;
   }
 
-  const abort = new AbortController();
-  const timer = setInterval(() => {
-    try {
-      const current = typingRefreshers.get(waId);
-      if (current) refreshTyping(current.waMessageId, current.abort.signal);
-    } catch (err) {
-      console.error("typing refresh failed:", err);
-    }
-  }, TYPING_REFRESH_MS);
-  timer.unref();
-  typingRefreshers.set(waId, { timer, abort, waMessageId });
-  if (immediate) refreshTyping(waMessageId, abort.signal);
+  const entry: TypingRefresh = {
+    waId,
+    waMessageId,
+    lastRefreshAt: immediate ? 0 : Date.now(),
+    stopped: false,
+    inflight: new Set(),
+  };
+  typingRefreshers.set(waId, entry);
+  scheduleTyping(entry);
+  if (immediate) refreshTyping(entry);
 }
 
 function stopTyping(waId: string): void {
   const existing = typingRefreshers.get(waId);
   if (!existing) return;
-  clearInterval(existing.timer);
+  existing.stopped = true;
+  if (existing.timer) clearInterval(existing.timer);
   typingRefreshers.delete(waId);
-  existing.abort.abort();
+  for (const attempt of existing.inflight) attempt.abort();
+  existing.inflight.clear();
+}
+
+function beginTyping(waId: string, waMessageId: string): void {
+  if (!waId || !config.channels.agent?.phoneNumberId) return;
+  typingHeld.add(waId);
+  keepTyping(waId, waMessageId, true);
+}
+
+function endTyping(waId: string): void {
+  typingHeld.delete(waId);
+  stopTyping(waId);
 }
 
 /**
  * Agent chats that still have no reply. A restarted worker has lost its timer,
  * so those chats get a typing indicator now and then every 20 seconds.
+ * A chat this process is still answering stays up after its run is claimed.
  * Chats already answered, skipped, or failed drop any leftover timer.
  * A failure is logged and cannot fail the reply.
  */
@@ -204,7 +254,7 @@ export async function keepPendingAgentTyping(): Promise<void> {
       keepTyping(row.wa_id, row.wa_message_id, true);
     }
     for (const waId of [...typingRefreshers.keys()]) {
-      if (!stillWaiting.has(waId)) stopTyping(waId);
+      if (!stillWaiting.has(waId) && !typingHeld.has(waId)) stopTyping(waId);
     }
   } catch (err) {
     console.error("typing refresh failed:", err);
@@ -254,10 +304,20 @@ async function answer(run: {
 }): Promise<void> {
   const channel = config.channels.agent!;
   // 👌 and the first typing indicator were sent when this message was stored.
-  // Keep the dots up through download, transcription, the model, and tool rounds.
-  keepTyping(run.waId, run.waMessageId, true);
+  // Hold the refresher through download, transcription, the model, and tool rounds.
+  beginTyping(run.waId, run.waMessageId);
   // Voice still downloading or transcribing: leave the refresher running for the next tick.
-  if (await audioStillProcessing(run.conversationId, run.afterId, run.transcribing)) return;
+  let waitingOnAudio = false;
+  try {
+    waitingOnAudio = await audioStillProcessing(run.conversationId, run.afterId, run.transcribing);
+  } catch (err) {
+    endTyping(run.waId);
+    throw err;
+  }
+  if (waitingOnAudio) {
+    keepTyping(run.waId, run.waMessageId, true);
+    return;
+  }
 
   // Claiming the trigger message guarantees at most one reply per batch,
   // even if Meta redelivers the webhook or the worker is restarted.
@@ -269,7 +329,7 @@ async function answer(run: {
   );
   if (claim.rowCount === 0) {
     // This batch already has a run, so this process will not send a reply.
-    stopTyping(run.waId);
+    endTyping(run.waId);
     return;
   }
   const runId = claim.rows[0].id;
@@ -287,6 +347,8 @@ async function answer(run: {
     let prompt = await buildPrompt(run.conversationId, run.triggerMessageId);
     const boss = await bossAccess(run.waId);
     if (boss) prompt.splice(1, 0, { role: "system", content: boss.instructions });
+    // The model and its tool rounds often outlast the 25s indicator.
+    keepTyping(run.waId, run.waMessageId, true);
     let reply: string;
     let usedModel: string | null = null;
     let llmError: string | null = null;
@@ -305,7 +367,7 @@ async function answer(run: {
 
     try {
       // Clear the dots before the message so WhatsApp shows the reply in their place.
-      stopTyping(run.waId);
+      endTyping(run.waId);
       const sent = await sendText(channel, run.waId, reply);
       const saved = await pool.query(
         `INSERT INTO messages
@@ -336,7 +398,7 @@ async function answer(run: {
       console.error(`agent run ${runId} could not send reply:`, err);
     }
   } finally {
-    stopTyping(run.waId);
+    endTyping(run.waId);
   }
 }
 
