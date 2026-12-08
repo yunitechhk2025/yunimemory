@@ -106,23 +106,31 @@ async function bossAccess(waId: string): Promise<{ instructions: string; tools?:
 }
 
 /**
- * Blue ticks, "typing…" and 👌 on the customer's latest message, sent in parallel
- * so they know a reply is coming. Failures are logged and never stop the reply.
+ * Blue ticks, "typing…" and 👌, fired in parallel as soon as an agent-number
+ * message is stored. Not awaited: a Graph failure is logged and cannot fail
+ * ingest or block the later reply. Call this once per WhatsApp message.
  */
-async function acknowledge(channel: ChannelConfig, waId: string, triggerMessageId: string, runId: string): Promise<void> {
+export function acknowledgeInbound(waId: string, waMessageId: string): void {
   try {
-    const { rows } = await pool.query("SELECT wa_message_id FROM messages WHERE id = $1", [triggerMessageId]);
-    const waMessageId = rows[0]?.wa_message_id;
-    if (!waMessageId) return;
+    const channel = config.channels.agent;
+    if (!channel?.phoneNumberId || !waMessageId) return;
+    void deliverAcknowledgement(channel, waId, waMessageId);
+  } catch (err) {
+    console.error(`acknowledgement failed for ${waMessageId}:`, err);
+  }
+}
+
+async function deliverAcknowledgement(channel: ChannelConfig, waId: string, waMessageId: string): Promise<void> {
+  try {
     const results = await Promise.allSettled([
       markReadWithTyping(channel, waMessageId),
       sendReaction(channel, waId, waMessageId, ACK_EMOJI),
     ]);
     for (const r of results) {
-      if (r.status === "rejected") console.error(`agent run ${runId} acknowledgement failed:`, r.reason);
+      if (r.status === "rejected") console.error(`acknowledgement failed for ${waMessageId}:`, r.reason);
     }
   } catch (err) {
-    console.error(`agent run ${runId} acknowledgement failed:`, err);
+    console.error(`acknowledgement failed for ${waMessageId}:`, err);
   }
 }
 
@@ -135,6 +143,8 @@ async function answer(run: {
   transcribing: boolean;
 }): Promise<void> {
   const channel = config.channels.agent!;
+  // The 👌, blue ticks and typing indicator were already fired when this message
+  // was stored. Still wait for a voice transcript so the model can read it.
   if (await audioStillProcessing(run.conversationId, run.afterId, run.transcribing)) return;
 
   // Claiming the trigger message guarantees at most one reply per batch,
@@ -157,8 +167,6 @@ async function answer(run: {
     return;
   }
 
-  const acknowledged = acknowledge(channel, run.waId, run.triggerMessageId, runId);
-
   let prompt = await buildPrompt(run.conversationId, run.triggerMessageId);
   const boss = await bossAccess(run.waId);
   if (boss) prompt.splice(1, 0, { role: "system", content: boss.instructions });
@@ -176,7 +184,6 @@ async function answer(run: {
     console.error(`agent run ${runId} LLM call failed:`, err);
   }
   reply = reply.slice(0, WHATSAPP_TEXT_LIMIT);
-  await acknowledged;
 
   try {
     const sent = await sendText(channel, run.waId, reply);

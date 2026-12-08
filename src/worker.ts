@@ -1,5 +1,5 @@
-// Background loop: normalize new webhook events, download media, transcribe
-// audio, then answer users on the agent number.
+// Background loop: normalize new webhook events (agent-number messages are
+// acked as soon as they are stored), download media, transcribe audio, then reply.
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";

@@ -1,5 +1,6 @@
 // Turns a raw webhook payload into contacts / conversations / messages / media rows.
 import type pg from "pg";
+import { acknowledgeInbound } from "./agent.ts";
 import { config, type ChannelConfig, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 
@@ -56,6 +57,11 @@ function extractText(msg: WaMessage): string | null {
   );
 }
 
+interface AgentInbound {
+  waId: string;
+  waMessageId: string;
+}
+
 async function saveMessage(
   db: pg.PoolClient,
   metadata: Metadata,
@@ -63,7 +69,7 @@ async function saveMessage(
   origin: Origin,
   contactWaId: string | undefined,
   profileName: string | undefined,
-): Promise<void> {
+): Promise<AgentInbound | null> {
   if (!contactWaId) throw new Error(`Message ${msg.id} has no customer WhatsApp ID`);
   if (!metadata.phone_number_id) throw new Error(`Message ${msg.id} has no business phone_number_id`);
   const sentAt = toDate(msg.timestamp);
@@ -109,7 +115,7 @@ async function saveMessage(
       origin.source,
     ],
   );
-  if (inserted.rowCount === 0) return; // duplicate delivery
+  if (inserted.rowCount === 0) return null; // duplicate delivery
 
   if (MEDIA_TYPES.includes(msg.type)) {
     const part = msg[msg.type] as { id?: string; mime_type?: string } | undefined;
@@ -120,6 +126,19 @@ async function saveMessage(
       );
     }
   }
+
+  // Customers and boss numbers both get the ack. Only a newly stored inbound
+  // message on the agent number; the human number is never acked or replied to.
+  const agentNumber = config.channels.agent?.phoneNumberId;
+  if (
+    origin.channel === "agent" &&
+    origin.direction === "inbound" &&
+    agentNumber &&
+    metadata.phone_number_id === agentNumber
+  ) {
+    return { waId: contactWaId, waMessageId: msg.id };
+  }
+  return null;
 }
 
 async function saveStatus(db: pg.PoolClient, status: WaStatus): Promise<void> {
@@ -152,7 +171,8 @@ export function resolveChannel(
   );
 }
 
-async function ingestPayload(db: pg.PoolClient, payload: any, webhookChannel: ChannelName | null): Promise<void> {
+async function ingestPayload(db: pg.PoolClient, payload: any, webhookChannel: ChannelName | null): Promise<AgentInbound[]> {
+  const inbound: AgentInbound[] = [];
   for (const entry of payload?.entry ?? []) {
     for (const change of entry.changes ?? []) {
       const value = change.value ?? {};
@@ -165,7 +185,8 @@ async function ingestPayload(db: pg.PoolClient, payload: any, webhookChannel: Ch
       // Messages customers sent to the business number.
       for (const msg of (value.messages ?? []) as WaMessage[]) {
         const origin: Origin = { channel, direction: "inbound", senderType: "customer", source: "webhook" };
-        await saveMessage(db, metadata, msg, origin, msg.from, msg.from ? names.get(msg.from) : undefined);
+        const saved = await saveMessage(db, metadata, msg, origin, msg.from, msg.from ? names.get(msg.from) : undefined);
+        if (saved) inbound.push(saved);
       }
       // Messages staff sent from the WhatsApp Business app (coexistence mode,
       // webhook field "smb_message_echoes").
@@ -178,6 +199,7 @@ async function ingestPayload(db: pg.PoolClient, payload: any, webhookChannel: Ch
       }
     }
   }
+  return inbound;
 }
 
 /** Normalizes every stored webhook event that has not been processed yet. */
@@ -189,12 +211,14 @@ export async function ingestPendingEvents(): Promise<void> {
   );
   for (const event of rows) {
     const db = await pool.connect();
+    let inbound: AgentInbound[] = [];
     try {
       await db.query("BEGIN");
-      await ingestPayload(db, event.payload, event.channel);
+      inbound = await ingestPayload(db, event.payload, event.channel);
       await db.query("UPDATE webhook_events SET processed_at = now() WHERE id = $1", [event.id]);
       await db.query("COMMIT");
     } catch (err) {
+      inbound = [];
       await db.query("ROLLBACK");
       // Keep the raw event and record why it failed; clear `error` to retry it.
       await pool.query("UPDATE webhook_events SET error = $2 WHERE id = $1", [event.id, String(err)]);
@@ -202,5 +226,8 @@ export async function ingestPendingEvents(): Promise<void> {
     } finally {
       db.release();
     }
+    // After commit, and before this function returns to download media.
+    // Not awaited, so Graph latency cannot hold ingest or the later reply.
+    for (const message of inbound) acknowledgeInbound(message.waId, message.waMessageId);
   }
 }
