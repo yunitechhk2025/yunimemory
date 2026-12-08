@@ -184,7 +184,7 @@
     <div class="tablewrap">
       <div class="card" style="margin-top:0">
         <h2>Boss numbers</h2>
-        <p class="sub">Only these WhatsApp numbers can use the Google Drive tools when they message the agent number. Customers never get them.</p>
+        <p class="sub">Only these WhatsApp numbers can use Google Drive, Calendar and Gmail drafts when they message the agent number. Customers never get them. The agent never sends email.</p>
         <form id="bossForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
           <input id="bossNumber" required placeholder="+852 5123 4567" style="width:200px">
           <input id="bossLabel" placeholder="Name (optional)" style="width:200px">
@@ -201,13 +201,14 @@
         <p class="sub" id="googleStatus">Loading…</p>
         <div class="toolbar">
           <a id="googleConnect" href="/admin/google/connect"><button type="button">Connect Google</button></a>
-          <button type="button" id="googleTest">Test Drive</button>
+          <button type="button" id="googleTest">Test Google</button>
           <button type="button" id="googleDisconnect">Disconnect</button>
         </div>
+        <p class="sub">Calendar and Gmail need a fresh Connect Google click, with every permission ticked. In Google Cloud, enable the Google Calendar API and the Gmail API as well as Drive and Sheets.</p>
         <div id="googleTestResult" class="sub"></div>
         <details style="margin-top:10px">
           <summary>Google OAuth client (one-time setup)</summary>
-          <p class="sub" style="margin-top:8px">In Google Cloud Console: enable the <b>Google Drive API</b> and <b>Google Sheets API</b>, set up the OAuth consent screen, then create an OAuth client of type <b>Web application</b> with this authorized redirect URI:</p>
+          <p class="sub" style="margin-top:8px">In Google Cloud Console: enable the <b>Google Drive API</b>, <b>Google Sheets API</b>, <b>Google Calendar API</b> and <b>Gmail API</b>, set up the OAuth consent screen, then create an OAuth client of type <b>Web application</b> with this authorized redirect URI:</p>
           <pre id="googleRedirect"></pre>
           <form id="googleForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent;margin-top:8px">
             <input id="googleClientId" required placeholder="Client ID (…apps.googleusercontent.com)" style="flex:1;min-width:280px">
@@ -809,17 +810,17 @@ document.getElementById("googleForm").addEventListener("submit", async (e) => {
   }
 });
 document.getElementById("googleDisconnect").addEventListener("click", async () => {
-  if (!confirm("Disconnect Google? The agent will stop reading Drive files.")) return;
+  if (!confirm("Disconnect Google? The agent will stop using Drive, Calendar and Gmail.")) return;
   try { await post("google/disconnect"); await loadGoogle(); } catch (err) { alert(err.message); }
 });
 document.getElementById("googleTest").addEventListener("click", async () => {
   const out = document.getElementById("googleTestResult");
-  out.textContent = "Reading Drive…";
+  out.textContent = "Checking Drive, Calendar and Gmail…";
   try {
     const r = await post("google/test");
-    if (!r.ok) { out.replaceChildren(el("span", { class: "err" }, "✗ " + r.error)); return; }
-    out.replaceChildren(el("b", { class: "ok" }, "✓ Drive works. Latest files:"),
-      el("ul", {}, ...r.files.map((f) => el("li", {}, f.name + (f.modifiedTime ? " · " + f.modifiedTime.slice(0, 10) : "")))));
+    out.replaceChildren(...(r.checks || []).map((c) => el("div", {},
+      el("b", { class: c.ok ? "ok" : "fail" }, (c.ok ? "✓ " : "✗ ") + c.name),
+      " · " + c.detail)));
   } catch (err) {
     out.replaceChildren(el("span", { class: "err" }, "✗ " + err.message));
   }

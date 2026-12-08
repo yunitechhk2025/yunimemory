@@ -1,6 +1,7 @@
-// The boss's Google account: OAuth connection from /admin and read-only Drive
-// tools the agent can call. PDF, Word and Excel files are read by letting Drive
-// convert a temporary copy to Google Docs/Sheets, so no parsers are bundled here.
+// The boss's Google account: OAuth connection from /admin, plus the Drive,
+// Calendar and Gmail tools the agent can call. Gmail is drafts only: this file
+// has no send call, and it stores no contact addresses. PDF, Word and Excel
+// files are read by letting Drive convert a temporary copy, then deleting it.
 import { pool } from "./db.ts";
 
 const SCOPES = [
@@ -8,9 +9,16 @@ const SCOPES = [
   // Only covers files this app creates: the temporary converted copies it deletes again.
   "https://www.googleapis.com/auth/drive.file",
   "https://www.googleapis.com/auth/spreadsheets.readonly",
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/gmail.readonly",
+  // Google bundles "send" into the drafts scope. Nothing in this file calls send.
+  "https://www.googleapis.com/auth/gmail.compose",
 ];
 const DRIVE = "https://www.googleapis.com/drive/v3";
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
+const CALENDAR = "https://www.googleapis.com/calendar/v3/calendars/primary";
+const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
+const HK = "Asia/Hong_Kong";
 const TIMEOUT_MS = 30_000;
 const MAX_TEXT = 40_000;
 const MAX_SHEET_ROWS = 500;
@@ -356,8 +364,333 @@ async function withConvertedCopy(meta: DriveFile, target: string, read: (id: str
   }
 }
 
+function googleErrorMessage(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/insufficient authentication scopes|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(message)) {
+    return "This Google permission is not granted yet. In /admin click Connect Google again and allow Calendar and Gmail.";
+  }
+  if (/has not been used in project|it is disabled|accessNotConfigured/i.test(message)) {
+    return "That Google API is not enabled. In Google Cloud enable the Google Calendar API and the Gmail API, then try again.";
+  }
+  return message;
+}
+
+function hkTime(iso: string | undefined, date: string | undefined): string {
+  if (date) return `${date} all day`;
+  if (!iso) return "";
+  return new Intl.DateTimeFormat("en-HK", {
+    timeZone: HK, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(new Date(iso));
+}
+
+interface CalWhen { dateTime?: string; date?: string; timeZone?: string }
+interface CalEvent {
+  id: string;
+  summary?: string;
+  location?: string;
+  description?: string;
+  status?: string;
+  htmlLink?: string;
+  start?: CalWhen;
+  end?: CalWhen;
+  attendees?: { email?: string }[];
+}
+
+function eventBound(value: string): CalWhen {
+  const v = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return { date: v };
+  const parsed = new Date(v);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error(`"${value}" is not a time. Use 2026-12-08T15:00:00+08:00, or 2026-12-08 for an all-day event.`);
+  }
+  return { dateTime: parsed.toISOString(), timeZone: HK };
+}
+
+function describeEvent(event: CalEvent): string {
+  const when = `${hkTime(event.start?.dateTime, event.start?.date)} – ${hkTime(event.end?.dateTime, event.end?.date)}`;
+  const where = event.location ? ` @ ${event.location}` : "";
+  const guests = event.attendees?.length ? ` · ${event.attendees.length} guests` : "";
+  return `${when} ${event.summary || "(no title)"}${where}${guests} id=${event.id}`;
+}
+
+async function calendarEvents(timeMin: string, timeMax: string, query: string): Promise<CalEvent[]> {
+  const params = new URLSearchParams({
+    singleEvents: "true", orderBy: "startTime", maxResults: "15", timeMin, timeMax,
+  });
+  if (query) params.set("q", query);
+  const result = (await google(`${CALENDAR}/events?${params}`)) as { items?: CalEvent[] };
+  return result.items ?? [];
+}
+
+/** Upcoming week, used by the admin test and as the default when the boss asks "what's on". */
+export async function upcomingEvents(query = ""): Promise<string> {
+  const start = new Date();
+  const end = new Date(start.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const items = await calendarEvents(start.toISOString(), end.toISOString(), query);
+  if (items.length === 0) return query ? `No events matching "${query}" in the next 7 days.` : "No events in the next 7 days.";
+  return items.map(describeEvent).join("\n");
+}
+
+async function listEvents(args: Record<string, unknown>): Promise<string> {
+  const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim() : "");
+  const query = text("query");
+  if (!text("time_min") && !text("time_max")) return upcomingEvents(query);
+  const min = text("time_min") ? eventBound(text("time_min")) : { dateTime: new Date().toISOString() };
+  const max = text("time_max")
+    ? eventBound(text("time_max"))
+    : { dateTime: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() };
+  const items = await calendarEvents(min.dateTime ?? `${min.date}T00:00:00+08:00`, max.dateTime ?? `${max.date}T00:00:00+08:00`, query);
+  if (items.length === 0) return "No events in that range.";
+  return items.map(describeEvent).join("\n");
+}
+
+function eventId(value: unknown): string {
+  const id = typeof value === "string" ? value.trim() : "";
+  if (!/^[\w-]{5,1024}$/.test(id)) throw new Error("Invalid event id. List the calendar first and use the id shown.");
+  return id;
+}
+
+async function createEvent(args: Record<string, unknown>): Promise<string> {
+  const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim() : "");
+  const summary = text("summary");
+  if (!summary || !text("start") || !text("end")) return "Need a title, a start and an end.";
+  const start = eventBound(text("start"));
+  const end = eventBound(text("end"));
+  if (start.date && end.date && end.date <= start.date) {
+    const next = new Date(`${start.date}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    end.date = next.toISOString().slice(0, 10);
+  }
+  const body: Record<string, unknown> = { summary, start, end };
+  if (text("location")) body.location = text("location");
+  if (text("description")) body.description = text("description").slice(0, 8000);
+  const created = (await google(`${CALENDAR}/events?sendUpdates=none`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  })) as CalEvent;
+  return `Created: ${describeEvent(created)}\n${created.htmlLink ?? ""}`.trim();
+}
+
+async function updateEvent(args: Record<string, unknown>): Promise<string> {
+  const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim() : "");
+  const id = eventId(args.event_id);
+  const existing = (await google(`${CALENDAR}/events/${id}`)) as CalEvent;
+  const patch: Record<string, unknown> = {};
+  if (text("summary")) patch.summary = text("summary");
+  if (text("start")) patch.start = eventBound(text("start"));
+  if (text("end")) patch.end = eventBound(text("end"));
+  if (text("location")) patch.location = text("location");
+  if (text("description")) patch.description = text("description").slice(0, 8000);
+  if (Object.keys(patch).length === 0) return "Nothing to change. Give a new time, place or title.";
+  const notify = existing.attendees?.length ? "all" : "none";
+  const updated = (await google(`${CALENDAR}/events/${id}?sendUpdates=${notify}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  })) as CalEvent;
+  return `Updated: ${describeEvent(updated)}`;
+}
+
+async function cancelEvent(args: Record<string, unknown>): Promise<string> {
+  const id = eventId(args.event_id);
+  const existing = (await google(`${CALENDAR}/events/${id}`)) as CalEvent;
+  const notify = existing.attendees?.length ? "all" : "none";
+  await google(`${CALENDAR}/events/${id}?sendUpdates=${notify}`, { method: "DELETE" });
+  const told = notify === "all" ? " Guests were notified." : "";
+  return `Cancelled: ${describeEvent(existing)}.${told}`;
+}
+
+interface GmailHeader { name: string; value: string }
+interface GmailPart {
+  mimeType?: string;
+  headers?: GmailHeader[];
+  body?: { data?: string };
+  parts?: GmailPart[];
+}
+interface GmailMessage {
+  id: string;
+  threadId: string;
+  snippet?: string;
+  payload?: GmailPart;
+}
+
+function gmailHeader(part: GmailPart | undefined, name: string): string {
+  return part?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
+}
+
+function decodeB64(data: string): string {
+  return Buffer.from(data, "base64url").toString("utf8");
+}
+
+function plainText(part: GmailPart | undefined): string {
+  if (!part) return "";
+  if (part.mimeType === "text/plain" && part.body?.data) return decodeB64(part.body.data);
+  const nested = (part.parts ?? []).map(plainText).filter(Boolean).join("\n");
+  if (nested) return nested;
+  if (part.mimeType === "text/html" && part.body?.data) {
+    return decodeB64(part.body.data)
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/g, " ")
+      .replace(/[ \t]{2,}/g, " ")
+      .trim();
+  }
+  return "";
+}
+
+function oneLine(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function encodedHeader(value: string): string {
+  const clean = oneLine(value);
+  return /^[\x20-\x7e]*$/.test(clean) ? clean : `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
+}
+
+function gmailId(value: unknown, label: string): string {
+  const id = typeof value === "string" ? value.trim() : "";
+  if (!/^[A-Za-z0-9_-]{8,}$/.test(id)) throw new Error(`Invalid ${label}. Search or list first and use the id shown.`);
+  return id;
+}
+
+async function gmailMessage(id: string, full: boolean): Promise<GmailMessage> {
+  const headers = ["Subject", "From", "Date", "Message-ID", "References"].map((h) => `metadataHeaders=${encodeURIComponent(h)}`).join("&");
+  const query = full ? "format=full" : `format=metadata&${headers}`;
+  return (await google(`${GMAIL}/messages/${id}?${query}`)) as GmailMessage;
+}
+
+function messageSummary(message: GmailMessage): string {
+  const subject = oneLine(gmailHeader(message.payload, "Subject")) || "(no subject)";
+  const from = oneLine(gmailHeader(message.payload, "From"));
+  const date = oneLine(gmailHeader(message.payload, "Date"));
+  return `${subject}\nFrom: ${from}\nDate: ${date}\nmessage_id=${message.id}`;
+}
+
+async function searchGmail(query: string): Promise<string> {
+  const q = query.trim();
+  if (!q) return "Empty search.";
+  const list = (await google(`${GMAIL}/messages?${new URLSearchParams({ q, maxResults: "8" })}`)) as { messages?: { id: string }[] };
+  const ids = list.messages ?? [];
+  if (ids.length === 0) return `No mail matching "${q}".`;
+  const messages = await Promise.all(ids.map((m) => gmailMessage(m.id, false)));
+  return messages.map(messageSummary).join("\n\n");
+}
+
+async function readGmail(id: string): Promise<string> {
+  const message = await gmailMessage(gmailId(id, "message id"), true);
+  const text = plainText(message.payload).trim().slice(0, 20_000);
+  return `${messageSummary(message)}\n\n${text || "(no readable text)"}`;
+}
+
+async function draftSummaries(): Promise<{ id: string; subject: string }[]> {
+  const list = (await google(`${GMAIL}/drafts?maxResults=15`)) as { drafts?: { id: string; message: { id: string } }[] };
+  const drafts = list.drafts ?? [];
+  return Promise.all(drafts.map(async (draft) => {
+    const message = await gmailMessage(draft.message.id, false);
+    return { id: draft.id, subject: oneLine(gmailHeader(message.payload, "Subject")) || "(no subject)" };
+  }));
+}
+
+function rawMessage(input: { subject: string; body: string; threadHeaders?: [string, string][] }): string {
+  const body64 = Buffer.from(input.body.replace(/\r?\n/g, "\r\n"), "utf8").toString("base64").replace(/.{76}/g, "$&\r\n");
+  const headers = [
+    ["Subject", encodedHeader(input.subject || "(no subject)")],
+    ["MIME-Version", "1.0"],
+    ["Content-Type", "text/plain; charset=utf-8"],
+    ["Content-Transfer-Encoding", "base64"],
+    ...(input.threadHeaders ?? []),
+  ];
+  const mime = `${headers.map(([k, v]) => `${k}: ${v}`).join("\r\n")}\r\n\r\n${body64}`;
+  return Buffer.from(mime, "utf8").toString("base64url");
+}
+
+async function createDraft(args: Record<string, unknown>): Promise<string> {
+  const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim() : "");
+  const body = text("body").slice(0, 20_000);
+  if (!text("subject") && !body) return "A draft needs a subject or some text.";
+  let subject = oneLine(text("subject"));
+  let threadId = "";
+  const threadHeaders: [string, string][] = [];
+  if (text("reply_to_message_id")) {
+    const original = await gmailMessage(gmailId(text("reply_to_message_id"), "message id"), false);
+    threadId = original.threadId;
+    const messageId = oneLine(gmailHeader(original.payload, "Message-ID"));
+    const references = oneLine([gmailHeader(original.payload, "References"), messageId].filter(Boolean).join(" "));
+    if (messageId) threadHeaders.push(["In-Reply-To", messageId], ["References", references]);
+    if (!subject) subject = oneLine(gmailHeader(original.payload, "Subject"));
+    if (subject && !/^re:/i.test(subject)) subject = `Re: ${subject}`;
+  }
+  const created = (await google(`${GMAIL}/drafts`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: { raw: rawMessage({ subject, body, threadHeaders }), ...(threadId ? { threadId } : {}) } }),
+  })) as { id: string };
+  return `Draft saved (no recipient, not sent). The boss fills in the recipient in Gmail and clicks Send. draft_id=${created.id} subject=${subject || "(no subject)"}`;
+}
+
+async function updateDraft(args: Record<string, unknown>): Promise<string> {
+  const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim() : "");
+  const id = gmailId(args.draft_id, "draft id");
+  if (!text("subject") && !text("body")) return "Nothing to change. Give a new subject or new text.";
+  const existing = (await google(`${GMAIL}/drafts/${id}?format=full`)) as { message: GmailMessage };
+  const message = existing.message;
+  const subject = oneLine(text("subject")) || oneLine(gmailHeader(message.payload, "Subject"));
+  const body = text("body") ? text("body").slice(0, 20_000) : plainText(message.payload);
+  const threadHeaders: [string, string][] = [];
+  const inReply = oneLine(gmailHeader(message.payload, "In-Reply-To"));
+  const references = oneLine(gmailHeader(message.payload, "References"));
+  if (inReply) threadHeaders.push(["In-Reply-To", inReply]);
+  if (references) threadHeaders.push(["References", references]);
+  await google(`${GMAIL}/drafts/${id}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      id,
+      message: { raw: rawMessage({ subject, body, threadHeaders }), threadId: message.threadId },
+    }),
+  });
+  return `Draft updated (still not sent). draft_id=${id} subject=${subject || "(no subject)"}`;
+}
+
+async function deleteDraft(args: Record<string, unknown>): Promise<string> {
+  const id = gmailId(args.draft_id, "draft id");
+  await google(`${GMAIL}/drafts/${id}`, { method: "DELETE" });
+  return `Draft ${id} deleted.`;
+}
+
+async function guarded(work: () => Promise<string>): Promise<string> {
+  try {
+    return await work();
+  } catch (err) {
+    throw new Error(googleErrorMessage(err));
+  }
+}
+
+/** Drive, Calendar and Gmail drafts, so /admin can show which permissions are missing. */
+export async function googleAccessCheck(): Promise<{ name: string; ok: boolean; detail: string }[]> {
+  const check = async (name: string, work: () => Promise<string>) => {
+    try {
+      return { name, ok: true, detail: await work() };
+    } catch (err) {
+      return { name, ok: false, detail: googleErrorMessage(err).slice(0, 300) };
+    }
+  };
+  return Promise.all([
+    check("Drive", async () => {
+      const files = await recentDriveFiles(3);
+      return files.length ? files.map((f) => f.name).join(", ") : "Drive is empty";
+    }),
+    check("Calendar", () => upcomingEvents()),
+    check("Gmail", async () => {
+      const drafts = await draftSummaries();
+      return drafts.length ? `${drafts.length} drafts` : "No drafts";
+    }),
+  ]);
+}
+
 /** Tool definitions in OpenAI chat/completions format. */
-export const DRIVE_TOOLS = [
+export const GOOGLE_TOOLS = [
   {
     type: "function",
     function: {
@@ -405,18 +738,192 @@ export const DRIVE_TOOLS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "calendar_list_events",
+      description: "List the boss's Google Calendar events, in Hong Kong time. Defaults to the next 7 days. Returns titles, times and event ids.",
+      parameters: {
+        type: "object",
+        properties: {
+          time_min: { type: "string", description: "Range start, ISO 8601 with +08:00, or YYYY-MM-DD. Optional." },
+          time_max: { type: "string", description: "Range end, same format. Optional." },
+          query: { type: "string", description: "Optional keyword, e.g. a client or meeting name." },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "calendar_create_event",
+      description: "Add an event to the boss's primary calendar. Does not invite anyone and sends no email. Times are Hong Kong time.",
+      parameters: {
+        type: "object",
+        properties: {
+          summary: { type: "string", description: "Event title" },
+          start: { type: "string", description: "ISO 8601 with +08:00, e.g. 2026-12-08T15:00:00+08:00. YYYY-MM-DD makes it all-day." },
+          end: { type: "string", description: "Same format. For a one-day all-day event, end is the next date." },
+          location: { type: "string" },
+          description: { type: "string" },
+        },
+        required: ["summary", "start", "end"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "calendar_update_event",
+      description: "Change the title, time or place of one event. Get event_id from calendar_list_events. If the event has guests, they are notified of the change.",
+      parameters: {
+        type: "object",
+        properties: {
+          event_id: { type: "string" },
+          summary: { type: "string" },
+          start: { type: "string" },
+          end: { type: "string" },
+          location: { type: "string" },
+          description: { type: "string" },
+        },
+        required: ["event_id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "calendar_cancel_event",
+      description: "Cancel one calendar event by id. If it has guests, they are notified. If several events could match, list them and ask the boss before cancelling.",
+      parameters: {
+        type: "object",
+        properties: { event_id: { type: "string" } },
+        required: ["event_id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "gmail_search",
+      description: "Search the boss's Gmail. Uses Gmail search syntax, e.g. \"報價 newer_than:14d\". Returns subject, sender, date and message_id. Does not save any address.",
+      parameters: {
+        type: "object",
+        properties: { query: { type: "string" } },
+        required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "gmail_read",
+      description: "Read one email in full by message_id from gmail_search.",
+      parameters: {
+        type: "object",
+        properties: { message_id: { type: "string" } },
+        required: ["message_id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "gmail_list_drafts",
+      description: "List the boss's Gmail drafts with their draft ids. Nothing is sent.",
+      parameters: { type: "object", properties: {} },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "gmail_read_draft",
+      description: "Read one Gmail draft by draft_id.",
+      parameters: {
+        type: "object",
+        properties: { draft_id: { type: "string" } },
+        required: ["draft_id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "gmail_create_draft",
+      description: "Save a Gmail draft with no recipient and do not send it. The boss adds the recipient in Gmail and clicks Send. Pass reply_to_message_id so the draft stays on that email thread.",
+      parameters: {
+        type: "object",
+        properties: {
+          subject: { type: "string" },
+          body: { type: "string" },
+          reply_to_message_id: { type: "string", description: "Optional. message_id of the email being replied to." },
+        },
+        required: ["body"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "gmail_update_draft",
+      description: "Replace the subject or text of an existing draft. Still not sent, and the recipient stays empty.",
+      parameters: {
+        type: "object",
+        properties: {
+          draft_id: { type: "string" },
+          subject: { type: "string" },
+          body: { type: "string" },
+        },
+        required: ["draft_id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "gmail_delete_draft",
+      description: "Delete one Gmail draft by draft_id. Does not delete the original email.",
+      parameters: {
+        type: "object",
+        properties: { draft_id: { type: "string" } },
+        required: ["draft_id"],
+      },
+    },
+  },
 ];
 
-export async function runDriveTool(name: string, args: Record<string, unknown>): Promise<string> {
+export async function runGoogleTool(name: string, args: Record<string, unknown>): Promise<string> {
   const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
-  switch (name) {
-    case "drive_search": return searchDrive(text("query"));
-    case "drive_recent_files": {
-      const n = Number(args.limit);
-      return describe(await recentDriveFiles(Number.isInteger(n) && n >= 1 && n <= 30 ? n : 15));
+  return guarded(async () => {
+    switch (name) {
+      case "drive_search": return searchDrive(text("query"));
+      case "drive_recent_files": {
+        const n = Number(args.limit);
+        return describe(await recentDriveFiles(Number.isInteger(n) && n >= 1 && n <= 30 ? n : 15));
+      }
+      case "drive_list_folder": return listDriveFolder(text("folder"));
+      case "drive_read_file": return readDriveFile(text("file_id"));
+      case "calendar_list_events": return listEvents(args);
+      case "calendar_create_event": return createEvent(args);
+      case "calendar_update_event": return updateEvent(args);
+      case "calendar_cancel_event": return cancelEvent(args);
+      case "gmail_search": return searchGmail(text("query"));
+      case "gmail_read": return readGmail(text("message_id"));
+      case "gmail_list_drafts": {
+        const drafts = await draftSummaries();
+        if (drafts.length === 0) return "No drafts.";
+        return drafts.map((d) => `${d.subject} draft_id=${d.id}`).join("\n");
+      }
+      case "gmail_read_draft": {
+        const id = gmailId(args.draft_id, "draft id");
+        const draft = (await google(`${GMAIL}/drafts/${id}?format=full`)) as { message: GmailMessage };
+        const textBody = plainText(draft.message.payload).trim().slice(0, 20_000);
+        return `${messageSummary(draft.message)}\ndraft_id=${id}\n\n${textBody || "(empty draft)"}`;
+      }
+      case "gmail_create_draft": return createDraft(args);
+      case "gmail_update_draft": return updateDraft(args);
+      case "gmail_delete_draft": return deleteDraft(args);
+      default: return `Unknown tool ${name}`;
     }
-    case "drive_list_folder": return listDriveFolder(text("folder"));
-    case "drive_read_file": return readDriveFile(text("file_id"));
-    default: return `Unknown tool ${name}`;
-  }
+  });
 }

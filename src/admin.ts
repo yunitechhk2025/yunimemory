@@ -9,8 +9,8 @@ import {
   disconnectGoogle,
   finishGoogleAuth,
   googleAuthUrl,
+  googleAccessCheck,
   googleView,
-  recentDriveFiles,
   saveGoogleClient,
 } from "./google.ts";
 import { GEMINI_OPENAI_BASE, checkAllRoutes, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
@@ -351,12 +351,7 @@ admin.post("/api/google/disconnect", async (req, res) => {
 
 admin.post("/api/google/test", async (req, res) => {
   if (!requireXhr(req, res)) return;
-  try {
-    const files = await recentDriveFiles(5);
-    res.json({ ok: true, files: files.map((f) => ({ name: f.name, mimeType: f.mimeType, modifiedTime: f.modifiedTime })) });
-  } catch (err) {
-    res.json({ ok: false, error: (err instanceof Error ? err.message : String(err)).slice(0, 500) });
-  }
+  res.json({ checks: await googleAccessCheck() });
 });
 
 // Google sends the browser back here; it must match the redirect URI saved in Google Cloud.

@@ -1,7 +1,7 @@
 // Answers users on the agent WhatsApp number with an LLM.
 import { config, type ChannelConfig } from "./config.ts";
 import { pool } from "./db.ts";
-import { DRIVE_TOOLS, googleConnected, runDriveTool } from "./google.ts";
+import { GOOGLE_TOOLS, googleConnected, runGoogleTool } from "./google.ts";
 import { completeChat, type ChatMessage, type Tools } from "./llm.ts";
 import { transcriptionEnabled } from "./transcribe.ts";
 import { markReadWithTyping, sendReaction, sendText } from "./whatsapp.ts";
@@ -82,22 +82,27 @@ async function humanChannelContext(conversationId: string, upToMessageId: string
 
 const BOSS_INSTRUCTIONS =
   "你现在是在和老板本人对话，不是客户。用老板使用的语言回答（老板讲廣東話就用廣東話）。" +
-  "你可以使用 Google Drive 工具：drive_recent_files 列出最近修改的文件、drive_search 搜索文件、" +
-  "drive_list_folder 列出文件夹（\"root\" 是我的雲端硬碟最上层）、" +
-  "drive_read_file 读取 Google Docs / Sheets / Slides / PDF / Word / Excel 的内容。" +
-  "只有老板的问题需要查看他的文件时才调用工具，不要乱搜。读取文件后根据内容简洁回答，并说明来自哪个文件。" +
-  "找到多个可能的文件时，先列出来问老板要哪一个。工具出错时如实告诉老板。";
+  "只有问题确实需要时才调用工具，不要乱搜。工具出错时如实告诉老板。" +
+  "如果错误说权限还没授权或 API 没启用，告诉老板去 /admin 的「Boss & Google」再按一次 Connect Google，并勾选 Calendar 和 Gmail。\n" +
+  "Google Drive：drive_recent_files 列出最近的文件，drive_search 搜索，drive_list_folder 列出文件夹（\"root\" 是我的雲端硬碟最上层），" +
+  "drive_read_file 读取 Google Docs / Sheets / Slides / PDF / Word / Excel。读完要说明来自哪个文件。多个文件都可能时，先列出来问老板。\n" +
+  "Google Calendar（香港时间）：calendar_list_events 查询日程，默认未来 7 天；calendar_create_event 新增会议，不邀请别人、不发邀请邮件；" +
+  "calendar_update_event 改时间、地点或标题；calendar_cancel_event 取消。改或取消前先查出会议。有多场可能时先问老板是哪一场，不要猜。\n" +
+  "Gmail：gmail_search 搜索，gmail_read 读全文，gmail_list_drafts 和 gmail_read_draft 看草稿，" +
+  "gmail_create_draft 建草稿，gmail_update_draft 改草稿，gmail_delete_draft 删草稿。" +
+  "草稿一律不填收件人，老板要自己在 Gmail 里填写收件人再按发送。回复某封邮件时带上 reply_to_message_id，草稿会接在原来的邮件串。" +
+  "你没有发送邮件的功能，绝对不要说邮件已经发出。不要把邮箱地址当成联系人记下来。";
 
 const BOSS_NOT_CONNECTED =
-  "你现在是在和老板本人对话，不是客户。Google 账号还没有连接，所以你现在无法查看他的 Google Drive 文件。" +
-  "如果老板要求查文件，告诉他先在后台 /admin 的「Boss & Google」页面连接 Google。";
+  "你现在是在和老板本人对话，不是客户。Google 账号还没有连接，所以你现在无法查看他的 Drive、Calendar 或 Gmail。" +
+  "如果老板要求查这些，告诉他先在后台 /admin 的「Boss & Google」页面连接 Google。";
 
 /** Drive tools and instructions when this WhatsApp number is listed as a boss number in /admin. */
 async function bossAccess(waId: string): Promise<{ instructions: string; tools?: Tools } | null> {
   const { rowCount } = await pool.query("SELECT 1 FROM boss_numbers WHERE wa_id = $1", [waId]);
   if (!rowCount) return null;
   if (!(await googleConnected())) return { instructions: BOSS_NOT_CONNECTED };
-  return { instructions: BOSS_INSTRUCTIONS, tools: { definitions: DRIVE_TOOLS, run: runDriveTool } };
+  return { instructions: BOSS_INSTRUCTIONS, tools: { definitions: GOOGLE_TOOLS, run: runGoogleTool } };
 }
 
 /**
