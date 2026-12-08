@@ -1,7 +1,10 @@
 // Boss-only tools on top of Drive, Calendar and Gmail drafts.
-// Offered only when the sender is a boss number and Google is connected.
+// Offered only when the sender is a boss number. Linked-phone reads do not
+// need Google. Customers are never given this module's tools.
 import { GOOGLE_TOOLS, createGoogleDoc, runGoogleTool } from "./google.ts";
 import { addDays, hkDateLabel, hongKongNow } from "./hk-time.ts";
+import type { Tools } from "./llm.ts";
+import { listLinkedChats, readLinkedChat } from "./linked-device.ts";
 import { addTodo, addTodos, completeTodo, listOpenTodoText } from "./todos.ts";
 
 export const BOSS_EXTRA_INSTRUCTIONS =
@@ -86,7 +89,122 @@ const EXTRA_TOOLS = [
   },
 ];
 
+const LINKED_READ_CAP = 40;
+const LINKED_READ_CHARS = 12_000;
+const LINKED_LIST_CAP = 20;
+
+export const LINKED_CHAT_INSTRUCTIONS =
+  "已連結的手機（另一部 WhatsApp，不是客服號碼 +852 5361 5061）：" +
+  "只有老闆問到那部手機上的某個聊天、群組或裡面的訊息時，才用 linked_list_chats 和 linked_read_chat。不要主動翻這些聊天。\n" +
+  "linked_list_chats 列出最近的聊天：名稱、是群組還是一對一、最後訊息時間、一句預覽。" +
+  "老闆講了人名或群名時，把名稱放進 query。如果多個聊天都可能，把名稱列出來問老闆是哪一個，不要自己猜。\n" +
+  "老闆選定之後，用那個 id 呼叫 linked_read_chat。只根據工具返回的內容回答，不要編造沒有出現過的訊息。" +
+  "圖片、語音和 PDF 只會有一句註明。你不能在那部手機上發送、回覆或標示已讀。";
+
+const LINKED_TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "linked_list_chats",
+      description:
+        "List recent chats on the boss's linked phone, a separate WhatsApp from this agent number. Each line has an id, title, group or 1:1, last message time in Asia/Hong_Kong, and a short preview. No raw WhatsApp id is included. Use only when the boss asks about a chat on the linked phone. If several chats could match, show the list and ask which one. Do not invent messages. This cannot send.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Optional person, group, or text to match. Omit to list the most recent chats." },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "linked_read_chat",
+      description:
+        "Read one chat from the linked phone. Pass the numeric id from linked_list_chats. Messages are newest last, capped at about 40 messages or 12000 characters. Each line has the sender, Hong Kong time, and text. Image, voice note, and PDF messages are a short note plus any caption or transcript. Protocol stubs with no text are omitted. A missed call is one short line. Do not invent messages that are not in the result. This cannot send or reply.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "integer", description: "Chat id from linked_list_chats." },
+        },
+        required: ["id"],
+      },
+    },
+  },
+];
+
 export const BOSS_TOOLS: object[] = [...GOOGLE_TOOLS, ...EXTRA_TOOLS];
+
+/** Google tools only when that account is connected. Linked-phone reads are always included. */
+export function bossToolSet(google: boolean): Tools {
+  return {
+    definitions: google ? [...BOSS_TOOLS, ...LINKED_TOOLS] : [...LINKED_TOOLS],
+    run: runBossTool,
+  };
+}
+
+function positiveInt(value: unknown): number | null {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  if (!Number.isInteger(n) || n <= 0 || n > 2_147_483_647) return null;
+  return n;
+}
+
+async function formatLinkedList(args: Record<string, unknown>): Promise<string> {
+  const query = typeof args.query === "string" ? args.query : "";
+  const { chats, more } = await listLinkedChats(query, LINKED_LIST_CAP);
+  if (!chats.length) {
+    return query.trim()
+      ? "No linked chat matches that name. Call linked_list_chats without a query to see recent chats."
+      : "No chats are stored from the linked phone yet.";
+  }
+  const lines = chats.map((chat) => {
+    const kind = chat.isGroup ? "group" : "1:1";
+    const who = chat.preview ? (chat.fromMe ? "You: " : chat.isGroup ? `${chat.sender}: ` : "") : "";
+    const preview = chat.preview ? ` — ${who}${chat.preview}` : "";
+    return `id ${chat.id} | ${chat.safeTitle} | ${kind} | ${chat.hkTime}${preview}`;
+  });
+  if (more) lines.push("More chats are not shown. Pass a query with the name.");
+  return lines.join("\n");
+}
+
+async function formatLinkedRead(args: Record<string, unknown>): Promise<string> {
+  const id = positiveInt(args.id);
+  if (id == null) return "Need the numeric id from linked_list_chats. If several chats match, ask the boss which one.";
+  const chat = await readLinkedChat(id, LINKED_READ_CAP, false);
+  if (!chat) return "No linked chat with that id. Call linked_list_chats and ask the boss which chat.";
+  const header = `${chat.safeTitle} (${chat.isGroup ? "group" : "1:1"})`;
+  const readable = chat.messages.filter((message) => message.note !== "System message" || message.text || message.transcript);
+  if (!readable.length) return `${header}\nNo readable messages in this chat.`;
+  const lineOf = (message: (typeof readable)[number]): string => {
+    const body = [message.note, message.text, message.transcript].filter((part) => part && part !== "System message").join(" ");
+    return `[${message.hkTime}] ${message.sender}: ${body || message.note || ""}`;
+  };
+  let lines = readable.map(lineOf);
+  let dropped = chat.olderOmitted;
+  const size = () => `${header}\n${dropped ? "Older messages omitted.\n" : ""}${lines.join("\n")}`.length;
+  while (lines.length > 1 && size() > LINKED_READ_CHARS) {
+    lines = lines.slice(1);
+    dropped = true;
+  }
+  if (lines.length === 1 && size() > LINKED_READ_CHARS) {
+    const room = LINKED_READ_CHARS - header.length - 40;
+    lines = [`${lines[0].slice(0, Math.max(room, 0))}…`];
+    dropped = true;
+  }
+  const note = dropped ? "Older messages omitted.\n" : "";
+  return `${header}\n${note}${lines.join("\n")}`;
+}
+
+async function runLinkedTool(name: string, args: Record<string, unknown>): Promise<string> {
+  try {
+    if (name === "linked_list_chats") return await formatLinkedList(args);
+    if (name === "linked_read_chat") return await formatLinkedRead(args);
+    return `Unknown tool ${name}`;
+  } catch (err) {
+    console.error(`linked chat tool ${name} failed:`, err);
+    return "Could not read the linked phone's chats.";
+  }
+}
 
 function meetingTitle(now = new Date()): string {
   const hk = hongKongNow(now);
@@ -148,6 +266,9 @@ export async function runBossTool(name: string, args: Record<string, unknown>): 
     case "todo_list": return listOpenTodoText();
     case "todo_complete": return completeTodo(args);
     case "save_meeting_notes": return saveMeetingNotes(args);
+    case "linked_list_chats":
+    case "linked_read_chat":
+      return runLinkedTool(name, args);
     default: return runGoogleTool(name, args);
   }
 }

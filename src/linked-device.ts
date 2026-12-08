@@ -1,7 +1,7 @@
 // Read-only WhatsApp companion ("Number A"). A linked device on the owner's
 // phone. It stores history and new messages. It never sends, replies, reacts,
-// or marks anything read. The Cloud API agent number is a different session
-// and never reads these rows.
+// marks anything read, or triggers the Cloud API agent (+852 5361 5061).
+// Boss numbers can read this history. Customers are never offered that.
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
@@ -16,6 +16,7 @@ import makeWASocket, {
   isJidGroup,
   isJidNewsletter,
   useMultiFileAuthState,
+  WAMessageStubType,
 } from "@whiskeysockets/baileys";
 import type { Contact, WAMessage, WAMessageContent, WASocket } from "@whiskeysockets/baileys";
 import { toDataURL } from "qrcode";
@@ -182,9 +183,16 @@ function textOf(content: WAMessageContent | null | undefined): string | null {
   );
 }
 
+const CALL_RAW_TYPE = new Map<number, string>([
+  [WAMessageStubType.CALL_MISSED_VOICE, "call_missed_voice"],
+  [WAMessageStubType.CALL_MISSED_VIDEO, "call_missed_video"],
+  [WAMessageStubType.CALL_MISSED_GROUP_VOICE, "call_missed_group_voice"],
+  [WAMessageStubType.CALL_MISSED_GROUP_VIDEO, "call_missed_group_video"],
+]);
+
 function rawTypeOf(contentType: string | undefined, stub: number | null | undefined): string {
   if (contentType) return contentType.replace(/Message$/, "") || contentType;
-  if (stub) return "stub";
+  if (stub) return CALL_RAW_TYPE.get(stub) ?? "stub";
   return "unknown";
 }
 
@@ -688,25 +696,310 @@ export async function disconnectLinkedDevice(): Promise<void> {
   openSocket();
 }
 
-export async function linkedDeviceView(): Promise<{
+const JID_TITLE = /@(?:lid|s\.whatsapp\.net|g\.us|c\.us|newsletter|broadcast)$/i;
+
+function looksLikeJid(value: string): boolean {
+  return JID_TITLE.test(value.trim());
+}
+
+function named(value: string | null | undefined): string | null {
+  const trimmed = clean(value);
+  if (!trimmed || looksLikeJid(trimmed)) return null;
+  return trimmed;
+}
+
+/** Title for the admin. A raw jid is only used when no chat title or push name exists. */
+function displayTitle(title: string | null, pushName: string | null, isGroup: boolean, jid: string): { title: string; safeTitle: string } {
+  const chosen = named(title) || (!isGroup ? named(pushName) : null);
+  if (chosen) return { title: chosen, safeTitle: chosen };
+  return { title: jid, safeTitle: isGroup ? "Unnamed group" : "Unknown contact" };
+}
+
+function senderLabel(fromMe: boolean, senderName: string | null, chatTitle: string, isGroup: boolean): string {
+  if (fromMe) return "You";
+  const name = named(senderName);
+  if (name) return name;
+  if (!isGroup && !looksLikeJid(chatTitle)) return chatTitle;
+  return "Unknown";
+}
+
+function oneLine(value: string, max: number): string {
+  const flat = value.replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  return `${flat.slice(0, max - 1)}…`;
+}
+
+function mediaNote(rawType: string, hasMedia: boolean): string | null {
+  switch (rawType) {
+    case "image":
+      return "Image";
+    case "video":
+      return "Video";
+    case "audio":
+    case "ptt":
+      return "Voice note";
+    case "document":
+      return hasMedia ? "PDF" : "Document";
+    case "sticker":
+      return "Sticker";
+    case "location":
+    case "liveLocation":
+      return "Location";
+    case "contact":
+    case "contacts":
+      return "Contact";
+    case "call_missed_voice":
+    case "call_missed_group_voice":
+      return "Missed voice call";
+    case "call_missed_video":
+    case "call_missed_group_video":
+      return "Missed video call";
+    default:
+      return null;
+  }
+}
+
+function bareStub(rawType: string): boolean {
+  return rawType === "stub" || rawType === "unknown" || rawType === "protocol";
+}
+
+function searchPattern(query: string | null | undefined, max: number): string | null {
+  const trimmed = query?.trim().slice(0, max) ?? "";
+  if (!trimmed) return null;
+  return `%${trimmed.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+}
+
+function num(value: unknown): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isSafeInteger(n) ? n : 0;
+}
+
+export interface LinkedChatSummary {
+  id: number;
+  /** Admin label. May be a jid when nothing else was stored. */
+  title: string;
+  /** Model label. Never a raw jid. */
+  safeTitle: string;
+  isGroup: boolean;
+  lastAt: Date;
+  hkTime: string;
+  preview: string;
+  fromMe: boolean;
+  sender: string;
+}
+
+export interface LinkedChatMessageView {
+  sender: string;
+  sentAt: Date;
+  hkTime: string;
+  text: string | null;
+  transcript: string | null;
+  note: string | null;
+  fromMe: boolean;
+  transcriptError: string | null;
+}
+
+export interface LinkedChatRead {
+  id: number;
+  title: string;
+  safeTitle: string;
+  isGroup: boolean;
+  messages: LinkedChatMessageView[];
+  olderOmitted: boolean;
+}
+
+interface ChatListRow {
+  id: unknown;
+  jid: string;
+  title: string | null;
+  is_group: boolean;
+  push_name: string | null;
+  sent_at: Date;
+  hk_time: string;
+  text_body: string | null;
+  transcript: string | null;
+  raw_type: string;
+  from_me: boolean;
+  sender_name: string | null;
+  has_media: boolean;
+}
+
+function previewOf(rawType: string, hasMedia: boolean, textBody: string | null, transcript: string | null): string {
+  const text = oneLine(transcript || textBody || "", 90);
+  const note = mediaNote(rawType, hasMedia) || (!text && bareStub(rawType) ? "System message" : null);
+  if (note && text) return oneLine(`${note} ${text}`, 90);
+  return text || note || "";
+}
+
+const CHAT_LIST_SQL = `
+SELECT c.id, c.jid, c.title, c.is_group,
+       push.name AS push_name,
+       last.sent_at, last.hk_time, last.text_body, last.transcript, last.raw_type,
+       last.from_me, last.sender_name, last.has_media
+FROM linked_chats c
+LEFT JOIN LATERAL (
+  SELECT m.sender_name AS name
+  FROM linked_messages m
+  WHERE m.chat_jid = c.jid
+    AND c.is_group = false
+    AND m.from_me = false
+    AND NULLIF(btrim(m.sender_name), '') IS NOT NULL
+  ORDER BY m.sent_at DESC, m.id DESC
+  LIMIT 1
+) push ON true
+JOIN LATERAL (
+  SELECT m.sent_at,
+         to_char(m.sent_at AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI') AS hk_time,
+         m.text_body, m.transcript, m.raw_type, m.from_me, m.sender_name,
+         (m.media_path IS NOT NULL) AS has_media
+  FROM linked_messages m
+  WHERE m.chat_jid = c.jid
+  ORDER BY m.sent_at DESC, m.id DESC
+  LIMIT 1
+) last ON true
+WHERE ($1::text IS NULL
+       OR COALESCE(c.title, '') ILIKE $1 ESCAPE '\\'
+       OR COALESCE(push.name, '') ILIKE $1 ESCAPE '\\'
+       OR EXISTS (
+         SELECT 1 FROM linked_messages s
+         WHERE s.chat_jid = c.jid
+           AND (COALESCE(s.text_body, '') ILIKE $1 ESCAPE '\\'
+                OR COALESCE(s.transcript, '') ILIKE $1 ESCAPE '\\'
+                OR COALESCE(s.sender_name, '') ILIKE $1 ESCAPE '\\')
+       ))
+ORDER BY last.sent_at DESC, c.id DESC
+LIMIT $2`;
+
+function mapChat(row: ChatListRow): LinkedChatSummary {
+  const isGroup = Boolean(row.is_group);
+  const names = displayTitle(row.title, row.push_name, isGroup, row.jid);
+  const fromMe = Boolean(row.from_me);
+  return {
+    id: num(row.id),
+    title: names.title,
+    safeTitle: names.safeTitle,
+    isGroup,
+    lastAt: row.sent_at,
+    hkTime: row.hk_time,
+    preview: previewOf(row.raw_type, Boolean(row.has_media), row.text_body, row.transcript),
+    fromMe,
+    sender: senderLabel(fromMe, row.sender_name, names.title, isGroup),
+  };
+}
+
+/** Recent linked chats. `more` means another page exists past `limit`. */
+export async function listLinkedChats(query: string | null, limit: number): Promise<{ chats: LinkedChatSummary[]; more: boolean }> {
+  const cap = Math.min(Math.max(limit, 1), 200);
+  const pattern = searchPattern(query, cap > 30 ? 200 : 80);
+  const { rows } = await pool.query<ChatListRow>(CHAT_LIST_SQL, [pattern, cap + 1]);
+  const more = rows.length > cap;
+  return { chats: (more ? rows.slice(0, cap) : rows).map(mapChat), more };
+}
+
+interface MessageRow {
+  sender_name: string | null;
+  sent_at: Date;
+  hk_time: string;
+  text_body: string | null;
+  transcript: string | null;
+  raw_type: string;
+  from_me: boolean;
+  has_media: boolean;
+  transcript_error: string | null;
+}
+
+const CHAT_MESSAGES_SQL = `
+SELECT m.sender_name, m.sent_at,
+       to_char(m.sent_at AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI') AS hk_time,
+       m.text_body, m.transcript, m.raw_type, m.from_me,
+       (m.media_path IS NOT NULL) AS has_media, m.transcript_error
+FROM linked_messages m
+WHERE m.chat_jid = $1
+  AND (
+    $3::boolean OR NOT (
+      m.raw_type IN ('stub', 'unknown', 'protocol')
+      AND btrim(COALESCE(m.text_body, '')) = ''
+      AND btrim(COALESCE(m.transcript, '')) = ''
+      AND m.media_path IS NULL
+    )
+  )
+ORDER BY m.sent_at DESC, m.id DESC
+LIMIT $2`;
+
+/**
+ * One chat, newest message last. Empty protocol stubs are omitted unless
+ * `includeSystem` is set (the admin shows them as a short note).
+ * A missed call stays as one line. Pass `cap + 1` internally to detect older rows.
+ */
+export async function readLinkedChat(id: number, cap: number, includeSystem: boolean): Promise<LinkedChatRead | null> {
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const chat = await pool.query<{ id: unknown; jid: string; title: string | null; is_group: boolean; push_name: string | null }>(
+    `SELECT c.id, c.jid, c.title, c.is_group,
+            (
+              SELECT m.sender_name
+              FROM linked_messages m
+              WHERE m.chat_jid = c.jid
+                AND c.is_group = false
+                AND m.from_me = false
+                AND NULLIF(btrim(m.sender_name), '') IS NOT NULL
+              ORDER BY m.sent_at DESC, m.id DESC
+              LIMIT 1
+            ) AS push_name
+     FROM linked_chats c
+     WHERE c.id = $1`,
+    [id],
+  );
+  const row = chat.rows[0];
+  if (!row) return null;
+  const isGroup = Boolean(row.is_group);
+  const names = displayTitle(row.title, row.push_name, isGroup, row.jid);
+  const limit = Math.min(Math.max(cap, 1), 500);
+  const messages = await pool.query<MessageRow>(CHAT_MESSAGES_SQL, [row.jid, limit + 1, includeSystem]);
+  const olderOmitted = messages.rows.length > limit;
+  const kept = (olderOmitted ? messages.rows.slice(0, limit) : messages.rows).reverse();
+  return {
+    id: num(row.id),
+    title: names.title,
+    safeTitle: names.safeTitle,
+    isGroup,
+    olderOmitted,
+    messages: kept.flatMap((message) => {
+      const text = clean(message.text_body);
+      const transcript = clean(message.transcript);
+      const spoken = transcript && transcript !== text ? transcript : null;
+      const hasMedia = Boolean(message.has_media);
+      let note = mediaNote(message.raw_type, hasMedia);
+      if (!note && !text && !spoken && bareStub(message.raw_type)) note = "System message";
+      if (!note && !text && !spoken && !message.transcript_error) return [];
+      return [{
+        sender: senderLabel(Boolean(message.from_me), message.sender_name, names.title, isGroup),
+        sentAt: message.sent_at,
+        hkTime: message.hk_time,
+        text,
+        transcript: spoken,
+        note,
+        fromMe: Boolean(message.from_me),
+        transcriptError: message.transcript_error,
+      }];
+    }),
+  };
+}
+
+export async function linkedDeviceView(query?: string | null): Promise<{
   phase: Phase;
   qrDataUrl: string | null;
   phone: string | null;
   lastError: string | null;
   chats: number;
   messages: number;
-  recent: {
-    chat_jid: string;
-    chat_title: string | null;
-    is_group: boolean | null;
-    sender_jid: string | null;
-    sender_name: string | null;
-    sent_at: Date;
-    text_body: string | null;
-    transcript: string | null;
-    raw_type: string;
+  chatList: {
+    id: number;
+    title: string;
+    is_group: boolean;
+    last_at: Date;
+    preview: string;
     from_me: boolean;
-    has_media: boolean;
+    sender: string;
   }[];
 }> {
   const counts = await pool.query(
@@ -714,15 +1007,7 @@ export async function linkedDeviceView(): Promise<{
        (SELECT count(*) FROM linked_chats)::int AS chats,
        (SELECT count(*) FROM linked_messages)::int AS messages`,
   );
-  const recent = await pool.query(
-    `SELECT m.chat_jid, c.title AS chat_title, c.is_group, m.sender_jid, m.sender_name, m.sent_at,
-            left(m.text_body, 400) AS text_body, left(m.transcript, 400) AS transcript,
-            m.raw_type, m.from_me, (m.media_path IS NOT NULL) AS has_media
-     FROM linked_messages m
-     LEFT JOIN linked_chats c ON c.jid = m.chat_jid
-     ORDER BY m.sent_at DESC, m.id DESC
-     LIMIT 40`,
-  );
+  const { chats } = await listLinkedChats(query ?? null, 200);
   return {
     phase: runtime.phase,
     qrDataUrl: runtime.phase === "qr" ? runtime.qrDataUrl : null,
@@ -730,6 +1015,14 @@ export async function linkedDeviceView(): Promise<{
     lastError: runtime.lastError,
     chats: counts.rows[0]?.chats ?? 0,
     messages: counts.rows[0]?.messages ?? 0,
-    recent: recent.rows,
+    chatList: chats.map((chat) => ({
+      id: chat.id,
+      title: chat.title,
+      is_group: chat.isGroup,
+      last_at: chat.lastAt,
+      preview: chat.preview,
+      from_me: chat.fromMe,
+      sender: chat.sender,
+    })),
   };
 }

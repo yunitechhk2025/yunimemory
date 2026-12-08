@@ -16,7 +16,7 @@ import {
 } from "./google.ts";
 import { GEMINI_OPENAI_BASE, checkAllRoutes, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
-import { disconnectLinkedDevice, linkedDeviceView } from "./linked-device.ts";
+import { disconnectLinkedDevice, linkedDeviceView, readLinkedChat } from "./linked-device.ts";
 import { kick } from "./worker.ts";
 import { sendText } from "./whatsapp.ts";
 
@@ -443,8 +443,37 @@ admin.delete("/api/transcribe", async (req, res) => {
   res.json(await transcribeView());
 });
 
-admin.get("/api/linked", async (_req, res) => {
-  res.json(await linkedDeviceView());
+admin.get("/api/linked", async (req, res) => {
+  const q = typeof req.query.q === "string" ? req.query.q : null;
+  res.json(await linkedDeviceView(q));
+});
+
+admin.get("/api/linked/chats/:id/messages", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.sendStatus(400);
+    return;
+  }
+  const chat = await readLinkedChat(id, 500, true);
+  if (!chat) {
+    res.sendStatus(404);
+    return;
+  }
+  res.json({
+    id: chat.id,
+    title: chat.title,
+    is_group: chat.isGroup,
+    older_omitted: chat.olderOmitted,
+    messages: chat.messages.map((message) => ({
+      sender: message.sender,
+      sent_at: message.sentAt,
+      text: message.text,
+      transcript: message.transcript,
+      note: message.note,
+      from_me: message.fromMe,
+      transcript_error: message.transcriptError,
+    })),
+  });
 });
 
 admin.post("/api/linked/disconnect", async (req, res) => {

@@ -1,7 +1,7 @@
 // Answers users on the agent WhatsApp number with an LLM.
 import { config, type ChannelConfig } from "./config.ts";
 import { pool } from "./db.ts";
-import { BOSS_EXTRA_INSTRUCTIONS, BOSS_TOOLS, bossTimeLine, runBossTool } from "./boss-tools.ts";
+import { BOSS_EXTRA_INSTRUCTIONS, LINKED_CHAT_INSTRUCTIONS, bossTimeLine, bossToolSet } from "./boss-tools.ts";
 import { googleConnected } from "./google.ts";
 import { completeChat, type ChatMessage, type Tools } from "./llm.ts";
 import { plainWhatsApp } from "./plain-whatsapp.ts";
@@ -103,15 +103,19 @@ const BOSS_NOT_CONNECTED =
   "如果老板要求这些，告诉他先在后台 /admin 的「Boss & Google」页面连接 Google。" +
   "用普通句子回复，像一条 WhatsApp 消息。不要用标题、粗体、星号列表或井号，回复里不要出现 * 或 #。";
 
-/** Boss tools when this WhatsApp number is listed in /admin and Google is connected. */
+/**
+ * Tools when this WhatsApp number is listed in boss_numbers.
+ * Customers are not, so they never receive linked-phone chats or Google tools.
+ * Linked-phone reads are offered to every boss. Google tools need a connected account.
+ */
 async function bossAccess(waId: string): Promise<{ instructions: string; tools?: Tools } | null> {
   const { rowCount } = await pool.query("SELECT 1 FROM boss_numbers WHERE wa_id = $1", [waId]);
   if (!rowCount) return null;
-  if (!(await googleConnected())) return { instructions: BOSS_NOT_CONNECTED };
-  return {
-    instructions: `${BOSS_INSTRUCTIONS}\n${BOSS_EXTRA_INSTRUCTIONS}\n${bossTimeLine()}`,
-    tools: { definitions: BOSS_TOOLS, run: runBossTool },
-  };
+  const google = await googleConnected();
+  const instructions = google
+    ? `${BOSS_INSTRUCTIONS}\n${BOSS_EXTRA_INSTRUCTIONS}\n${LINKED_CHAT_INSTRUCTIONS}\n${bossTimeLine()}`
+    : `${BOSS_NOT_CONNECTED}\n${LINKED_CHAT_INSTRUCTIONS}`;
+  return { instructions, tools: bossToolSet(google) };
 }
 
 interface TypingRefresh {
