@@ -1,8 +1,10 @@
 // The boss's Google account: OAuth connection from /admin, plus the Drive,
-// Calendar and Gmail tools the agent can call. Gmail is drafts only: this file
-// has no send call, and it stores no contact addresses. New Google Docs are
-// uploaded through Drive and converted in place. PDF, Word and Excel files are
-// read by letting Drive convert a temporary copy, then deleting it.
+// Calendar and Gmail tools the agent can call. Those Gmail tools are drafts
+// only and store no contact addresses. The one send is
+// sendLinkedPhoneLogoutMail, always to yunitechhk@gmail.com, and it is not a
+// tool. New Google Docs are uploaded through Drive and converted in place.
+// PDF, Word and Excel files are read by letting Drive convert a temporary
+// copy, then deleting it.
 import { randomBytes } from "node:crypto";
 import { pool } from "./db.ts";
 import { hkDayRange } from "./hk-time.ts";
@@ -14,7 +16,8 @@ const SCOPES = [
   "https://www.googleapis.com/auth/spreadsheets.readonly",
   "https://www.googleapis.com/auth/calendar.events",
   "https://www.googleapis.com/auth/gmail.readonly",
-  // Google bundles "send" into the drafts scope. Nothing in this file calls send.
+  // Google bundles "send" into the drafts scope. Agent tools still never send.
+  // sendLinkedPhoneLogoutMail is the only send, and the recipient is fixed.
   "https://www.googleapis.com/auth/gmail.compose",
 ];
 const DRIVE = "https://www.googleapis.com/drive/v3";
@@ -660,6 +663,86 @@ async function deleteDraft(args: Record<string, unknown>): Promise<string> {
   const id = gmailId(args.draft_id, "draft id");
   await google(`${GMAIL}/drafts/${id}`, { method: "DELETE" });
   return `Draft ${id} deleted.`;
+}
+
+const LOGOUT_ALERT_TO = "yunitechhk@gmail.com";
+
+function mailLabel(label: string): string {
+  const clean = label.replace(/[\r\n]+/g, " ").trim().slice(0, 80);
+  return clean || "Linked phone";
+}
+
+function logoutAlertBody(label: string, attached: boolean): string {
+  const who = mailLabel(label);
+  if (attached) {
+    return `${who} logged out.\n\nScan the attached QR from WhatsApp Business → Settings → Linked devices.`;
+  }
+  return `${who} logged out.\n\nThe QR is on /admin → Linked device. Scan it from WhatsApp Business → Settings → Linked devices.`;
+}
+
+function b64Lines(data: Buffer): string {
+  return data.toString("base64").replace(/.{76}/g, "$&\r\n");
+}
+
+/** RFC 822 for the logout alert. To is the fixed inbox; the label is only in the body. */
+function logoutAlertMime(label: string, png: Buffer | null): string {
+  const subject = encodedHeader("WhatsApp linked phone logged out");
+  const text = b64Lines(Buffer.from(logoutAlertBody(label, Boolean(png)).replace(/\n/g, "\r\n"), "utf8"));
+  const headers = [`To: ${LOGOUT_ALERT_TO}`, `Subject: ${subject}`, "MIME-Version: 1.0"];
+  if (!png) {
+    return Buffer.from(
+      [
+        ...headers,
+        "Content-Type: text/plain; charset=utf-8",
+        "Content-Transfer-Encoding: base64",
+        "",
+        text,
+      ].join("\r\n"),
+      "utf8",
+    ).toString("base64url");
+  }
+  const boundary = `yunimemory${randomBytes(12).toString("hex")}`;
+  return Buffer.from(
+    [
+      ...headers,
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      "",
+      `--${boundary}`,
+      "Content-Type: text/plain; charset=utf-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      text,
+      `--${boundary}`,
+      "Content-Type: image/png",
+      "Content-Transfer-Encoding: base64",
+      'Content-Disposition: attachment; filename="whatsapp-qr.png"',
+      "",
+      b64Lines(png),
+      `--${boundary}--`,
+      "",
+    ].join("\r\n"),
+    "utf8",
+  ).toString("base64url");
+}
+
+/**
+ * One email when a linked WhatsApp phone logs out. The recipient is always
+ * yunitechhk@gmail.com. Not an agent tool and not an admin button.
+ * qrPng is that phone's new QR, or null when it was not ready.
+ */
+export async function sendLinkedPhoneLogoutMail(phoneLabel: string, qrPng: Buffer | null): Promise<void> {
+  const png = qrPng && qrPng.length > 0 && qrPng.length <= 500_000 ? qrPng : null;
+  const raw = logoutAlertMime(phoneLabel, png);
+  try {
+    await google(`${GMAIL}/messages/send`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ raw }),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Logout mail failed";
+    throw new Error(message.replace(/[A-Za-z0-9+/=_-]{40,}/g, "[redacted]").slice(0, 300));
+  }
 }
 
 async function guarded(work: () => Promise<string>): Promise<string> {

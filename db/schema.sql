@@ -357,3 +357,21 @@ $linked$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS linked_messages_session_wa_idx
   ON linked_messages (session_id, wa_message_id);
+
+-- 19) One logout email per linked phone. Inserted when that phone's creds are
+--     about to be deleted (WhatsApp loggedOut / badSession, or Disconnect in
+--     /admin). pending survives a restart that happens before Gmail accepts
+--     the message; the next boot sends it once. A restart while creds are
+--     still registered drops the row, so a logged-in restart sends nothing.
+--     sent is never mailed again. One pending row per phone.
+CREATE TABLE IF NOT EXISTS linked_logout_alerts (
+  id          bigserial PRIMARY KEY,
+  session_id  text NOT NULL,
+  phone       text,
+  label       text NOT NULL,
+  status      text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent')),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  sent_at     timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS linked_logout_alerts_pending_session
+  ON linked_logout_alerts (session_id) WHERE status = 'pending';

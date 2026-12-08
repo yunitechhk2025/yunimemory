@@ -7,6 +7,7 @@
 //
 // Every socket is sealed: it cannot send, reply, react, or mark chats read.
 // Nothing here calls the Cloud API agent (+852 5361 5061) or replies.
+// When a phone's creds are deleted, one email goes to the fixed logout inbox.
 // Boss numbers can read the stored history. Customers are never offered that.
 import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -29,6 +30,7 @@ import type { Contact, WAMessage, WAMessageContent, WASocket } from "@whiskeysoc
 import { toDataURL } from "qrcode";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
+import { sendLinkedPhoneLogoutMail } from "./google.ts";
 import { transcribeAudio, transcriptionEnabled } from "./transcribe.ts";
 
 type Phase = "connecting" | "qr" | "open" | "close";
@@ -728,8 +730,9 @@ function handleClose(session: Session, gen: number, code: number | undefined): v
   if (gen !== session.generation || session.removed) return;
   session.closeHandled = true;
   if (code === DisconnectReason.loggedOut || code === DisconnectReason.badSession) {
-    // Bump first so the closed socket stops writing auth files, then delete
-    // only this phone's files. A new QR is for this phone. Others stay up.
+    // Creds for this phone are deleted and a new QR is required. Reconnect
+    // flaps never reach this branch, so they do not send mail.
+    const phone = session.phone;
     session.generation++;
     const wipeGen = session.generation;
     if (session.reconnectTimer) {
@@ -741,10 +744,7 @@ function handleClose(session: Session, gen: number, code: number | undefined): v
     session.qrDataUrl = null;
     session.lastError = null;
     session.phase = "connecting";
-    void wipeAuth(session.id).then(() => {
-      if (wipeGen !== session.generation || session.removed) return;
-      openSocket(session);
-    });
+    void logoutAndReopen(session, wipeGen, phone).catch((err) => logLinked(session.id, err));
     return;
   }
   if (
@@ -972,6 +972,8 @@ async function listStoredSessionIds(): Promise<string[]> {
 
 async function bootLinkedDevices(): Promise<void> {
   await mkdir(config.linkedAuthDir, { recursive: true });
+  // Classify leftover logout mail before any socket can disconnect again.
+  const pendingMail = await takeLogoutAlertsToSend();
   const ids = await listStoredSessionIds();
   const start = ids.slice(0, MAX_LINKED_PHONES);
   if (ids.length > MAX_LINKED_PHONES) {
@@ -983,6 +985,7 @@ async function bootLinkedDevices(): Promise<void> {
     sessions.set(id, session);
     openSocket(session);
   }
+  for (const alertId of pendingMail) void deliverLogoutAlert(alertId);
 }
 
 async function ready(): Promise<void> {
@@ -1022,6 +1025,173 @@ async function wipeLegacyFiles(): Promise<void> {
       .filter((entry) => entry.isFile())
       .map((entry) => rm(path.join(config.linkedAuthDir, entry.name), { force: true })),
   );
+}
+
+const LOGOUT_QR_WAIT_MS = 20_000;
+const logoutMailInflight = new Set<string>();
+
+function alertRowId(value: unknown): string | null {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
+  if (typeof value === "string" && /^[1-9][0-9]*$/.test(value)) return value;
+  return null;
+}
+
+/** PNG bytes for the email. The data URL is the QR itself and is never logged. */
+function pngFromDataUrl(dataUrl: string): Buffer | null {
+  if (dataUrl.length > 700_000) return null;
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+  if (!match) return null;
+  const png = Buffer.from(match[1], "base64");
+  if (png.length < 32 || png.length > 500_000) return null;
+  return png;
+}
+
+/**
+ * Whether creds.json still belongs to a logged-in phone.
+ * true: registered. false: missing, unregistered, or unreadable. null: transient read error.
+ * The file holds keys; nothing from it is logged.
+ */
+async function registeredCreds(sessionId: string): Promise<boolean | null> {
+  if (!SESSION_ID.test(sessionId)) return null;
+  let raw: string;
+  try {
+    raw = await readFile(path.join(sessionAuthDir(sessionId), "creds.json"), "utf8");
+  } catch (err) {
+    const code = err && typeof err === "object" && "code" in err ? (err as { code?: unknown }).code : undefined;
+    return code === "ENOENT" ? false : null;
+  }
+  try {
+    const creds = JSON.parse(raw) as { registered?: unknown };
+    return creds.registered === true;
+  } catch {
+    return false;
+  }
+}
+
+/** One pending row per phone. A conflict means this logout is already queued. */
+async function beginLogoutAlert(sessionId: string, phone: string | null): Promise<string | null> {
+  try {
+    let resolved = phone && /^[0-9]{6,20}$/.test(phone) ? phone : null;
+    if (!resolved) {
+      const { rows } = await pool.query(`SELECT phone FROM linked_sessions WHERE id = $1`, [sessionId]);
+      const stored = rows[0]?.phone;
+      if (typeof stored === "string" && /^[0-9]{6,20}$/.test(stored)) resolved = stored;
+    }
+    const { rows } = await pool.query(
+      `INSERT INTO linked_logout_alerts (session_id, phone, label)
+       VALUES ($1, $2, $3)
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
+      [sessionId, resolved, linkedPhoneLabel(resolved, sessionId)],
+    );
+    return alertRowId(rows[0]?.id);
+  } catch (err) {
+    logLinked(sessionId, err);
+    return null;
+  }
+}
+
+function waitForLogoutQr(sessionId: string): Promise<Buffer | null> {
+  if (!sessions.has(sessionId)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const deadline = Date.now() + LOGOUT_QR_WAIT_MS;
+    const tick = () => {
+      const session = sessions.get(sessionId);
+      if (!session || session.removed) {
+        resolve(null);
+        return;
+      }
+      if (session.phase === "qr" && session.qrDataUrl) {
+        const png = pngFromDataUrl(session.qrDataUrl);
+        if (png) {
+          resolve(png);
+          return;
+        }
+      }
+      if (session.phase === "open" || Date.now() >= deadline) {
+        resolve(null);
+        return;
+      }
+      setTimeout(tick, 250);
+    };
+    tick();
+  });
+}
+
+async function deliverLogoutAlert(id: string): Promise<void> {
+  if (logoutMailInflight.has(id)) return;
+  logoutMailInflight.add(id);
+  let sessionId = "";
+  try {
+    const { rows } = await pool.query(
+      `SELECT session_id, label, status FROM linked_logout_alerts WHERE id = $1`,
+      [id],
+    );
+    const row = rows[0];
+    if (!row || row.status !== "pending" || typeof row.session_id !== "string" || !SESSION_ID.test(row.session_id)) return;
+    sessionId = row.session_id;
+    const label = typeof row.label === "string" ? row.label : linkedPhoneLabel(null, sessionId);
+    const qrPng = await waitForLogoutQr(sessionId);
+    await sendLinkedPhoneLogoutMail(label, qrPng);
+    const updated = await pool.query(
+      `UPDATE linked_logout_alerts
+       SET status = 'sent', sent_at = now()
+       WHERE id = $1 AND status = 'pending'`,
+      [id],
+    );
+    if (updated.rowCount) console.log(`linked device ${sessionId}: logout mail sent`);
+  } catch (err) {
+    const message = safeError(err).replace(/[A-Za-z0-9+/=_-]{40,}/g, "[redacted]");
+    const prefix = sessionId ? `linked device ${sessionId}` : "linked device";
+    console.error(`${prefix}: logout mail failed: ${message}`);
+  } finally {
+    logoutMailInflight.delete(id);
+  }
+}
+
+/**
+ * Pending logout mail from a previous process. A row whose creds are still
+ * registered was saved and then the process died before the wipe, so that
+ * phone is still logged in and must not be mailed. Runs before sockets open.
+ */
+async function takeLogoutAlertsToSend(): Promise<string[]> {
+  const send: string[] = [];
+  let rows: { id?: unknown; session_id?: unknown }[];
+  try {
+    const result = await pool.query(
+      `SELECT id, session_id FROM linked_logout_alerts WHERE status = 'pending' ORDER BY id`,
+    );
+    rows = result.rows;
+  } catch (err) {
+    console.error(`linked device: ${safeError(err)}`);
+    return send;
+  }
+  for (const row of rows) {
+    const id = alertRowId(row.id);
+    const sessionId = typeof row.session_id === "string" ? row.session_id : "";
+    if (!id || !sessionId) continue;
+    const registered = await registeredCreds(sessionId);
+    if (registered === true) {
+      await pool.query(`DELETE FROM linked_logout_alerts WHERE id = $1 AND status = 'pending'`, [id]).catch((err) => {
+        logLinked(sessionId, err);
+      });
+      continue;
+    }
+    if (registered === null) continue;
+    send.push(id);
+  }
+  return send;
+}
+
+async function logoutAndReopen(session: Session, wipeGen: number, phone: string | null): Promise<void> {
+  const alertId = await beginLogoutAlert(session.id, phone);
+  try {
+    await wipeAuth(session.id);
+    if (wipeGen === session.generation && !session.removed) openSocket(session);
+  } catch (err) {
+    logLinked(session.id, err);
+  }
+  if (alertId) void deliverLogoutAlert(alertId);
 }
 
 function newSessionId(): string {
@@ -1064,12 +1234,14 @@ export async function addLinkedPhone(): Promise<{ id: string }> {
 /**
  * Log out one phone and delete its auth. Other phones stay connected.
  * Stored chats remain, labeled with this phone. Does not open a replacement QR.
+ * Sends the same logout email as a WhatsApp logged-out close, for this phone only.
  */
 export async function disconnectLinkedDevice(sessionId: string): Promise<boolean> {
   await ready();
   if (!SESSION_ID.test(sessionId)) return false;
   const session = sessions.get(sessionId);
   if (!session) return false;
+  const phone = session.phone;
   session.removed = true;
   session.generation++;
   session.liveQueue.length = 0;
@@ -1089,6 +1261,7 @@ export async function disconnectLinkedDevice(sessionId: string): Promise<boolean
   session.lastError = null;
   session.phase = "close";
   sessions.delete(sessionId);
+  const alertId = await beginLogoutAlert(sessionId, phone);
   if (current) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -1100,7 +1273,11 @@ export async function disconnectLinkedDevice(sessionId: string): Promise<boolean
     if (timer) clearTimeout(timer);
     await retire(current);
   }
-  await wipeAuth(sessionId);
+  try {
+    await wipeAuth(sessionId);
+  } finally {
+    if (alertId) void deliverLogoutAlert(alertId);
+  }
   return true;
 }
 
