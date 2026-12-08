@@ -46,15 +46,24 @@ export async function sendReaction(
 
 /**
  * Blue ticks on this message (and every earlier one) plus "typing…".
- * WhatsApp clears the typing indicator on the next reply or after 25 seconds.
+ * WhatsApp clears the typing indicator on the next reply or after 25 seconds,
+ * so the agent re-sends this about every 20 seconds until the reply goes out.
  */
-export async function markReadWithTyping(channel: ChannelConfig, waMessageId: string): Promise<void> {
-  await post(channel, {
-    messaging_product: "whatsapp",
-    status: "read",
-    message_id: waMessageId,
-    typing_indicator: { type: "text" },
-  });
+export async function markReadWithTyping(
+  channel: ChannelConfig,
+  waMessageId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await post(
+    channel,
+    {
+      messaging_product: "whatsapp",
+      status: "read",
+      message_id: waMessageId,
+      typing_indicator: { type: "text" },
+    },
+    signal,
+  );
 }
 
 async function send(channel: ChannelConfig, request: object): Promise<{ waMessageId: string; request: object }> {
@@ -64,7 +73,7 @@ async function send(channel: ChannelConfig, request: object): Promise<{ waMessag
   return { waMessageId, request };
 }
 
-async function post(channel: ChannelConfig, request: object): Promise<unknown> {
+async function post(channel: ChannelConfig, request: object, signal?: AbortSignal): Promise<unknown> {
   if (!channel.accessToken || !channel.phoneNumberId) {
     throw new Error(`Channel ${channel.name} needs an access token and phone number ID to send`);
   }
@@ -72,6 +81,7 @@ async function post(channel: ChannelConfig, request: object): Promise<unknown> {
     method: "POST",
     headers: { Authorization: `Bearer ${channel.accessToken}`, "content-type": "application/json" },
     body: JSON.stringify(request),
+    signal,
   });
   if (!res.ok) throw new Error(`Send failed: ${res.status} ${await res.text()}`);
   return res.json();

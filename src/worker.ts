@@ -1,10 +1,11 @@
 // Background loop: normalize new webhook events (agent-number messages are
-// acked as soon as they are stored), download media, transcribe audio, reply,
-// then send a due boss brief. Briefs stay in this loop; there is no second process.
+// acked as soon as they are stored), keep the typing indicator up, download
+// media, transcribe audio, reply, then send a due boss brief. Briefs stay in
+// this loop; there is no second process.
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { replyToAgentConversations } from "./agent.ts";
+import { keepPendingAgentTyping, replyToAgentConversations } from "./agent.ts";
 import { sendDueBriefs } from "./briefs.ts";
 import { config, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
@@ -138,6 +139,8 @@ export async function runWorker(): Promise<never> {
     workRequested = false;
     try {
       await ingestPendingEvents();
+      // Dots expire after ~25s. Refresh them before download and transcription, which can run longer.
+      await keepPendingAgentTyping();
       await downloadPendingMedia();
       await transcribePendingAudio();
       await replyToAgentConversations();

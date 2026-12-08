@@ -10,6 +10,8 @@ import { markReadWithTyping, sendReaction, sendText } from "./whatsapp.ts";
 const ACK_EMOJI = "👌";
 const WHATSAPP_TEXT_LIMIT = 4096;
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
+// WhatsApp drops the typing indicator after about 25 seconds.
+const TYPING_REFRESH_MS = 20_000;
 
 const TYPE_LABELS: Record<string, string> = {
   audio: "一段语音",
@@ -109,16 +111,112 @@ async function bossAccess(waId: string): Promise<{ instructions: string; tools?:
   };
 }
 
+interface TypingRefresh {
+  timer: ReturnType<typeof setInterval>;
+  abort: AbortController;
+  waMessageId: string;
+}
+
+// One timer per customer, on the agent number only. The human number is never typed on.
+const typingRefreshers = new Map<string, TypingRefresh>();
+
+function isAbort(err: unknown): boolean {
+  return typeof err === "object" && err !== null && "name" in err && err.name === "AbortError";
+}
+
+function refreshTyping(waMessageId: string, signal: AbortSignal): void {
+  const channel = config.channels.agent;
+  if (!channel?.phoneNumberId || !waMessageId) return;
+  void markReadWithTyping(channel, waMessageId, signal).catch((err) => {
+    if (isAbort(err)) return;
+    console.error(`typing refresh failed for ${waMessageId}:`, err);
+  });
+}
+
+/** Keep the agent-number typing indicator up. A second call for this chat does not stack timers. */
+function keepTyping(waId: string, waMessageId: string, immediate = false): void {
+  if (!waId || !waMessageId) return;
+  const channel = config.channels.agent;
+  if (!channel?.phoneNumberId) return;
+
+  const existing = typingRefreshers.get(waId);
+  if (existing) {
+    existing.waMessageId = waMessageId;
+    return;
+  }
+
+  const abort = new AbortController();
+  const timer = setInterval(() => {
+    try {
+      const current = typingRefreshers.get(waId);
+      if (current) refreshTyping(current.waMessageId, current.abort.signal);
+    } catch (err) {
+      console.error("typing refresh failed:", err);
+    }
+  }, TYPING_REFRESH_MS);
+  timer.unref();
+  typingRefreshers.set(waId, { timer, abort, waMessageId });
+  if (immediate) refreshTyping(waMessageId, abort.signal);
+}
+
+function stopTyping(waId: string): void {
+  const existing = typingRefreshers.get(waId);
+  if (!existing) return;
+  clearInterval(existing.timer);
+  typingRefreshers.delete(waId);
+  existing.abort.abort();
+}
+
+/**
+ * Agent chats that still have no reply. A restarted worker has lost its timer,
+ * so those chats get a typing indicator now and then every 20 seconds.
+ * Chats already answered, skipped, or failed drop any leftover timer.
+ * A failure is logged and cannot fail the reply.
+ */
+export async function keepPendingAgentTyping(): Promise<void> {
+  const phoneNumberId = config.channels.agent?.phoneNumberId;
+  if (!phoneNumberId) return;
+  try {
+    const { rows } = await pool.query(
+      `SELECT c.wa_id,
+              (array_agg(m.wa_message_id ORDER BY m.id DESC))[1] AS wa_message_id
+       FROM conversations cv
+       JOIN contacts c ON c.id = cv.contact_id
+       CROSS JOIN LATERAL (
+         SELECT COALESCE(max(trigger_message_id), 0) AS after_id
+         FROM agent_runs r WHERE r.conversation_id = cv.id
+       ) p
+       JOIN messages m ON m.conversation_id = cv.id AND m.direction = 'inbound' AND m.id > p.after_id
+       WHERE cv.channel = 'agent' AND cv.business_phone_number_id = $1
+       GROUP BY c.wa_id`,
+      [phoneNumberId],
+    );
+    const stillWaiting = new Set<string>();
+    for (const row of rows) {
+      stillWaiting.add(row.wa_id);
+      keepTyping(row.wa_id, row.wa_message_id, true);
+    }
+    for (const waId of [...typingRefreshers.keys()]) {
+      if (!stillWaiting.has(waId)) stopTyping(waId);
+    }
+  } catch (err) {
+    console.error("typing refresh failed:", err);
+  }
+}
+
 /**
  * Blue ticks, "typing…" and 👌, fired in parallel as soon as an agent-number
- * message is stored. Not awaited: a Graph failure is logged and cannot fail
- * ingest or block the later reply. Call this once per WhatsApp message.
+ * message is stored. Typing keeps refreshing until the reply is sent.
+ * Not awaited: a Graph failure is logged and cannot fail ingest or block the later reply.
+ * Call this once per WhatsApp message.
  */
 export function acknowledgeInbound(waId: string, waMessageId: string): void {
   try {
     const channel = config.channels.agent;
     if (!channel?.phoneNumberId || !waMessageId) return;
+    // 👌 and the first dots go out now. This interval's first refresh is 20s later.
     void deliverAcknowledgement(channel, waId, waMessageId);
+    keepTyping(waId, waMessageId);
   } catch (err) {
     console.error(`acknowledgement failed for ${waMessageId}:`, err);
   }
@@ -143,12 +241,15 @@ async function answer(run: {
   waId: string;
   afterId: string;
   triggerMessageId: string;
+  waMessageId: string;
   lastInboundAt: Date;
   transcribing: boolean;
 }): Promise<void> {
   const channel = config.channels.agent!;
-  // The 👌, blue ticks and typing indicator were already fired when this message
-  // was stored. Still wait for a voice transcript so the model can read it.
+  // 👌 and the first typing indicator were sent when this message was stored.
+  // Keep the dots up through download, transcription, the model, and tool rounds.
+  keepTyping(run.waId, run.waMessageId, true);
+  // Voice still downloading or transcribing: leave the refresher running for the next tick.
   if (await audioStillProcessing(run.conversationId, run.afterId, run.transcribing)) return;
 
   // Claiming the trigger message guarantees at most one reply per batch,
@@ -159,65 +260,75 @@ async function answer(run: {
      ON CONFLICT (trigger_message_id) DO NOTHING RETURNING id`,
     [run.conversationId, run.triggerMessageId, null],
   );
-  if (claim.rowCount === 0) return;
+  if (claim.rowCount === 0) {
+    // This batch already has a run, so this process will not send a reply.
+    stopTyping(run.waId);
+    return;
+  }
   const runId = claim.rows[0].id;
   const started = Date.now();
 
-  if (started - run.lastInboundAt.getTime() > SERVICE_WINDOW_MS) {
-    await pool.query(
-      `UPDATE agent_runs SET status = 'skipped', error = $2, finished_at = now() WHERE id = $1`,
-      [runId, "Outside the 24-hour customer service window"],
-    );
-    return;
-  }
-
-  let prompt = await buildPrompt(run.conversationId, run.triggerMessageId);
-  const boss = await bossAccess(run.waId);
-  if (boss) prompt.splice(1, 0, { role: "system", content: boss.instructions });
-  let reply: string;
-  let usedModel: string | null = null;
-  let llmError: string | null = null;
   try {
-    const result = await completeChat(prompt, boss?.tools);
-    reply = result.text;
-    usedModel = result.model;
-    prompt = result.messages;
-  } catch (err) {
-    llmError = String(err);
-    reply = config.agent.fallbackReply;
-    console.error(`agent run ${runId} LLM call failed:`, err);
-  }
-  reply = reply.slice(0, WHATSAPP_TEXT_LIMIT);
+    if (started - run.lastInboundAt.getTime() > SERVICE_WINDOW_MS) {
+      await pool.query(
+        `UPDATE agent_runs SET status = 'skipped', error = $2, finished_at = now() WHERE id = $1`,
+        [runId, "Outside the 24-hour customer service window"],
+      );
+      return;
+    }
 
-  try {
-    const sent = await sendText(channel, run.waId, reply);
-    const saved = await pool.query(
-      `INSERT INTO messages
-         (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
-       VALUES ($1, $2, 'outbound', 'text', $3, now(), $4, 'agent', 'api')
-       ON CONFLICT (wa_message_id) DO NOTHING RETURNING id`,
-      [sent.waMessageId, run.conversationId, reply, JSON.stringify(sent.request)],
-    );
-    await pool.query(
-      `UPDATE conversations SET last_message_at = now() WHERE id = $1`,
-      [run.conversationId],
-    );
-    await pool.query(
-      `UPDATE agent_runs
-       SET status = $2, model = $3, input = $4, output = $5, reply_message_id = $6, error = $7,
-           latency_ms = $8, finished_at = now()
-       WHERE id = $1`,
-      [runId, llmError ? "failed" : "replied", usedModel, JSON.stringify(prompt), reply,
-       saved.rows[0]?.id ?? null, llmError, Date.now() - started],
-    );
-  } catch (err) {
-    await pool.query(
-      `UPDATE agent_runs
-       SET status = 'failed', model = $2, input = $3, output = $4, error = $5, latency_ms = $6, finished_at = now()
-       WHERE id = $1`,
-      [runId, usedModel, JSON.stringify(prompt), reply, String(err), Date.now() - started],
-    );
-    console.error(`agent run ${runId} could not send reply:`, err);
+    let prompt = await buildPrompt(run.conversationId, run.triggerMessageId);
+    const boss = await bossAccess(run.waId);
+    if (boss) prompt.splice(1, 0, { role: "system", content: boss.instructions });
+    let reply: string;
+    let usedModel: string | null = null;
+    let llmError: string | null = null;
+    try {
+      const result = await completeChat(prompt, boss?.tools);
+      reply = result.text;
+      usedModel = result.model;
+      prompt = result.messages;
+    } catch (err) {
+      llmError = String(err);
+      reply = config.agent.fallbackReply;
+      console.error(`agent run ${runId} LLM call failed:`, err);
+    }
+    reply = reply.slice(0, WHATSAPP_TEXT_LIMIT);
+
+    try {
+      // Clear the dots before the message so WhatsApp shows the reply in their place.
+      stopTyping(run.waId);
+      const sent = await sendText(channel, run.waId, reply);
+      const saved = await pool.query(
+        `INSERT INTO messages
+           (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
+         VALUES ($1, $2, 'outbound', 'text', $3, now(), $4, 'agent', 'api')
+         ON CONFLICT (wa_message_id) DO NOTHING RETURNING id`,
+        [sent.waMessageId, run.conversationId, reply, JSON.stringify(sent.request)],
+      );
+      await pool.query(
+        `UPDATE conversations SET last_message_at = now() WHERE id = $1`,
+        [run.conversationId],
+      );
+      await pool.query(
+        `UPDATE agent_runs
+         SET status = $2, model = $3, input = $4, output = $5, reply_message_id = $6, error = $7,
+             latency_ms = $8, finished_at = now()
+         WHERE id = $1`,
+        [runId, llmError ? "failed" : "replied", usedModel, JSON.stringify(prompt), reply,
+         saved.rows[0]?.id ?? null, llmError, Date.now() - started],
+      );
+    } catch (err) {
+      await pool.query(
+        `UPDATE agent_runs
+         SET status = 'failed', model = $2, input = $3, output = $4, error = $5, latency_ms = $6, finished_at = now()
+         WHERE id = $1`,
+        [runId, usedModel, JSON.stringify(prompt), reply, String(err), Date.now() - started],
+      );
+      console.error(`agent run ${runId} could not send reply:`, err);
+    }
+  } finally {
+    stopTyping(run.waId);
   }
 }
 
@@ -229,7 +340,8 @@ export async function replyToAgentConversations(): Promise<void> {
   // Matching the number too: never reply to customers of any other business number.
   const { rows } = await pool.query(
     `SELECT cv.id AS conversation_id, c.wa_id, p.after_id,
-            max(m.id) AS trigger_message_id, max(m.sent_at) AS last_inbound_at
+            max(m.id) AS trigger_message_id, max(m.sent_at) AS last_inbound_at,
+            (array_agg(m.wa_message_id ORDER BY m.id DESC))[1] AS wa_message_id
      FROM conversations cv
      JOIN contacts c ON c.id = cv.contact_id
      CROSS JOIN LATERAL (
@@ -249,6 +361,7 @@ export async function replyToAgentConversations(): Promise<void> {
       waId: row.wa_id,
       afterId: row.after_id,
       triggerMessageId: row.trigger_message_id,
+      waMessageId: row.wa_message_id,
       lastInboundAt: row.last_inbound_at,
       transcribing,
     });
