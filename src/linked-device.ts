@@ -10,13 +10,12 @@
 // Boss numbers can read the stored history. Customers are never offered that.
 import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import makeWASocket, {
   Browsers,
   DisconnectReason,
-  downloadMediaMessage,
   extractMessageContent,
   getContentType,
   isJidBroadcast,
@@ -136,8 +135,11 @@ function sessionLogger(id: string): QuietLogger {
   return logger;
 }
 
-const mediaQueue: Array<() => Promise<void>> = [];
+/** Temp-file downloads started in the receive handler, keyed by session and message id. */
+const pendingDownloads = new Map<string, Promise<string>>();
+const MEDIA_PARALLEL = 4;
 let mediaActive = 0;
+const mediaWaiters: Array<() => void> = [];
 const transcriptQueue: Array<() => Promise<void>> = [];
 let transcribing = false;
 
@@ -164,7 +166,7 @@ function createSession(id: string): Session {
 
 function safeError(err: unknown): string {
   const text = err instanceof Error ? err.message : typeof err === "string" ? err : "Linked device error";
-  return text.replace(/\s+/g, " ").slice(0, 200);
+  return text.replace(/https?:\/\/\S+/gi, "[url]").replace(/\s+/g, " ").slice(0, 200);
 }
 
 function logLinked(id: string, err: unknown): void {
@@ -226,6 +228,7 @@ function textOf(content: WAMessageContent | null | undefined): string | null {
       content.imageMessage?.caption ||
       content.videoMessage?.caption ||
       content.documentMessage?.caption ||
+      content.audioMessage?.caption ||
       content.buttonsResponseMessage?.selectedDisplayText ||
       content.listResponseMessage?.title ||
       content.templateButtonReplyMessage?.selectedDisplayText,
@@ -248,19 +251,45 @@ function rawTypeOf(contentType: string | undefined, stub: number | null | undefi
 interface SavedMedia {
   kind: "voice" | "pdf";
   mime: string;
-  ext: "ogg" | "pdf";
+  ext: string;
 }
 
 function baseMime(mime: string | null | undefined): string {
   return (mime ?? "").split(";")[0].trim().toLowerCase();
 }
 
+function audioExt(mime: string | null | undefined): string {
+  switch (baseMime(mime)) {
+    case "audio/ogg":
+    case "audio/opus":
+      return "ogg";
+    case "audio/mpeg":
+    case "audio/mp3":
+      return "mp3";
+    case "audio/mp4":
+    case "audio/m4a":
+    case "audio/x-m4a":
+    case "audio/aac":
+      return "m4a";
+    case "audio/amr":
+      return "amr";
+    case "audio/webm":
+      return "webm";
+    case "audio/wav":
+    case "audio/x-wav":
+    case "audio/wave":
+      return "wav";
+    default:
+      return "ogg";
+  }
+}
+
 function mediaToSave(content: WAMessageContent | null | undefined): SavedMedia | null {
   const audio = content?.audioMessage;
   if (audio) {
-    const mime = baseMime(audio.mimetype) || "audio/ogg";
-    const voice = Boolean(audio.ptt) || mime === "audio/ogg" || mime === "audio/opus";
-    if (voice) return { kind: "voice", mime: audio.mimetype || "audio/ogg", ext: "ogg" };
+    // Every audio message, including history. WhatsApp voice notes are ogg/opus.
+    const mime = audio.mimetype || "audio/ogg";
+    return { kind: "voice", mime, ext: audioExt(mime) };
   }
   const doc = content?.documentMessage;
   if (doc) {
@@ -310,6 +339,17 @@ function enqueueBacklog(session: Session, messages: WAMessage[]): void {
   void drainQueue(session, "backlog");
 }
 
+/**
+ * Live text is queued on its own. Audio is downloaded here, on the socket that
+ * just delivered the message, because the media URL or directPath expires.
+ * History uses the same download. Neither path sends a chat message.
+ */
+function receiveMessages(session: Session, sock: WASocket, messages: WAMessage[], live: boolean): void {
+  startMediaDownloads(session, sock, messages);
+  if (live) enqueueLive(session, messages);
+  else enqueueBacklog(session, messages);
+}
+
 /** Insert each message as soon as it is queued. Live and history run side by side. */
 async function drainQueue(session: Session, kind: "live" | "backlog"): Promise<void> {
   const live = kind === "live";
@@ -357,22 +397,61 @@ function watchLiveEvents(session: Session, sock: WASocket, gen: number): void {
   session.flushTimer = timer;
 }
 
-function enqueueMedia(job: () => Promise<void>): void {
-  mediaQueue.push(job);
-  pumpMedia();
+function withMediaSlot<T>(job: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const start = (): void => {
+      mediaActive++;
+      job().then(resolve, reject).finally(() => {
+        mediaActive--;
+        const next = mediaWaiters.shift();
+        if (next) next();
+      });
+    };
+    if (mediaActive < MEDIA_PARALLEL) start();
+    else mediaWaiters.push(start);
+  });
 }
 
-function pumpMedia(): void {
-  while (mediaActive < 2 && mediaQueue.length) {
-    const job = mediaQueue.shift();
-    if (!job) break;
-    mediaActive++;
-    void job()
-      .catch((err) => console.error(`linked device: ${safeError(err)}`))
-      .finally(() => {
-        mediaActive--;
-        pumpMedia();
-      });
+function downloadKey(sessionId: string, waId: string): string {
+  return `${sessionId}:${waId}`;
+}
+
+function discardDownload(job: Promise<string> | undefined): void {
+  if (!job) return;
+  void job.then((tmp) => rm(tmp, { force: true })).catch(() => {});
+}
+
+function takeDownload(sessionId: string, waId: string): Promise<string> | undefined {
+  const key = downloadKey(sessionId, waId);
+  const job = pendingDownloads.get(key);
+  if (job) pendingDownloads.delete(key);
+  return job;
+}
+
+function dropSessionDownloads(sessionId: string): void {
+  const prefix = `${sessionId}:`;
+  for (const [key, job] of pendingDownloads) {
+    if (!key.startsWith(prefix)) continue;
+    pendingDownloads.delete(key);
+    discardDownload(job);
+  }
+}
+
+function startMediaDownloads(session: Session, sock: WASocket, messages: WAMessage[]): void {
+  let ready: Promise<void> | undefined;
+  for (const msg of messages) {
+    const waId = msg.key.id;
+    const chatJid = msg.key.remoteJid;
+    if (!waId || !chatJid || ignoredJid(chatJid)) continue;
+    const saved = mediaToSave(extractMessageContent(msg.message) ?? undefined);
+    if (!saved) continue;
+    const key = downloadKey(session.id, waId);
+    if (pendingDownloads.has(key)) continue;
+    ready ??= sock.refreshMediaConn().then(() => undefined, () => undefined);
+    const abs = path.join(config.mediaDir, mediaRel(session, chatJid, waId, saved.ext));
+    const job = ready.then(() => withMediaSlot(() => downloadToTemp(sock, session.id, msg, abs)));
+    job.catch(() => {});
+    pendingDownloads.set(key, job);
   }
 }
 
@@ -458,12 +537,22 @@ function rememberContact(session: Session, contact: Partial<Contact>): void {
 async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
   const waId = msg.key.id;
   const chatJid = msg.key.remoteJid;
-  if (!waId || !chatJid || ignoredJid(chatJid) || session.removed) return;
+  const download = waId ? takeDownload(session.id, waId) : undefined;
+  if (!waId || !chatJid || ignoredJid(chatJid) || session.removed) {
+    discardDownload(download);
+    return;
+  }
 
   const content = extractMessageContent(msg.message) ?? undefined;
   const contentType = getContentType(content);
-  if (contentType && SKIP_TYPES.has(contentType)) return;
-  if (!contentType && !msg.messageStubType && !textOf(content)) return;
+  if (contentType && SKIP_TYPES.has(contentType)) {
+    discardDownload(download);
+    return;
+  }
+  if (!contentType && !msg.messageStubType && !textOf(content)) {
+    discardDownload(download);
+    return;
+  }
 
   const isGroup = Boolean(isJidGroup(chatJid));
   const fromMe = Boolean(msg.key.fromMe);
@@ -493,8 +582,21 @@ async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
   if (rowId && saved) {
     const id = rowId;
     const media = saved;
-    enqueueMedia(() => saveMedia(session, msg, id, chatJid, waId, media));
+    const rel = mediaRel(session, chatJid, waId, media.ext);
+    const abs = path.join(config.mediaDir, rel);
+    let job = download;
+    if (!job) {
+      const sock = session.live;
+      if (!sock || session.removed) job = Promise.reject(new Error("linked device is not connected"));
+      else {
+        job = sock.refreshMediaConn().then(() => undefined, () => undefined).then(() => withMediaSlot(() => downloadToTemp(sock, session.id, msg, abs)));
+        job.catch(() => {});
+      }
+    }
+    void finishMedia(id, rel, abs, media, job).catch((err) => logLinked(session.id, err));
+    return;
   }
+  discardDownload(download);
 }
 
 function mediaRel(session: Session, chatJid: string, waId: string, ext: string): string {
@@ -505,29 +607,80 @@ function mediaRel(session: Session, chatJid: string, waId: string, ext: string):
   return path.posix.join("linked", safeFilePart(session.id), safeFilePart(chatJid), `${safeFilePart(waId)}.${ext}`);
 }
 
-async function saveMedia(session: Session, msg: WAMessage, id: number, chatJid: string, waId: string, media: SavedMedia): Promise<void> {
-  const rel = mediaRel(session, chatJid, waId, media.ext);
-  const abs = path.join(config.mediaDir, rel);
+function mediaContext(sock: WASocket, sessionId: string): {
+  logger: QuietLogger;
+  reuploadRequest: (item: WAMessage) => Promise<WAMessage>;
+} {
+  return {
+    logger: sessionLogger(sessionId),
+    // Asks the phone for a fresh media URL. This is not a chat message.
+    reuploadRequest: (item) => sock.updateMediaMessage(item),
+  };
+}
+
+async function pullMedia(sock: WASocket, sessionId: string, msg: WAMessage, tmp: string): Promise<void> {
+  const stream = await sock.downloadMediaMessage(msg, "stream", {}, mediaContext(sock, sessionId));
+  await pipeline(stream, createWriteStream(tmp));
+  const info = await stat(tmp);
+  if (!info.size) throw new Error("empty media");
+}
+
+/** Download while this socket still has the media URL. An expired URL is refreshed once. */
+async function downloadToTemp(sock: WASocket, sessionId: string, msg: WAMessage, abs: string): Promise<string> {
   await mkdir(path.dirname(abs), { recursive: true });
-  const current = session.live;
-  if (!current || session.removed) throw new Error("linked device is not connected");
-  let stream: AsyncIterable<Uint8Array>;
+  const tmp = `${abs}.${randomBytes(4).toString("hex")}.partial`;
   try {
-    stream = await downloadMediaMessage(msg, "stream", {}, {
-      logger: sessionLogger(session.id),
-      reuploadRequest: (item) => current.updateMediaMessage(item),
-    });
-    await pipeline(stream, createWriteStream(abs));
+    await pullMedia(sock, sessionId, msg, tmp);
+    return tmp;
+  } catch {
+    await rm(tmp, { force: true });
+    try {
+      await sock.refreshMediaConn(true).catch(() => undefined);
+      const refreshed = await sock.updateMediaMessage(msg);
+      await pullMedia(sock, sessionId, refreshed, tmp);
+      return tmp;
+    } catch (err) {
+      await rm(tmp, { force: true });
+      throw err;
+    }
+  }
+}
+
+async function markMediaError(id: number, err: unknown): Promise<void> {
+  const message = safeError(err);
+  await pool.query(
+    `UPDATE linked_messages SET transcript_error = $2
+     WHERE id = $1 AND transcript IS NULL AND media_path IS NULL`,
+    [id, message],
+  );
+  console.error(`linked media ${id} download failed: ${message}`);
+}
+
+async function finishMedia(id: number, rel: string, abs: string, media: SavedMedia, download: Promise<string>): Promise<void> {
+  let tmp: string;
+  try {
+    tmp = await download;
   } catch (err) {
-    await rm(abs, { force: true });
-    throw err;
+    await markMediaError(id, err);
+    return;
+  }
+  try {
+    await rename(tmp, abs);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    const existing = await pool.query(`SELECT media_path FROM linked_messages WHERE id = $1`, [id]);
+    if (existing.rows[0]?.media_path === rel) return;
+    await markMediaError(id, err);
+    return;
   }
   const { rowCount } = await pool.query(
-    `UPDATE linked_messages SET media_path = $2 WHERE id = $1 AND media_path IS NULL`,
+    `UPDATE linked_messages SET media_path = $2, transcript_error = NULL
+     WHERE id = $1 AND media_path IS NULL`,
     [id, rel],
   );
   if (!rowCount) {
-    await rm(abs, { force: true });
+    const existing = await pool.query(`SELECT media_path FROM linked_messages WHERE id = $1`, [id]);
+    if (existing.rows[0]?.media_path !== rel) await rm(abs, { force: true });
     return;
   }
   if (media.kind === "voice") enqueueTranscript(() => transcribeVoice(id, abs, media.mime));
@@ -631,14 +784,14 @@ function wire(sock: WASocket, session: Session, gen: number, saveCreds: () => Pr
     if (!current()) return;
     for (const chat of chats) rememberChat(session, chat);
     for (const contact of contacts) rememberContact(session, contact);
-    enqueueBacklog(session, messages);
+    receiveMessages(session, sock, messages, false);
   });
   sock.ev.on("messages.upsert", ({ messages, type }) => {
     if (!current()) return;
     // notify is a message just sent or received. append is offline catch-up
-    // and must not stand in front of that.
-    if (type === "notify") enqueueLive(session, messages);
-    else enqueueBacklog(session, messages);
+    // and must not stand in front of that. Both download audio in this handler.
+    if (type === "notify") receiveMessages(session, sock, messages, true);
+    else receiveMessages(session, sock, messages, false);
   });
   sock.ev.on("chats.upsert", (chats) => {
     if (!current()) return;
@@ -921,6 +1074,7 @@ export async function disconnectLinkedDevice(sessionId: string): Promise<boolean
   session.generation++;
   session.liveQueue.length = 0;
   session.backlogQueue.length = 0;
+  dropSessionDownloads(session.id);
   if (session.flushTimer) {
     clearInterval(session.flushTimer);
     session.flushTimer = undefined;

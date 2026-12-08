@@ -99,7 +99,7 @@ export const LINKED_CHAT_INSTRUCTIONS =
   "linked_list_chats 列出每部已連結手機最近的聊天。每一行有 id、電話標籤、名稱、是群組還是一對一、最後訊息時間、一句預覽。" +
   "同一個人在不同手機上是不同的聊天。老闆講了人名或群名時，把名稱放進 query。如果多個聊天都可能，把名稱和所屬手機列出來問老闆是哪一個，不要自己猜。\n" +
   "老闆選定之後，用那個 id 呼叫 linked_read_chat。只根據工具返回的內容回答，不要編造沒有出現過的訊息。" +
-  "圖片、語音和 PDF 只會有一句註明。你不能在這些手機上發送、回覆、反應或標示已讀。";
+  "圖片和 PDF 只會有一句註明。語音註明後面有轉寫文字，用那段文字回答老闆聽到了什麼。你不能在這些手機上發送、回覆、反應或標示已讀。";
 
 const LINKED_TOOLS = [
   {
@@ -176,7 +176,9 @@ async function formatLinkedRead(args: Record<string, unknown>): Promise<string> 
   const readable = chat.messages.filter((message) => message.note !== "System message" || message.text || message.transcript);
   if (!readable.length) return `${header}\nNo readable messages in this chat.`;
   const lineOf = (message: (typeof readable)[number]): string => {
-    const body = [message.note, message.text, message.transcript].filter((part) => part && part !== "System message").join(" ");
+    const body = [message.note, message.text, message.transcript, message.transcript ? null : message.transcriptError]
+      .filter((part) => part && part !== "System message")
+      .join(" ");
     return `[${message.hkTime}] ${message.sender}: ${body || message.note || ""}`;
   };
   let lines = readable.map(lineOf);
