@@ -352,11 +352,17 @@ async function answer(run: {
     let reply: string;
     let usedModel: string | null = null;
     let llmError: string | null = null;
+    let inputTokens: number | null = null;
+    let outputTokens: number | null = null;
+    let usageCaptured = false;
     try {
       const result = await completeChat(prompt, boss?.tools);
       reply = result.text;
       usedModel = result.model;
       prompt = result.messages;
+      inputTokens = result.usage.inputTokens;
+      outputTokens = result.usage.outputTokens;
+      usageCaptured = true;
     } catch (err) {
       llmError = String(err);
       reply = config.agent.fallbackReply;
@@ -383,17 +389,19 @@ async function answer(run: {
       await pool.query(
         `UPDATE agent_runs
          SET status = $2, model = $3, input = $4, output = $5, reply_message_id = $6, error = $7,
-             latency_ms = $8, finished_at = now()
+             latency_ms = $8, input_tokens = $9, output_tokens = $10, usage_captured = $11, finished_at = now()
          WHERE id = $1`,
         [runId, llmError ? "failed" : "replied", usedModel, JSON.stringify(prompt), reply,
-         saved.rows[0]?.id ?? null, llmError, Date.now() - started],
+         saved.rows[0]?.id ?? null, llmError, Date.now() - started, inputTokens, outputTokens, usageCaptured],
       );
     } catch (err) {
       await pool.query(
         `UPDATE agent_runs
-         SET status = 'failed', model = $2, input = $3, output = $4, error = $5, latency_ms = $6, finished_at = now()
+         SET status = 'failed', model = $2, input = $3, output = $4, error = $5, latency_ms = $6,
+             input_tokens = $7, output_tokens = $8, usage_captured = $9, finished_at = now()
          WHERE id = $1`,
-        [runId, usedModel, JSON.stringify(prompt), reply, String(err), Date.now() - started],
+        [runId, usedModel, JSON.stringify(prompt), reply, String(err), Date.now() - started,
+         inputTokens, outputTokens, usageCaptured],
       );
       console.error(`agent run ${runId} could not send reply:`, err);
     }

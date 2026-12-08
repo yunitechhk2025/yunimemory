@@ -702,9 +702,11 @@ async function transcribeVoice(id: number, abs: string, mime: string): Promise<v
     }
     await pool.query(
       `UPDATE linked_messages
-       SET transcript = $2, transcript_model = $3, transcript_error = NULL
+       SET transcript = $2, transcript_model = $3, transcript_error = NULL,
+           transcript_input_tokens = $4, transcript_output_tokens = $5,
+           transcript_audio_seconds = $6, transcript_usage_captured = true
        WHERE id = $1 AND transcript IS NULL`,
-      [id, result.text, result.model],
+      [id, result.text, result.model, result.usage.inputTokens, result.usage.outputTokens, result.usage.audioSeconds],
     );
   } catch (err) {
     const message = safeError(err).slice(0, 300);

@@ -2,6 +2,7 @@
 // via app_settings.llm_env_priority (default 1000, so it stays last until dragged).
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
+import { addUsage, readModelUsage, recordModelUsage, type ModelUsage } from "./usage.ts";
 
 const TIMEOUT_MS = 60_000;
 
@@ -116,15 +117,19 @@ export async function listRoutes(): Promise<ListedRoute[]> {
 export async function completeChat(
   messages: ChatMessage[],
   tools?: Tools,
-): Promise<{ text: string; model: string; messages: ChatMessage[] }> {
+): Promise<{ text: string; model: string; messages: ChatMessage[]; usage: ModelUsage }> {
   const routes = await enabledRoutes();
   if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
   const errors: string[] = [];
   for (const route of routes) {
     try {
-      if (!tools) return { text: await callOne(route, messages), model: route.model, messages };
+      if (!tools) {
+        const one = await callOne(route, messages);
+        return { text: one.text, model: route.model, messages, usage: one.usage };
+      }
       const exchange = [...messages];
-      return { text: await runWithTools(route, exchange, tools), model: route.model, messages: exchange };
+      const ran = await runWithTools(route, exchange, tools);
+      return { text: ran.text, model: route.model, messages: exchange, usage: ran.usage };
     } catch (err) {
       errors.push(`${route.model}: ${err instanceof Error ? err.message : String(err)}`);
       console.error(`LLM ${route.model} failed:`, err);
@@ -151,7 +156,7 @@ const PROBE_PROMPT = "用廣東話用一句話介紹你自己，唔好用普通�
 async function probe(route: Route): Promise<{ ok: boolean; ms: number; text?: string; error?: string }> {
   const started = Date.now();
   try {
-    const text = await callOne(route, [{ role: "user", content: PROBE_PROMPT }]);
+    const text = (await callOne(route, [{ role: "user", content: PROBE_PROMPT }])).text;
     return { ok: true, ms: Date.now() - started, text: text.slice(0, 300) };
   } catch (err) {
     return { ok: false, ms: Date.now() - started, error: publicError(err, route.apiKey) };
@@ -225,7 +230,7 @@ const TRANSCRIBE_PROMPT =
 export async function transcribeWithGemini(
   audio: Buffer,
   format: "wav" | "mp3",
-): Promise<{ text: string; model: string }> {
+): Promise<{ text: string; model: string; usage: ModelUsage }> {
   const route = await probeRoute();
   if (!route) throw new Error("No enabled Gemini route");
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
@@ -248,9 +253,11 @@ export async function transcribeWithGemini(
     throw new Error(`HTTP ${res.status} ${body}`);
   }
   const result = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
+  const usage = readModelUsage(result);
+  await recordModelUsage({ kind: "transcription", model: route.model, usage });
   const text = messageText(result.choices?.[0]?.message?.content);
   if (!text) throw new Error("Transcription response had no text");
-  return { text, model: route.model };
+  return { text, model: route.model, usage };
 }
 
 function messageText(content: unknown): string {
@@ -292,30 +299,35 @@ async function enabledRoutes(): Promise<Route[]> {
   return routes;
 }
 
-async function callOne(route: Route, messages: ChatMessage[]): Promise<string> {
-  const content = messageText((await request(route, messages)).content);
+async function callOne(route: Route, messages: ChatMessage[]): Promise<{ text: string; usage: ModelUsage }> {
+  const turn = await request(route, messages);
+  const content = messageText(turn.message.content);
   if (!content) throw new Error("response had no content");
-  return content;
+  return { text: content, usage: turn.usage };
 }
 
-async function runWithTools(route: Route, exchange: ChatMessage[], tools: Tools): Promise<string> {
+async function runWithTools(route: Route, exchange: ChatMessage[], tools: Tools): Promise<{ text: string; usage: ModelUsage }> {
+  let usage: ModelUsage | null = null;
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const message = await request(route, exchange, tools.definitions);
-    const calls = message.tool_calls ?? [];
+    const turn = await request(route, exchange, tools.definitions);
+    usage = addUsage(usage, turn.usage);
+    const calls = turn.message.tool_calls ?? [];
     if (calls.length === 0) {
-      const content = messageText(message.content);
+      const content = messageText(turn.message.content);
       if (!content) throw new Error("response had no content");
-      return content;
+      return { text: content, usage };
     }
     // Pushed as returned: Gemini needs its thought signatures echoed back.
-    exchange.push(message);
+    exchange.push(turn.message);
     for (const call of calls) {
       exchange.push({ role: "tool", tool_call_id: call.id, content: await runTool(tools, call) });
     }
   }
-  const content = messageText((await request(route, exchange, tools.definitions, "none")).content);
+  const last = await request(route, exchange, tools.definitions, "none");
+  usage = addUsage(usage, last.usage);
+  const content = messageText(last.message.content);
   if (!content) throw new Error("response had no content after tool calls");
-  return content;
+  return { text: content, usage };
 }
 
 async function runTool(tools: Tools, call: ToolCall): Promise<string> {
@@ -338,7 +350,7 @@ async function request(
   messages: ChatMessage[],
   tools?: object[],
   toolChoice?: "none",
-): Promise<ChatMessage> {
+): Promise<{ message: ChatMessage; usage: ModelUsage }> {
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${route.apiKey}`, "content-type": "application/json" },
@@ -352,9 +364,11 @@ async function request(
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
   const result = (await res.json()) as { choices?: { message?: ChatMessage }[] };
+  const usage = readModelUsage(result);
+  await recordModelUsage({ kind: "chat", model: route.model, usage });
   const message = result.choices?.[0]?.message;
   if (!message) throw new Error("response had no message");
-  return { ...message, role: "assistant" };
+  return { message: { ...message, role: "assistant" }, usage };
 }
 
 function hint(key: string): string {

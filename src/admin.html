@@ -115,6 +115,7 @@
     <button data-view="chats" class="active">Chats</button>
     <button data-view="events">Webhook events</button>
     <button data-view="runs">Agent runs</button>
+    <button data-view="usage">Usage</button>
     <button data-view="models">Models</button>
     <button data-view="linked">Linked device</button>
     <button data-view="google">Boss &amp; Google</button>
@@ -268,6 +269,13 @@
           </form>
         </details>
       </div>
+    </div>
+  </section>
+
+  <section class="view" id="usage">
+    <div class="tablewrap">
+      <p class="sub" id="usageExcluded"></p>
+      <div id="usageBody"><p class="sub">Loading…</p></div>
     </div>
   </section>
 
@@ -692,6 +700,79 @@ async function loadTranscribe() {
   document.getElementById("sttClear").hidden = cfg.source !== "admin";
 }
 
+function fmtCount(n) {
+  return n == null ? "unknown" : Number(n).toLocaleString();
+}
+function fmtUsd(n) {
+  if (n == null) return "unknown";
+  return "$" + Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+}
+function usageCells(row) {
+  const audio = row.billing === "audio_minutes";
+  const tokensIn = audio ? "—" : fmtCount(row.input_tokens);
+  const tokensOut = audio ? "—" : fmtCount(row.output_tokens);
+  const audioText = audio ? (row.audio_seconds == null ? "unknown" : row.audio_seconds.toLocaleString() + " s") : "—";
+  return [
+    el("td", {}, tokensIn),
+    el("td", {}, tokensOut),
+    el("td", {}, audioText),
+    el("td", {}, fmtUsd(row.estimated_usd)),
+  ];
+}
+function usageTable(title, block) {
+  const head = el("tr", {},
+    el("th", {}, "Model"),
+    el("th", {}, "Model calls"),
+    el("th", {}, "Transcriptions"),
+    el("th", {}, "Tokens in"),
+    el("th", {}, "Tokens out"),
+    el("th", {}, "Audio"),
+    el("th", {}, "Estimated USD"),
+  );
+  const body = block.models.map((row) => el("tr", {},
+    el("td", {}, row.model),
+    el("td", {}, fmtCount(row.chat_calls)),
+    el("td", {}, fmtCount(row.transcriptions)),
+    ...usageCells(row),
+  ));
+  const totals = block.totals;
+  body.push(el("tr", {},
+    el("th", {}, "Total"),
+    el("th", {}, fmtCount(totals.chat_calls)),
+    el("th", {}, fmtCount(totals.transcriptions)),
+    ...usageCells(totals).map((cell) => {
+      const th = el("th", {}, cell.textContent);
+      return th;
+    }),
+  ));
+  const caption = block.label ? title + " · " + block.label + " (Hong Kong)" : title;
+  return el("div", { class: "card", style: "margin-top:0" },
+    el("h2", {}, caption),
+    el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)),
+  );
+}
+async function loadUsage() {
+  const report = await api("usage");
+  document.getElementById("usageExcluded").textContent = report.excluded || "";
+  const notes = (report.notes || []).filter((note) => note !== report.excluded);
+  const rates = (report.rates || []).map((rate) => {
+    const price = rate.billing === "audio_minutes"
+      ? "$" + rate.usd_per_minute + " per minute"
+      : "$" + rate.input_per_million_usd + " in / $" + rate.output_per_million_usd + " out per 1M tokens";
+    return el("li", {}, rate.model + ": " + price + " ", el("a", { href: rate.source }, rate.source));
+  });
+  document.getElementById("usageBody").replaceChildren(
+    usageTable("This month", report.month),
+    el("div", { style: "height:16px" }),
+    usageTable("All time", report.all_time),
+    el("div", { class: "card" },
+      el("h2", {}, "List prices"),
+      el("ul", {}, ...rates),
+      ...notes.map((note) => el("p", { class: "sub" }, note)),
+    ),
+  );
+}
+
 async function loadRuns() {
   const rows = await api("agent-runs");
   document.getElementById("runRows").replaceChildren(...rows.map((r) => el("tr", {},
@@ -784,6 +865,7 @@ async function refresh() {
     if (state.view === "chats") { await loadConversations(); await loadMessages(false); }
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
+    if (state.view === "usage") await loadUsage();
     if (state.view === "models") { await loadModels(); await loadTranscribe(); }
     if (state.view === "linked") await loadLinked();
     if (state.view === "google") { await loadBoss(); await loadBriefs(); await loadGoogle(); }

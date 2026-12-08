@@ -109,9 +109,12 @@ async function transcribePendingAudio(): Promise<void> {
         filename: path.basename(row.storage_path),
       });
       await pool.query(
-        `INSERT INTO transcripts (media_id, model, language, text) VALUES ($1, $2, $3, $4)
+        `INSERT INTO transcripts
+           (media_id, model, language, text, input_tokens, output_tokens, audio_seconds, usage_captured)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, true)
          ON CONFLICT (media_id, model) DO NOTHING`,
-        [row.id, result.model, result.language, result.text],
+        [row.id, result.model, result.language, result.text,
+         result.usage.inputTokens, result.usage.outputTokens, result.usage.audioSeconds],
       );
       await pool.query(`UPDATE media SET transcribe_error = NULL WHERE id = $1`, [row.id]);
     } catch (err) {

@@ -7,6 +7,7 @@ import path from "node:path";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import { enabledGeminiModel, transcribeWithGemini } from "./llm.ts";
+import { readModelUsage, recordModelUsage, type ModelUsage } from "./usage.ts";
 
 export interface TranscribeTarget {
   baseUrl: string;
@@ -43,7 +44,7 @@ export async function transcribeAudio(input: {
   data: Buffer;
   mime: string | null;
   filename: string;
-}): Promise<{ text: string; model: string; language: string | null }> {
+}): Promise<{ text: string; model: string; language: string | null; usage: ModelUsage }> {
   const whisper = await activeTranscribe();
   const gemini = await enabledGeminiModel();
   if (!gemini && !whisper) throw new Error("Transcription is not configured");
@@ -53,7 +54,7 @@ export async function transcribeAudio(input: {
     try {
       const prepared = await audioForGemini(input.data, input.mime);
       const result = await transcribeWithGemini(prepared.data, prepared.format);
-      return { text: result.text, model: result.model, language: null };
+      return { text: result.text, model: result.model, language: null, usage: result.usage };
     } catch (err) {
       geminiError = (err instanceof Error ? err.message : String(err)).slice(0, 300);
       console.error(`Gemini transcription failed: ${geminiError}`);
@@ -260,11 +261,11 @@ function runFfmpeg(input: string, output: string): Promise<void> {
   });
 }
 
-async function whisperTranscribe(target: TranscribeTarget, input: {
-  data: Buffer;
-  mime: string | null;
-  filename: string;
-}): Promise<{ text: string; model: string; language: string | null }> {
+async function whisperRequest(
+  target: TranscribeTarget,
+  input: { data: Buffer; mime: string | null; filename: string },
+  format: "verbose_json" | "json",
+): Promise<Response> {
   const bytes = new Uint8Array(input.data.byteLength);
   bytes.set(input.data);
   const form = new FormData();
@@ -274,19 +275,34 @@ async function whisperTranscribe(target: TranscribeTarget, input: {
     input.filename,
   );
   form.append("model", target.model);
-  form.append("response_format", "json");
-  const res = await fetch(`${target.baseUrl}/audio/transcriptions`, {
+  form.append("response_format", format);
+  return fetch(`${target.baseUrl}/audio/transcriptions`, {
     method: "POST",
     headers: { Authorization: `Bearer ${target.apiKey}` },
     body: form,
     signal: AbortSignal.timeout(120_000),
   });
+}
+
+async function whisperTranscribe(target: TranscribeTarget, input: {
+  data: Buffer;
+  mime: string | null;
+  filename: string;
+}): Promise<{ text: string; model: string; language: string | null; usage: ModelUsage }> {
+  // verbose_json includes duration, which is what Whisper bills. Fall back when the server rejects that format.
+  let res = await whisperRequest(target, input, "verbose_json");
+  if (!res.ok) {
+    await res.text().catch(() => "");
+    res = await whisperRequest(target, input, "json");
+  }
   if (!res.ok) {
     const body = (await res.text()).slice(0, 300).split(target.apiKey).join("••••");
     throw new Error(`Transcription failed: ${res.status} ${body}`);
   }
   const result = (await res.json()) as { text?: string; language?: string };
+  const usage = readModelUsage(result);
+  await recordModelUsage({ kind: "transcription", model: target.model, usage });
   const text = result.text?.trim();
   if (!text) throw new Error("Transcription response had no text");
-  return { text, model: target.model, language: result.language ?? null };
+  return { text, model: target.model, language: result.language ?? null, usage };
 }

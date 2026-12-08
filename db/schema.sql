@@ -375,3 +375,34 @@ CREATE TABLE IF NOT EXISTS linked_logout_alerts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS linked_logout_alerts_pending_session
   ON linked_logout_alerts (session_id) WHERE status = 'pending';
+
+-- Token totals on a reply or transcript. Null on rows written before usage was logged.
+-- usage_captured means the HTTP call is in llm_usage, so the row is not counted again.
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS input_tokens int;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS output_tokens int;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS usage_captured boolean NOT NULL DEFAULT false;
+
+ALTER TABLE transcripts ADD COLUMN IF NOT EXISTS input_tokens int;
+ALTER TABLE transcripts ADD COLUMN IF NOT EXISTS output_tokens int;
+ALTER TABLE transcripts ADD COLUMN IF NOT EXISTS audio_seconds numeric;
+ALTER TABLE transcripts ADD COLUMN IF NOT EXISTS usage_captured boolean NOT NULL DEFAULT false;
+
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS transcript_input_tokens int;
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS transcript_output_tokens int;
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS transcript_audio_seconds numeric;
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS transcript_usage_captured boolean NOT NULL DEFAULT false;
+
+-- 20) One row per chat completion or transcription HTTP call that returned a body.
+--     input_tokens and output_tokens stay null when that response had no usage object.
+--     audio_seconds is set when a transcription response reports duration.
+--     Older agent replies and transcripts are not backfilled.
+CREATE TABLE IF NOT EXISTS llm_usage (
+  id             bigserial PRIMARY KEY,
+  kind           text NOT NULL CHECK (kind IN ('chat', 'transcription')),
+  model          text NOT NULL,
+  input_tokens   int,
+  output_tokens  int,
+  audio_seconds  numeric,
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS llm_usage_created_idx ON llm_usage (created_at);

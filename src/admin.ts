@@ -16,6 +16,7 @@ import {
 } from "./google.ts";
 import { GEMINI_OPENAI_BASE, checkAllRoutes, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
+import { usageReport } from "./usage.ts";
 import { addLinkedPhone, disconnectLinkedDevice, linkedDeviceView, readLinkedChat } from "./linked-device.ts";
 import { kick } from "./worker.ts";
 import { sendText } from "./whatsapp.ts";
@@ -503,6 +504,10 @@ admin.post("/api/linked/phones/:id/disconnect", async (req, res) => {
     return;
   }
   res.json({ ok: true });
+});
+
+admin.get("/api/usage", async (_req, res) => {
+  res.json(await usageReport());
 });
 
 admin.get("/api/agent-runs", async (req, res) => {
