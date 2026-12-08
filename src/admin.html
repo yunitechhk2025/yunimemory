@@ -101,6 +101,7 @@
     <button data-view="events">Webhook events</button>
     <button data-view="runs">Agent runs</button>
     <button data-view="models">Models</button>
+    <button data-view="linked">Linked device</button>
     <button data-view="google">Boss &amp; Google</button>
   </nav>
   <div class="stats" id="stats"></div>
@@ -177,6 +178,26 @@
         </form>
         <p class="sub" id="sttStatus" style="margin:8px 0 0"></p>
       </div>
+    </div>
+  </section>
+
+  <section class="view" id="linked">
+    <div class="tablewrap">
+      <div class="card" style="margin-top:0">
+        <h2>Number A — linked device</h2>
+        <p class="sub">Read-only. This session cannot send, reply, react, or mark chats read. It does not use the Cloud API agent number (+852 5361 5061), and nothing captured here is answered.</p>
+        <p class="sub">On the phone, open WhatsApp Business, then Settings → Linked devices → Link a device, and scan this code. The phone's chats, groups, and contacts keep working.</p>
+        <p class="sub">Unofficial linked-device clients can be disconnected, or the number restricted, by WhatsApp.</p>
+        <p id="linkedStatus" class="sub">Loading…</p>
+        <img id="linkedQr" alt="QR code to link WhatsApp" width="280" height="280" hidden style="background:#fff;padding:8px;border-radius:8px">
+        <div class="toolbar">
+          <button type="button" id="linkedDisconnect" hidden>Disconnect</button>
+        </div>
+      </div>
+      <table style="margin-top:16px">
+        <thead><tr><th>Time</th><th>Chat</th><th>Sender</th><th>Type</th><th>Text</th></tr></thead>
+        <tbody id="linkedRows"></tbody>
+      </table>
     </div>
   </section>
 
@@ -742,6 +763,7 @@ async function refresh() {
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
     if (state.view === "models") { await loadModels(); await loadTranscribe(); }
+    if (state.view === "linked") await loadLinked();
     if (state.view === "google") { await loadBoss(); await loadBriefs(); await loadGoogle(); }
   } catch (err) {
     console.error(err);
@@ -832,6 +854,69 @@ document.getElementById("bossForm").addEventListener("submit", async (e) => {
     alert(err.message);
   }
 });
+async function loadLinked() {
+  const data = await api("linked");
+  const status = document.getElementById("linkedStatus");
+  const qr = document.getElementById("linkedQr");
+  const button = document.getElementById("linkedDisconnect");
+  const phone = data.phone ? "+" + data.phone : "";
+  const counts = (data.chats || 0) + " chats, " + (data.messages || 0) + " messages stored";
+  qr.hidden = true;
+  if (data.phase === "open") {
+    status.replaceChildren(el("b", { class: "ok" }, phone ? "Linked as " + phone : "Linked"), ". " + counts + ". A restart keeps this link.");
+    button.hidden = false;
+    button.textContent = "Disconnect";
+  } else if (data.phase === "qr" && typeof data.qrDataUrl === "string" && data.qrDataUrl.startsWith("data:image/")) {
+    if (qr.getAttribute("src") !== data.qrDataUrl) qr.src = data.qrDataUrl;
+    qr.hidden = false;
+    status.textContent = "Scan this QR from the phone. It refreshes on its own. " + counts + ".";
+    button.hidden = true;
+  } else if (data.phase === "close") {
+    status.replaceChildren(
+      el("b", { class: "fail" }, data.lastError || "Not linked"),
+      phone ? " Last number: " + phone + "." : "",
+      " " + counts + ".",
+    );
+    button.hidden = false;
+    button.textContent = "Show a new QR";
+  } else {
+    status.textContent = (phone ? "Reconnecting " + phone + ". No new scan needed. " : "Connecting… ") + counts + ".";
+    button.hidden = !phone;
+    button.textContent = "Disconnect";
+  }
+  const rows = data.recent || [];
+  document.getElementById("linkedRows").replaceChildren(...rows.map((m) => {
+    const who = m.from_me ? "Phone" : (m.sender_name || m.sender_jid || "");
+    const text = m.transcript ? m.transcript : m.text_body || "";
+    const note = m.has_media ? (m.raw_type === "audio" ? "voice note saved" : "PDF saved") : "";
+    return el("tr", {},
+      el("td", {}, fmtFull(m.sent_at)),
+      el("td", {}, (m.chat_title || m.chat_jid || "") + (m.is_group ? " (group)" : "")),
+      el("td", {}, who),
+      el("td", {}, m.raw_type || ""),
+      el("td", { class: "wrap" }, text, note ? el("div", { class: "note" }, note) : null),
+    );
+  }));
+  if (!rows.length) {
+    document.getElementById("linkedRows").replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "empty" }, "No linked messages yet")));
+  }
+}
+
+document.getElementById("linkedDisconnect").addEventListener("click", async () => {
+  const button = document.getElementById("linkedDisconnect");
+  const loggingOut = button.textContent === "Disconnect";
+  if (loggingOut && !confirm("Log out this linked device only? The phone keeps its chats. A new QR appears after.")) return;
+  button.disabled = true;
+  try {
+    await post("linked/disconnect");
+    await loadLinked();
+  } catch (err) {
+    alert(err.message);
+  } finally {
+    button.disabled = false;
+  }
+});
+
 document.getElementById("googleForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
@@ -869,6 +954,10 @@ setInterval(() => {
   if (state.view === "chats") refresh();
   else loadStats().catch(console.error);
 }, 10000);
+setInterval(() => {
+  if (document.hidden || state.view !== "linked") return;
+  loadLinked().catch(console.error);
+}, 3000);
 </script>
 </body>
 </html>

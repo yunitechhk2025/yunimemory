@@ -53,6 +53,8 @@ export const config = {
   } as Record<ChannelName, ChannelConfig | undefined>,
   graphUrl: graphVersion ? `${graphBase}/${graphVersion}` : graphBase,
   mediaDir: process.env.MEDIA_DIR || "./data/media",
+  /** Baileys auth for the read-only linked device. A restart must not need a new scan. */
+  linkedAuthDir: process.env.LINKED_AUTH_DIR || "./data/linked-auth",
   /** Empty disables the /admin viewer entirely. */
   adminPassword: process.env.ADMIN_PASSWORD || "",
   transcribe: {

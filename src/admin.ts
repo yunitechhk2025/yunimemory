@@ -16,6 +16,7 @@ import {
 } from "./google.ts";
 import { GEMINI_OPENAI_BASE, checkAllRoutes, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
+import { disconnectLinkedDevice, linkedDeviceView } from "./linked-device.ts";
 import { kick } from "./worker.ts";
 import { sendText } from "./whatsapp.ts";
 
@@ -440,6 +441,16 @@ admin.delete("/api/transcribe", async (req, res) => {
   await clearTranscribeConfig();
   kick();
   res.json(await transcribeView());
+});
+
+admin.get("/api/linked", async (_req, res) => {
+  res.json(await linkedDeviceView());
+});
+
+admin.post("/api/linked/disconnect", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  await disconnectLinkedDevice();
+  res.json({ ok: true });
 });
 
 admin.get("/api/agent-runs", async (req, res) => {

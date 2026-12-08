@@ -231,3 +231,35 @@ LEFT JOIN LATERAL (
   ORDER BY created_at DESC
   LIMIT 1
 ) t ON true;
+
+-- 17) Chats synced to the read-only linked device (Number A). Separate from
+--     the Cloud API conversations table. The agent never reads this.
+CREATE TABLE IF NOT EXISTS linked_chats (
+  jid        text PRIMARY KEY,
+  title      text,
+  is_group   boolean NOT NULL DEFAULT false,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- 18) One row per message the linked device is given. wa_message_id dedupes
+--     history sync and live redelivery. media_path is relative to MEDIA_DIR
+--     (voice notes and PDFs only). transcript is filled later and does not
+--     block the insert.
+CREATE TABLE IF NOT EXISTS linked_messages (
+  id                bigserial PRIMARY KEY,
+  wa_message_id     text NOT NULL UNIQUE,
+  chat_jid          text NOT NULL REFERENCES linked_chats (jid),
+  sender_jid        text,
+  sender_name       text,
+  sent_at           timestamptz NOT NULL,
+  text_body         text,
+  media_path        text,
+  raw_type          text NOT NULL,
+  from_me           boolean NOT NULL DEFAULT false,
+  transcript        text,
+  transcript_model  text,
+  transcript_error  text,
+  created_at        timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS linked_messages_chat_idx ON linked_messages (chat_jid, sent_at);
+CREATE INDEX IF NOT EXISTS linked_messages_sent_idx ON linked_messages (sent_at DESC);

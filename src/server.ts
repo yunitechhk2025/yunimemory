@@ -3,6 +3,7 @@ import express from "express";
 import { admin } from "./admin.ts";
 import { config, type ChannelConfig } from "./config.ts";
 import { applySchema, pool } from "./db.ts";
+import { startLinkedDevice } from "./linked-device.ts";
 import { kick, runWorker } from "./worker.ts";
 
 function isValidSignature(appSecret: string, body: Buffer, header: string | undefined): boolean {
@@ -72,4 +73,5 @@ const enabled = Object.values(config.channels).filter(Boolean).map((c) => c!.nam
 app.listen(config.port, () => {
   console.log(`Yuni memory listening on port ${config.port}; channels: ${enabled.join(", ") || "none"}`);
 });
+startLinkedDevice();
 void runWorker();
