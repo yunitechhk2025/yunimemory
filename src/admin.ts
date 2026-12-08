@@ -17,7 +17,7 @@ import {
 import { GEMINI_OPENAI_BASE, checkAllRoutes, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
 import { usageReport } from "./usage.ts";
-import { addLinkedPhone, disconnectLinkedDevice, linkedDeviceView, readLinkedChat } from "./linked-device.ts";
+import { addLinkedPhone, disconnectLinkedDevice, LinkedSyncError, linkedDeviceView, readLinkedChat, syncLinkedPhone } from "./linked-device.ts";
 import { kick } from "./worker.ts";
 import { sendText } from "./whatsapp.ts";
 
@@ -504,6 +504,27 @@ admin.post("/api/linked/phones/:id/disconnect", async (req, res) => {
     return;
   }
   res.json({ ok: true });
+});
+
+admin.post("/api/linked/:id/sync", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  const raw = req.params.id;
+  const id = typeof raw === "string" ? raw : Array.isArray(raw) ? raw[0] ?? "" : "";
+  if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) {
+    res.sendStatus(400);
+    return;
+  }
+  try {
+    const result = await syncLinkedPhone(id);
+    res.json({ ok: true, chats: result.chats, messages: result.messages });
+  } catch (err) {
+    if (err instanceof LinkedSyncError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    const message = err instanceof Error ? err.message : "Could not sync chat history";
+    res.status(500).json({ error: message.replace(/https?:\/\/\S+/gi, "[url]").replace(/\s+/g, " ").slice(0, 200) });
+  }
 });
 
 admin.get("/api/usage", async (_req, res) => {

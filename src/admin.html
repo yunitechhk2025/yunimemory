@@ -35,8 +35,11 @@
   #linkedAdd { margin-top: 4px; }
   .linked-phone { padding: 8px 0; border-top: 1px solid var(--border); }
   .linked-phone:first-child { border-top: 0; padding-top: 0; }
-  .linked-phone .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .linked-phone .row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .linked-phone .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
   .linked-phone .sub { margin: 0; }
+  .linked-phone .sync-result { margin: 6px 0 0; }
+  .linked-phone .sync-result:empty { display: none; }
   .linked-phone img { display: block; margin-top: 8px; background: #fff; padding: 8px; border-radius: 8px; }
   #linkedFilters { flex-wrap: wrap; }
   #linkedPhoneFilter { flex: 1 1 100%; }
@@ -202,7 +205,7 @@
       <div class="linked-status">
         <div id="linkedPhones"><p class="sub">Loading…</p></div>
         <button type="button" id="linkedAdd">Add phone</button>
-        <p class="sub" id="linkedHint">Up to 5 phones. Each phone scans its own QR. Disconnect logs out that phone only.</p>
+        <p class="sub" id="linkedHint">Up to 5 phones. Each phone scans its own QR. Disconnect logs out that phone only. Sync chat history does not.</p>
         <details id="linkedHelp">
           <summary>About this link</summary>
           <p class="sub">Read-only. These sessions cannot send, reply, react, or mark chats read. They do not use the Cloud API agent number (+852 5361 5061), and nothing captured here is answered.</p>
@@ -992,15 +995,25 @@ function renderLinkedPhones(phones) {
     if (!row) {
       row = el("div", { class: "row" },
         el("div", {}, el("b", {}), el("div", { class: "sub" })),
-        el("button", { type: "button" }, "Disconnect"),
+        el("div", { class: "actions" },
+          el("button", { type: "button", class: "sync" }, "Sync chat history"),
+          el("button", { type: "button", class: "disconnect" }, "Disconnect"),
+        ),
       );
       node.prepend(row);
+    }
+    if (!node.querySelector(".sync-result")) {
+      row.insertAdjacentElement("afterend", el("p", { class: "sync-result sub" }));
     }
     const label = row.querySelector("b");
     label.className = phone.phase === "close" ? "fail" : phone.phase === "open" ? "ok" : "";
     label.textContent = phone.label;
     row.querySelector(".sub").textContent = linkedPhoneStatus(phone);
-    row.querySelector("button").onclick = () => disconnectLinkedPhone(phone.id, phone.label);
+    const syncButton = row.querySelector("button.sync");
+    const disconnectButton = row.querySelector("button.disconnect");
+    if (syncButton) syncButton.onclick = () => syncLinkedHistory(phone.id);
+    if (disconnectButton) disconnectButton.onclick = () => disconnectLinkedPhone(phone.id, phone.label);
+    paintLinkedSync(node, phone.id);
     const showQr = phone.phase === "qr" && typeof phone.qrDataUrl === "string" && phone.qrDataUrl.startsWith("data:image/");
     let img = node.querySelector("img");
     if (showQr) {
@@ -1083,7 +1096,7 @@ async function loadLinkedOnce() {
   add.disabled = phones.length >= (data.maxPhones || 5);
   add.title = add.disabled ? "At most 5 phones. Disconnect one before adding another." : "";
   document.getElementById("linkedHint").textContent =
-    "Up to 5 phones. Each phone scans its own QR. Disconnect logs out that phone only. " +
+    "Up to 5 phones. Each phone scans its own QR. Disconnect logs out that phone only. Sync chat history does not. " +
     (data.chats || 0) + " chats, " + (data.messages || 0) + " messages stored.";
   const waiting = phones.filter((phone) => phone.phase === "qr").map((phone) => phone.id).join(",");
   if (waiting && waiting !== linkedQrPhones) document.getElementById("linkedHelp").open = true;
@@ -1172,6 +1185,43 @@ async function loadLinkedMessages(scrollToEnd) {
 }
 
 const linkedBusy = new Set();
+const linkedSync = new Map();
+function syncResultText(chats, messages) {
+  const c = Number(chats) || 0;
+  const m = Number(messages) || 0;
+  const chatWord = c === 1 ? "chat" : "chats";
+  const messageWord = m === 1 ? "message" : "messages";
+  return c + " " + chatWord + ", " + m + " " + messageWord + " updated.";
+}
+function paintLinkedSync(node, id) {
+  const button = node.querySelector("button.sync");
+  const result = node.querySelector(".sync-result");
+  const state = linkedSync.get(id);
+  const busy = Boolean(state && state.busy);
+  if (button) {
+    button.disabled = busy;
+    button.textContent = busy ? "Syncing…" : "Sync chat history";
+  }
+  if (result) {
+    result.textContent = !busy && state && state.text ? state.text : "";
+    result.classList.toggle("fail", Boolean(!busy && state && state.error));
+  }
+}
+async function syncLinkedHistory(id) {
+  if (linkedSync.get(id)?.busy) return;
+  linkedSync.set(id, { busy: true, text: "", error: false });
+  const node = document.querySelector('#linkedPhones .linked-phone[data-id="' + id + '"]');
+  if (node) paintLinkedSync(node, id);
+  try {
+    const result = await post("linked/" + encodeURIComponent(id) + "/sync");
+    linkedSync.set(id, { busy: false, text: syncResultText(result.chats, result.messages), error: false });
+    await loadLinked().catch(console.error);
+  } catch (err) {
+    linkedSync.set(id, { busy: false, text: err.message || "Could not sync chat history", error: true });
+  }
+  const again = document.querySelector('#linkedPhones .linked-phone[data-id="' + id + '"]');
+  if (again) paintLinkedSync(again, id);
+}
 async function disconnectLinkedPhone(id, label) {
   if (linkedBusy.has(id)) return;
   if (!confirm("Log out " + label + " only? Other linked phones stay connected. This phone keeps its WhatsApp chats.")) return;

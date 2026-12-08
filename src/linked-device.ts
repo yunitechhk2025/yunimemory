@@ -38,6 +38,14 @@ type Phase = "connecting" | "qr" | "open" | "close";
 /** Practical cap so a bug cannot open unlimited WhatsApp sockets. */
 export const MAX_LINKED_PHONES = 5;
 
+/** One on-demand history page per chat. This is not a loop back to the start of the thread. */
+const HISTORY_PER_CHAT = 300;
+/** Most recent known chats. Each gets one request, then the sync stops. */
+const HISTORY_CHAT_CAP = 300;
+/** Quiet period after the phone stops delivering history, before the result is counted. */
+const SYNC_QUIET_MS = 6000;
+const SYNC_MAX_WAIT_MS = 40000;
+
 /** Auth files that predate multi-phone live in the auth root under this id. */
 const LEGACY_SESSION_ID = "legacy";
 
@@ -63,6 +71,12 @@ interface Session {
   ingestingLive: boolean;
   ingestingBacklog: boolean;
   flushTimer?: ReturnType<typeof setInterval>;
+  /** Manual history sync is in progress. Does not log the phone out. */
+  syncing: boolean;
+  /** Chat upserts started during a manual sync, so the result waits for titles. */
+  syncInflight: number;
+  /** Debounced pass that folds @lid chats into the phone-number chat. */
+  foldTimer?: ReturnType<typeof setTimeout>;
 }
 
 const sessions = new Map<string, Session>();
@@ -163,6 +177,8 @@ function createSession(id: string): Session {
     backlogQueue: [],
     ingestingLive: false,
     ingestingBacklog: false,
+    syncing: false,
+    syncInflight: 0,
   };
 }
 
@@ -182,7 +198,9 @@ function disconnectCode(err: unknown): number | undefined {
 }
 
 function phoneFromJid(jid: string | undefined | null): string | null {
-  if (!jid?.endsWith("@s.whatsapp.net")) return null;
+  if (!jid) return null;
+  const lower = jid.toLowerCase();
+  if (!lower.endsWith("@s.whatsapp.net") && !lower.endsWith("@c.us")) return null;
   const user = jid.split("@")[0]?.split(":")[0] ?? "";
   return /^[0-9]{6,20}$/.test(user) ? user : null;
 }
@@ -491,59 +509,507 @@ async function ensureSessionRow(id: string, phone: string | null): Promise<void>
   );
 }
 
-async function upsertChat(session: Session, jid: string, title: string | null, overwriteTitle: boolean): Promise<void> {
+/** Hold syncInflight across a manual history sync so the result waits for titles. */
+async function duringSync<T>(session: Session, fn: () => Promise<T>): Promise<T> {
+  const track = session.syncing;
+  if (track) session.syncInflight++;
+  try {
+    return await fn();
+  } finally {
+    if (track) session.syncInflight--;
+  }
+}
+
+interface ChatIdentity {
+  /** Name saved in WhatsApp (Baileys contact.name / contactAction fullName). */
+  savedName?: string | null;
+  verifiedName?: string | null;
+  /** Profile name: contact.notify or a message push name. */
+  notifyName?: string | null;
+  phoneDigits?: string | null;
+  /** A history label whose source we cannot tell apart from the push name. */
+  extraNames?: Array<string | null | undefined>;
+  /** Group subject. Replaces the group title. */
+  subject?: string | null;
+}
+
+function identityNames(identity: ChatIdentity): string[] {
+  const values = [
+    identity.savedName,
+    identity.verifiedName,
+    identity.notifyName,
+    identity.subject,
+    ...(identity.extraNames ?? []),
+  ];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    const name = named(value);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function digitsOrNull(value: string | null | undefined): string | null {
+  return value && /^[0-9]{6,20}$/.test(value) ? value : null;
+}
+
+/**
+ * Store every name we actually received. A later push name must not erase a
+ * saved name, and a shorter name must not replace a longer one that contains it.
+ * WhatsApp does not send the phone address book as its own field: `name` is the
+ * name saved in WhatsApp when a contact sync includes it.
+ */
+async function rememberIdentity(session: Session, jid: string, identity: ChatIdentity): Promise<void> {
   if (session.removed || ignoredJid(jid)) return;
-  const isGroup = Boolean(isJidGroup(jid));
-  const label = title?.trim() || null;
-  if (overwriteTitle && label) {
+  await duringSync(session, async () => {
+    const isGroup = Boolean(isJidGroup(jid));
+    const names = identityNames(identity);
+    const saved = isGroup ? null : named(identity.savedName);
+    const verified = isGroup ? null : named(identity.verifiedName);
+    const notify = isGroup ? null : named(identity.notifyName);
+    const phone = isGroup ? null : digitsOrNull(identity.phoneDigits);
+    const subject = isGroup ? named(identity.subject) : null;
+    const title = subject ?? names[0] ?? (phone ? `+${phone}` : null);
     await pool.query(
-      `INSERT INTO linked_chats (session_id, jid, title, is_group)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (session_id, jid) DO UPDATE
-         SET title = EXCLUDED.title, is_group = EXCLUDED.is_group, updated_at = now()`,
-      [session.id, jid, label, isGroup],
+      `INSERT INTO linked_chats
+         (session_id, jid, title, is_group, saved_name, verified_name, notify_name, phone_digits, names)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::text[])
+       ON CONFLICT (session_id, jid) DO UPDATE SET
+         is_group = EXCLUDED.is_group,
+         saved_name = CASE
+           WHEN EXCLUDED.is_group THEN linked_chats.saved_name
+           WHEN EXCLUDED.saved_name IS NULL THEN linked_chats.saved_name
+           WHEN linked_chats.saved_name IS NULL THEN EXCLUDED.saved_name
+           WHEN strpos(lower(linked_chats.saved_name), lower(EXCLUDED.saved_name)) > 0
+                AND char_length(linked_chats.saved_name) >= char_length(EXCLUDED.saved_name)
+             THEN linked_chats.saved_name
+           ELSE EXCLUDED.saved_name
+         END,
+         verified_name = CASE
+           WHEN EXCLUDED.is_group THEN linked_chats.verified_name
+           ELSE COALESCE(EXCLUDED.verified_name, linked_chats.verified_name)
+         END,
+         notify_name = CASE
+           WHEN EXCLUDED.is_group THEN linked_chats.notify_name
+           ELSE COALESCE(EXCLUDED.notify_name, linked_chats.notify_name)
+         END,
+         phone_digits = CASE
+           WHEN EXCLUDED.is_group THEN linked_chats.phone_digits
+           ELSE COALESCE(EXCLUDED.phone_digits, linked_chats.phone_digits)
+         END,
+         names = COALESCE((
+           SELECT array_agg(n ORDER BY n)
+           FROM (
+             SELECT DISTINCT btrim(x) AS n
+             FROM unnest(COALESCE(linked_chats.names, '{}') || COALESCE(EXCLUDED.names, '{}')) AS x
+             WHERE btrim(x) <> ''
+             LIMIT 24
+           ) capped
+         ), '{}'),
+         title = CASE
+           WHEN EXCLUDED.is_group THEN COALESCE(EXCLUDED.title, linked_chats.title)
+           ELSE COALESCE(
+             CASE
+               WHEN EXCLUDED.saved_name IS NULL THEN linked_chats.saved_name
+               WHEN linked_chats.saved_name IS NULL THEN EXCLUDED.saved_name
+               WHEN strpos(lower(linked_chats.saved_name), lower(EXCLUDED.saved_name)) > 0
+                    AND char_length(linked_chats.saved_name) >= char_length(EXCLUDED.saved_name)
+                 THEN linked_chats.saved_name
+               ELSE EXCLUDED.saved_name
+             END,
+             COALESCE(EXCLUDED.verified_name, linked_chats.verified_name),
+             CASE
+               WHEN linked_chats.title IS NOT NULL
+                AND EXCLUDED.notify_name IS NOT NULL
+                AND linked_chats.title !~* '@(lid|s\\.whatsapp\\.net|g\\.us|c\\.us|newsletter|broadcast)$'
+                AND strpos(lower(linked_chats.title), lower(EXCLUDED.notify_name)) > 0
+                AND char_length(linked_chats.title) > char_length(EXCLUDED.notify_name)
+               THEN linked_chats.title
+             END,
+             COALESCE(EXCLUDED.notify_name, linked_chats.notify_name),
+             linked_chats.title,
+             EXCLUDED.title
+           )
+         END,
+         updated_at = now()`,
+      [session.id, jid, title, isGroup, saved, verified, notify, phone, names],
     );
+  });
+}
+
+/** sessionId + alias jid → phone jid already folded in this process. */
+const aliasToCanonical = new Map<string, string>();
+
+function aliasKey(sessionId: string, aliasJid: string): string {
+  return `${sessionId}\0${aliasJid}`;
+}
+
+function isLidJid(jid: string): boolean {
+  return jid.toLowerCase().endsWith("@lid");
+}
+
+/** Bare phone jid. A device suffix (`:0`) is the same person. */
+function barePnJid(jid: string | null | undefined): string | null {
+  const digits = phoneFromJid(jid);
+  return digits ? `${digits}@s.whatsapp.net` : null;
+}
+
+/**
+ * WhatsApp stores one person as a phone jid and a hidden @lid.
+ * Keep the phone jid. The other address is the alias.
+ */
+function canonicalPair(a: string, b: string): { canonical: string; alias: string } | null {
+  const pa = barePnJid(a);
+  const pb = barePnJid(b);
+  if (pa && isLidJid(b)) return { canonical: pa, alias: b };
+  if (pb && isLidJid(a)) return { canonical: pb, alias: a };
+  if (pa && pb && pa === pb && a !== b) return { canonical: pa, alias: a === pa ? b : a };
+  if (pa && a !== pa) return { canonical: pa, alias: a };
+  if (pb && b !== pb) return { canonical: pb, alias: b };
+  return null;
+}
+
+/**
+ * Move one address onto the phone-number chat and delete the extra row.
+ * Messages stay. A later event for the alias is stored on the phone chat.
+ */
+async function foldChat(sessionId: string, aliasJid: string, canonicalJid: string): Promise<boolean> {
+  if (!sessionId || !aliasJid || !canonicalJid || aliasJid === canonicalJid) return false;
+  const key = aliasKey(sessionId, aliasJid);
+  if (aliasToCanonical.get(key) === canonicalJid) return false;
+  const digits = phoneFromJid(canonicalJid);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `INSERT INTO linked_jid_aliases (session_id, alias_jid, canonical_jid)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (session_id, alias_jid) DO UPDATE
+         SET canonical_jid = EXCLUDED.canonical_jid`,
+      [sessionId, aliasJid, canonicalJid],
+    );
+    await client.query(
+      `INSERT INTO linked_chats
+         (session_id, jid, title, is_group, saved_name, verified_name, notify_name, phone_digits, names)
+       SELECT session_id, $3, title, false, saved_name, verified_name, notify_name,
+              COALESCE(phone_digits, $4), names
+       FROM linked_chats
+       WHERE session_id = $1 AND jid = $2
+       ON CONFLICT (session_id, jid) DO UPDATE SET
+         saved_name = COALESCE(linked_chats.saved_name, EXCLUDED.saved_name),
+         verified_name = COALESCE(linked_chats.verified_name, EXCLUDED.verified_name),
+         notify_name = COALESCE(linked_chats.notify_name, EXCLUDED.notify_name),
+         phone_digits = COALESCE(linked_chats.phone_digits, EXCLUDED.phone_digits),
+         names = COALESCE((
+           SELECT array_agg(n ORDER BY n)
+           FROM (
+             SELECT DISTINCT btrim(x) AS n
+             FROM unnest(COALESCE(linked_chats.names, '{}') || COALESCE(EXCLUDED.names, '{}')) AS x
+             WHERE btrim(x) <> ''
+             LIMIT 24
+           ) capped
+         ), '{}'),
+         title = COALESCE(
+           NULLIF(linked_chats.saved_name, ''),
+           NULLIF(EXCLUDED.saved_name, ''),
+           CASE
+             WHEN linked_chats.title !~* '@(lid|s\\.whatsapp\\.net|g\\.us|c\\.us|newsletter|broadcast)$'
+             THEN linked_chats.title
+           END,
+           CASE
+             WHEN EXCLUDED.title !~* '@(lid|s\\.whatsapp\\.net|g\\.us|c\\.us|newsletter|broadcast)$'
+             THEN EXCLUDED.title
+           END,
+           linked_chats.title,
+           EXCLUDED.title
+         ),
+         updated_at = now()`,
+      [sessionId, aliasJid, canonicalJid, digits],
+    );
+    await client.query(
+      `INSERT INTO linked_chats (session_id, jid, title, is_group, phone_digits)
+       VALUES ($1, $2, NULL, false, $3)
+       ON CONFLICT (session_id, jid) DO UPDATE
+         SET phone_digits = COALESCE(linked_chats.phone_digits, EXCLUDED.phone_digits)`,
+      [sessionId, canonicalJid, digits],
+    );
+    await client.query(
+      `UPDATE linked_messages SET chat_jid = $3 WHERE session_id = $1 AND chat_jid = $2`,
+      [sessionId, aliasJid, canonicalJid],
+    );
+    await client.query(
+      `UPDATE linked_messages SET sender_jid = $3 WHERE session_id = $1 AND sender_jid = $2`,
+      [sessionId, aliasJid, canonicalJid],
+    );
+    await client.query(`DELETE FROM linked_chats WHERE session_id = $1 AND jid = $2`, [sessionId, aliasJid]);
+    await client.query("COMMIT");
+    aliasToCanonical.set(key, canonicalJid);
+    return true;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function lookupAlias(sessionId: string, jid: string): Promise<string | null> {
+  const known = aliasToCanonical.get(aliasKey(sessionId, jid));
+  if (known) return known;
+  const { rows } = await pool.query<{ canonical_jid: string }>(
+    `SELECT canonical_jid FROM linked_jid_aliases WHERE session_id = $1 AND alias_jid = $2`,
+    [sessionId, jid],
+  );
+  const canonical = rows[0]?.canonical_jid ?? null;
+  if (canonical) aliasToCanonical.set(aliasKey(sessionId, jid), canonical);
+  return canonical;
+}
+
+/** Store a 1:1 message on the phone jid when WhatsApp also sent the @lid. */
+async function resolveChatJid(session: Session, remote: string, alt?: string | null): Promise<string> {
+  if (isJidGroup(remote)) return remote;
+  const pair = alt && !ignoredJid(alt) ? canonicalPair(remote, alt) : null;
+  if (pair) {
+    await foldChat(session.id, pair.alias, pair.canonical);
+    return pair.canonical;
+  }
+  const bare = barePnJid(remote);
+  if (bare && bare !== remote) {
+    await foldChat(session.id, remote, bare);
+    return bare;
+  }
+  if (isLidJid(remote)) {
+    const known = await lookupAlias(session.id, remote);
+    if (known) return known;
+    const sock = session.live;
+    let pn: string | null = null;
+    try {
+      pn = sock ? await sock.signalRepository.lidMapping.getPNForLID(remote) : null;
+    } catch {
+      pn = null;
+    }
+    const mapped = barePnJid(pn);
+    if (mapped) {
+      await foldChat(session.id, remote, mapped);
+      return mapped;
+    }
+  }
+  return bare ?? remote;
+}
+
+/**
+ * Same display name, one @lid and one phone jid, last message in the same
+ * minute: one person split across WhatsApp's two addresses.
+ */
+async function foldStoredDuplicates(): Promise<void> {
+  const { rows } = await pool.query<{ session_id: string; alias_jid: string; canonical_jid: string }>(
+    `SELECT session_id, jid AS alias_jid,
+            regexp_replace(jid, ':[0-9]+@s\\.whatsapp\\.net$', '@s.whatsapp.net') AS canonical_jid
+     FROM linked_chats
+     WHERE jid ~ ':[0-9]+@s\\.whatsapp\\.net$'
+     UNION
+     SELECT a.session_id, a.alias_jid, a.canonical_jid
+     FROM linked_jid_aliases a
+     JOIN linked_chats c ON c.session_id = a.session_id AND c.jid = a.alias_jid
+     UNION
+     SELECT lid.session_id, lid.jid, pn.jid
+     FROM linked_chats lid
+     JOIN linked_chats pn
+       ON pn.session_id = lid.session_id
+      AND pn.is_group = false
+      AND lid.is_group = false
+      AND lid.jid ~* '@lid$'
+      AND pn.jid ~* '@s\\.whatsapp\\.net$'
+      AND btrim(COALESCE(lid.title, '')) <> ''
+      AND lower(btrim(lid.title)) = lower(btrim(pn.title))
+      AND (
+        SELECT count(*)
+        FROM linked_chats other
+        WHERE other.session_id = lid.session_id
+          AND other.is_group = false
+          AND other.jid ~* '@s\\.whatsapp\\.net$'
+          AND lower(btrim(COALESCE(other.title, ''))) = lower(btrim(lid.title))
+      ) = 1
+      AND (
+        SELECT to_char(m.sent_at AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI')
+        FROM linked_messages m
+        WHERE m.session_id = lid.session_id AND m.chat_jid = lid.jid
+        ORDER BY m.sent_at DESC, m.id DESC
+        LIMIT 1
+      ) = (
+        SELECT to_char(m.sent_at AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI')
+        FROM linked_messages m
+        WHERE m.session_id = pn.session_id AND m.chat_jid = pn.jid
+        ORDER BY m.sent_at DESC, m.id DESC
+        LIMIT 1
+      )`,
+  );
+  let merged = 0;
+  for (const row of rows) {
+    if (await foldChat(row.session_id, row.alias_jid, row.canonical_jid)) merged++;
+  }
+  if (merged) console.log(`linked device: merged ${merged} duplicate chats`);
+}
+
+/** Ask the open phone which @lid belongs to which phone number, then fold those rows. */
+async function foldLidMappings(session: Session): Promise<void> {
+  const sock = session.live;
+  if (!sock || session.removed) return;
+  const { rows } = await pool.query<{ jid: string }>(
+    `SELECT jid FROM linked_chats
+     WHERE session_id = $1 AND is_group = false AND jid ~* '@lid$'`,
+    [session.id],
+  );
+  let merged = 0;
+  for (const row of rows) {
+    if (session.removed || session.live !== sock) return;
+    let pn: string | null = null;
+    try {
+      pn = await sock.signalRepository.lidMapping.getPNForLID(row.jid);
+    } catch {
+      pn = null;
+    }
+    const canonical = barePnJid(pn);
+    if (!canonical) continue;
+    if (await foldChat(session.id, row.jid, canonical)) merged++;
+  }
+  if (merged) console.log(`linked device ${session.id}: merged ${merged} duplicate chats`);
+}
+
+function scheduleFold(session: Session): void {
+  if (session.foldTimer) clearTimeout(session.foldTimer);
+  session.foldTimer = setTimeout(() => {
+    session.foldTimer = undefined;
+    if (session.removed) return;
+    void foldLidMappings(session).catch((err) => logLinked(session.id, err));
+  }, 3000);
+}
+
+/** Copy names, then keep one chat when the two addresses are the same person. */
+async function mergeChatIdentity(session: Session, intoJid: string, fromJid: string): Promise<void> {
+  if (session.removed || !intoJid || !fromJid || intoJid === fromJid) return;
+  if (ignoredJid(intoJid) || ignoredJid(fromJid) || isJidGroup(intoJid) || isJidGroup(fromJid)) return;
+  const pair = canonicalPair(intoJid, fromJid);
+  if (pair) {
+    await foldChat(session.id, pair.alias, pair.canonical);
     return;
   }
-  await pool.query(
-    `INSERT INTO linked_chats (session_id, jid, title, is_group)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (session_id, jid) DO UPDATE
-       SET is_group = EXCLUDED.is_group,
-           title = COALESCE(linked_chats.title, EXCLUDED.title),
-           updated_at = now()`,
-    [session.id, jid, label, isGroup],
-  );
+  await duringSync(session, () => pool.query(
+    `UPDATE linked_chats dst
+     SET
+       saved_name = CASE
+         WHEN dst.saved_name IS NULL THEN src.saved_name
+         WHEN src.saved_name IS NULL THEN dst.saved_name
+         WHEN strpos(lower(dst.saved_name), lower(src.saved_name)) > 0
+              AND char_length(dst.saved_name) >= char_length(src.saved_name)
+           THEN dst.saved_name
+         ELSE src.saved_name
+       END,
+       verified_name = COALESCE(dst.verified_name, src.verified_name),
+       notify_name = COALESCE(dst.notify_name, src.notify_name),
+       phone_digits = COALESCE(dst.phone_digits, src.phone_digits),
+       names = COALESCE((
+         SELECT array_agg(n ORDER BY n)
+         FROM (
+           SELECT DISTINCT btrim(x) AS n
+           FROM unnest(COALESCE(dst.names, '{}') || COALESCE(src.names, '{}')) AS x
+           WHERE btrim(x) <> ''
+           LIMIT 24
+         ) capped
+       ), '{}'),
+       title = COALESCE(
+         CASE
+           WHEN dst.saved_name IS NULL THEN src.saved_name
+           WHEN src.saved_name IS NULL THEN dst.saved_name
+           WHEN strpos(lower(dst.saved_name), lower(src.saved_name)) > 0
+                AND char_length(dst.saved_name) >= char_length(src.saved_name)
+             THEN dst.saved_name
+           ELSE src.saved_name
+         END,
+         COALESCE(dst.verified_name, src.verified_name),
+         COALESCE(dst.notify_name, src.notify_name),
+         CASE
+           WHEN dst.title !~* '@(lid|s\\.whatsapp\\.net|g\\.us|c\\.us|newsletter|broadcast)$' THEN dst.title
+         END,
+         CASE
+           WHEN src.title !~* '@(lid|s\\.whatsapp\\.net|g\\.us|c\\.us|newsletter|broadcast)$' THEN src.title
+         END,
+         dst.title
+       ),
+       updated_at = now()
+     FROM linked_chats src
+     WHERE dst.session_id = $1
+       AND src.session_id = $1
+       AND dst.jid = $2
+       AND src.jid = $3`,
+    [session.id, intoJid, fromJid],
+  ));
 }
 
-function chatLabel(chat: { name?: string | null; displayName?: string | null }): string | null {
-  return clean(chat.name) || clean(chat.displayName);
-}
-
-function contactLabel(contact: Partial<Contact>): string | null {
-  return clean(contact.name) || clean(contact.verifiedName) || clean(contact.notify);
-}
-
-function rememberChat(session: Session, chat: { id?: string | null; name?: string | null; displayName?: string | null }): void {
+function rememberChat(session: Session, chat: {
+  id?: string | null;
+  name?: string | null;
+  displayName?: string | null;
+  username?: string | null;
+  pnJid?: string | null;
+}): void {
   if (!chat.id || session.removed) return;
-  const label = chatLabel(chat);
-  void upsertChat(session, chat.id, label, Boolean(label)).catch((err) => logLinked(session.id, err));
+  const label = clean(chat.displayName) || clean(chat.name) || clean(chat.username);
+  const phone = phoneFromJid(chat.pnJid) ?? phoneFromJid(chat.id);
+  void duringSync(session, async () => {
+    await rememberIdentity(session, chat.id!, {
+      extraNames: label ? [label] : [],
+      phoneDigits: phone,
+    });
+    if (chat.pnJid && chat.pnJid !== chat.id) {
+      await rememberIdentity(session, chat.pnJid, {
+        extraNames: label ? [label] : [],
+        phoneDigits: phone,
+      });
+      await mergeChatIdentity(session, chat.id!, chat.pnJid);
+      await mergeChatIdentity(session, chat.pnJid, chat.id!);
+    }
+  }).catch((err) => logLinked(session.id, err));
 }
 
 function rememberContact(session: Session, contact: Partial<Contact>): void {
   if (!contact.id || session.removed) return;
-  const label = contactLabel(contact);
-  void upsertChat(session, contact.id, label, Boolean(label)).catch((err) => logLinked(session.id, err));
+  void duringSync(session, async () => {
+    const identity: ChatIdentity = {
+      savedName: contact.name,
+      verifiedName: contact.verifiedName,
+      notifyName: contact.notify,
+      phoneDigits: phoneFromJid(contact.phoneNumber) ?? phoneFromJid(contact.id),
+      extraNames: contact.username ? [contact.username] : [],
+    };
+    const ids = new Set<string>([contact.id!]);
+    if (contact.phoneNumber) ids.add(contact.phoneNumber);
+    if (contact.lid) ids.add(contact.lid);
+    const list = [...ids].filter((id) => !ignoredJid(id));
+    for (const id of list) await rememberIdentity(session, id, identity);
+    const people = list.filter((id) => !isJidGroup(id));
+    for (let i = 1; i < people.length; i++) {
+      await mergeChatIdentity(session, people[0], people[i]);
+      await mergeChatIdentity(session, people[i], people[0]);
+    }
+  }).catch((err) => logLinked(session.id, err));
 }
 
 async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
   const waId = msg.key.id;
-  const chatJid = msg.key.remoteJid;
+  const rawJid = msg.key.remoteJid;
   const download = waId ? takeDownload(session.id, waId) : undefined;
-  if (!waId || !chatJid || ignoredJid(chatJid) || session.removed) {
+  if (!waId || !rawJid || ignoredJid(rawJid) || session.removed) {
     discardDownload(download);
     return;
   }
+  const chatJid = await resolveChatJid(session, rawJid, msg.key.remoteJidAlt);
 
   const content = extractMessageContent(msg.message) ?? undefined;
   const contentType = getContentType(content);
@@ -560,8 +1026,10 @@ async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
   const fromMe = Boolean(msg.key.fromMe);
   const senderJid = fromMe ? session.meJid : isGroup ? msg.key.participant || msg.participant || null : chatJid;
   const senderName = clean(msg.pushName);
-  const title = !fromMe && !isGroup ? senderName : null;
-  await upsertChat(session, chatJid, title, false);
+  await rememberIdentity(session, chatJid, {
+    notifyName: !fromMe && !isGroup ? senderName : null,
+    phoneDigits: phoneFromJid(chatJid),
+  });
 
   const saved = mediaToSave(content);
   const inserted = await pool.query(
@@ -584,7 +1052,7 @@ async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
   if (rowId && saved) {
     const id = rowId;
     const media = saved;
-    const rel = mediaRel(session, chatJid, waId, media.ext);
+    const rel = mediaRel(session, rawJid, waId, media.ext);
     const abs = path.join(config.mediaDir, rel);
     let job = download;
     if (!job) {
@@ -787,6 +1255,7 @@ function wire(sock: WASocket, session: Session, gen: number, saveCreds: () => Pr
     for (const chat of chats) rememberChat(session, chat);
     for (const contact of contacts) rememberContact(session, contact);
     receiveMessages(session, sock, messages, false);
+    scheduleFold(session);
   });
   sock.ev.on("messages.upsert", ({ messages, type }) => {
     if (!current()) return;
@@ -811,17 +1280,31 @@ function wire(sock: WASocket, session: Session, gen: number, saveCreds: () => Pr
     if (!current()) return;
     for (const contact of contacts) rememberContact(session, contact);
   });
+  sock.ev.on("lid-mapping.update", (update: { lid?: string; pn?: string }) => {
+    if (!current()) return;
+    const lid = update?.lid;
+    const pn = update?.pn;
+    if (!lid || !pn) return;
+    const digits = phoneFromJid(pn);
+    void duringSync(session, async () => {
+      await rememberIdentity(session, lid, { phoneDigits: digits });
+      await rememberIdentity(session, pn, { phoneDigits: digits });
+      await mergeChatIdentity(session, lid, pn);
+      await mergeChatIdentity(session, pn, lid);
+    }).catch((err) => logLinked(session.id, err));
+  });
   sock.ev.on("groups.upsert", (groups) => {
     if (!current()) return;
     for (const group of groups) {
-      void upsertChat(session, group.id, group.subject, Boolean(group.subject)).catch((err) => logLinked(session.id, err));
+      if (!group.id) continue;
+      void rememberIdentity(session, group.id, { subject: group.subject }).catch((err) => logLinked(session.id, err));
     }
   });
   sock.ev.on("groups.update", (groups) => {
     if (!current()) return;
     for (const group of groups) {
       if (!group.id || !group.subject) continue;
-      void upsertChat(session, group.id, group.subject, true).catch((err) => logLinked(session.id, err));
+      void rememberIdentity(session, group.id, { subject: group.subject }).catch((err) => logLinked(session.id, err));
     }
   });
 }
@@ -858,6 +1341,7 @@ async function onConnection(
     if (session.phone) {
       void ensureSessionRow(session.id, session.phone).catch((err) => logLinked(session.id, err));
     }
+    scheduleFold(session);
     return;
   }
   if (update.connection === "close") {
@@ -974,6 +1458,7 @@ async function listStoredSessionIds(): Promise<string[]> {
 
 async function bootLinkedDevices(): Promise<void> {
   await mkdir(config.linkedAuthDir, { recursive: true });
+  await foldStoredDuplicates().catch((err) => console.error(`linked device: ${safeError(err)}`));
   // Classify leftover logout mail before any socket can disconnect again.
   const pendingMail = await takeLogoutAlertsToSend();
   const ids = await listStoredSessionIds();
@@ -1283,6 +1768,160 @@ export async function disconnectLinkedDevice(sessionId: string): Promise<boolean
   return true;
 }
 
+export class LinkedSyncError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "LinkedSyncError";
+    this.status = status;
+  }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForLinkedSync(session: Session, quietMs: number, maxMs: number, graceMs: number): Promise<void> {
+  const started = Date.now();
+  const deadline = started + maxMs;
+  let quietAt = 0;
+  while (Date.now() < deadline) {
+    if (session.removed) return;
+    const busy =
+      session.syncInflight > 0 ||
+      session.backlogQueue.length > 0 ||
+      session.ingestingBacklog ||
+      session.liveQueue.length > 0 ||
+      session.ingestingLive;
+    // The phone answers after the requests. Ignore an early quiet stretch.
+    if (busy || Date.now() - started < graceMs) quietAt = 0;
+    else if (!quietAt) quietAt = Date.now();
+    else if (Date.now() - quietAt >= quietMs) return;
+    await delay(200);
+  }
+}
+
+/**
+ * Ask one already-open phone for recent history and contact names.
+ * Uses the live Baileys socket. Does not log out, delete creds, show a QR,
+ * or send a chat message. Duplicate message ids stay no-ops.
+ */
+export async function syncLinkedPhone(id: string): Promise<{ chats: number; messages: number }> {
+  assertSessionId(id);
+  await ready();
+  const session = sessions.get(id);
+  if (!session || session.removed) throw new LinkedSyncError("This phone is not linked", 404);
+  if (session.syncing) throw new LinkedSyncError("Sync already running for this phone", 409);
+  const sock = session.live;
+  if (session.phase !== "open" || !sock) throw new LinkedSyncError("This phone is not connected", 409);
+  session.syncing = true;
+  try {
+    const started = await pool.query<{ started: Date }>(`SELECT clock_timestamp() AS started`);
+    const start = started.rows[0]?.started ?? new Date();
+    const before = await pool.query<{ jid: string; title: string | null }>(
+      `SELECT jid, title FROM linked_chats WHERE session_id = $1`,
+      [session.id],
+    );
+    const beforeTitle = new Map(before.rows.map((row) => [row.jid, row.title ?? null]));
+
+    // New saved-name patches (fullName / firstName) since the last app-state
+    // sync. Already-applied contacts are not replayed; on-demand history
+    // carries those display names without relinking.
+    try {
+      await sock.resyncAppState(["critical_unblock_low"], false);
+    } catch (err) {
+      logLinked(session.id, err);
+    }
+    if (session.removed || session.phase !== "open" || session.live !== sock) {
+      throw new LinkedSyncError("This phone is not connected", 409);
+    }
+
+    const anchors = await pool.query<{
+      chat_jid: string;
+      wa_message_id: string;
+      from_me: boolean;
+      ts_ms: string | number;
+    }>(
+      `SELECT chat_jid, wa_message_id, from_me, ts_ms
+       FROM (
+         SELECT DISTINCT ON (chat_jid)
+           chat_jid, wa_message_id, from_me, sent_at,
+           (EXTRACT(EPOCH FROM sent_at) * 1000)::bigint AS ts_ms
+         FROM linked_messages
+         WHERE session_id = $1
+         ORDER BY chat_jid, sent_at DESC, id DESC
+       ) recent
+       ORDER BY sent_at DESC
+       LIMIT $2`,
+      [session.id, HISTORY_CHAT_CAP],
+    );
+
+    let requested = 0;
+    let lastError: string | null = null;
+    for (const row of anchors.rows) {
+      if (session.removed || session.phase !== "open" || session.live !== sock) break;
+      if (ignoredJid(row.chat_jid) || !row.wa_message_id) continue;
+      const ts = typeof row.ts_ms === "number" ? row.ts_ms : Number(row.ts_ms);
+      if (!Number.isFinite(ts) || ts <= 0) continue;
+      try {
+        // Peer-data request to this phone for the latest page before the
+        // newest stored message. Not a send to a customer.
+        await sock.fetchMessageHistory(
+          HISTORY_PER_CHAT,
+          { remoteJid: row.chat_jid, id: row.wa_message_id, fromMe: Boolean(row.from_me) },
+          Math.round(ts),
+        );
+        requested++;
+      } catch (err) {
+        lastError = safeError(err);
+        logLinked(session.id, err);
+        if (session.phase !== "open" || session.live !== sock) break;
+      }
+      await delay(25);
+    }
+
+    try {
+      if (sock.ev.isBuffering()) sock.ev.flush();
+    } catch (err) {
+      logLinked(session.id, err);
+    }
+    await waitForLinkedSync(session, requested > 0 ? SYNC_QUIET_MS : 1500, SYNC_MAX_WAIT_MS, requested > 0 ? 8000 : 0);
+
+    if (!requested && anchors.rows.length > 0 && (session.phase !== "open" || session.live !== sock || session.removed)) {
+      throw new LinkedSyncError("This phone is not connected", 409);
+    }
+    if (!requested && anchors.rows.length > 0 && lastError) {
+      throw new LinkedSyncError(lastError, 502);
+    }
+
+    const after = await pool.query<{ jid: string; title: string | null }>(
+      `SELECT jid, title FROM linked_chats WHERE session_id = $1`,
+      [session.id],
+    );
+    const changed = new Set<string>();
+    for (const row of after.rows) {
+      const title = row.title ?? null;
+      if (!beforeTitle.has(row.jid) || beforeTitle.get(row.jid) !== title) changed.add(row.jid);
+    }
+    const inserted = await pool.query<{ chat_jid: string; n: number | string }>(
+      `SELECT chat_jid, count(*)::int AS n
+       FROM linked_messages
+       WHERE session_id = $1 AND created_at >= $2
+       GROUP BY chat_jid`,
+      [session.id, start],
+    );
+    let messages = 0;
+    for (const row of inserted.rows) {
+      changed.add(row.chat_jid);
+      messages += num(row.n);
+    }
+    console.log(`linked device ${session.id}: sync updated ${changed.size} chats, ${messages} messages (${requested} requested)`);
+    return { chats: changed.size, messages };
+  } finally {
+    session.syncing = false;
+  }
+}
+
 const JID_TITLE = /@(?:lid|s\.whatsapp\.net|g\.us|c\.us|newsletter|broadcast)$/i;
 
 function looksLikeJid(value: string): boolean {
@@ -1295,11 +1934,66 @@ function named(value: string | null | undefined): string | null {
   return trimmed;
 }
 
-/** Title for the admin. A raw jid is only used when no chat title or push name exists. */
-function displayTitle(title: string | null, pushName: string | null, isGroup: boolean, jid: string): { title: string; safeTitle: string } {
-  const chosen = named(title) || (!isGroup ? named(pushName) : null);
+function bestName(candidates: Array<string | null | undefined>): string | null {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const name = named(candidate);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(name);
+  }
+  if (!unique.length) return null;
+  const richer = unique.filter((name) => {
+    const lower = name.toLowerCase();
+    return unique.some((other) => {
+      const otherLower = other.toLowerCase();
+      return otherLower !== lower && lower.includes(otherLower);
+    });
+  });
+  if (richer.length) {
+    richer.sort((a, b) => b.length - a.length || a.localeCompare(b));
+    return richer[0];
+  }
+  return unique[0];
+}
+
+function storedNames(value: string[] | null | undefined): string[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** Saved name, then verified, notify, and push name. A longer name that contains a shorter one wins. Phone digits are the fallback before a raw jid. */
+function displayTitle(input: {
+  title: string | null;
+  pushName: string | null;
+  savedName: string | null;
+  verifiedName: string | null;
+  notifyName: string | null;
+  names: string[] | null;
+  phoneDigits: string | null;
+  isGroup: boolean;
+  jid: string;
+}): { title: string; safeTitle: string } {
+  const stored = storedNames(input.names);
+  const chosen = input.isGroup
+    ? bestName([input.title, ...stored])
+    : bestName([
+        input.savedName,
+        input.verifiedName,
+        input.notifyName,
+        input.title,
+        input.pushName,
+        ...stored,
+      ]);
   if (chosen) return { title: chosen, safeTitle: chosen };
-  return { title: jid, safeTitle: isGroup ? "Unnamed group" : "Unknown contact" };
+  const digits = !input.isGroup && input.phoneDigits && /^[0-9]{6,20}$/.test(input.phoneDigits) ? input.phoneDigits : null;
+  if (digits) {
+    const shown = `+${digits}`;
+    return { title: shown, safeTitle: shown };
+  }
+  return { title: input.jid, safeTitle: input.isGroup ? "Unnamed group" : "Unknown contact" };
 }
 
 function senderLabel(fromMe: boolean, senderName: string | null, chatTitle: string, isGroup: boolean): string {
@@ -1356,6 +2050,27 @@ function searchPattern(query: string | null | undefined, max: number): string | 
   return `%${trimmed.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
 }
 
+/** Words and trailing digit runs from the boss's own phrase. "caleb 6611" and "caleb6611" both yield caleb and 6611. */
+function searchTokens(query: string | null | undefined, max: number): string[] {
+  const trimmed = query?.trim().slice(0, max).toLowerCase() ?? "";
+  if (!trimmed) return [];
+  const pieces = trimmed.split(/[^\p{L}\p{N}]+/u).map((part) => part.trim()).filter((part) => part.length >= 2);
+  const extra: string[] = [];
+  for (const part of pieces) {
+    const match = /^([\p{L}][\p{L}\p{N}]*?)(\d{3,})$/u.exec(part);
+    if (match?.[1] && match[2] && match[1].length >= 2) extra.push(match[1], match[2]);
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of [...pieces, ...extra]) {
+    if (seen.has(token) || token.length > 80) continue;
+    seen.add(token);
+    out.push(token);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 function num(value: unknown): number {
   const n = typeof value === "number" ? value : Number(value);
   return Number.isSafeInteger(n) ? n : 0;
@@ -1376,6 +2091,10 @@ export interface LinkedChatSummary {
   sessionId: string;
   /** Which linked phone this thread belongs to. */
   phoneLabel: string;
+  /** WhatsApp jid. Admin only; the model tool does not print it. */
+  jid: string;
+  /** Digits of the contact's phone number, when WhatsApp sent one. */
+  phoneDigits: string | null;
 }
 
 export interface LinkedChatMessageView {
@@ -1395,6 +2114,7 @@ export interface LinkedChatRead {
   safeTitle: string;
   isGroup: boolean;
   phoneLabel: string;
+  phoneDigits: string | null;
   messages: LinkedChatMessageView[];
   olderOmitted: boolean;
 }
@@ -1407,6 +2127,11 @@ interface ChatListRow {
   session_id: string;
   session_phone: string | null;
   push_name: string | null;
+  saved_name: string | null;
+  verified_name: string | null;
+  notify_name: string | null;
+  phone_digits: string | null;
+  names: string[] | null;
   sent_at: Date;
   hk_time: string;
   text_body: string | null;
@@ -1426,6 +2151,7 @@ function previewOf(rawType: string, hasMedia: boolean, textBody: string | null, 
 
 const CHAT_LIST_SQL = `
 SELECT c.id, c.jid, c.title, c.is_group, c.session_id, s.phone AS session_phone,
+       c.saved_name, c.verified_name, c.notify_name, c.phone_digits, c.names,
        push.name AS push_name,
        last.sent_at, last.hk_time, last.text_body, last.transcript, last.raw_type,
        last.from_me, last.sender_name, last.has_media
@@ -1442,6 +2168,17 @@ LEFT JOIN LATERAL (
   ORDER BY m.sent_at DESC, m.id DESC
   LIMIT 1
 ) push ON true
+LEFT JOIN LATERAL (
+  SELECT COALESCE(
+    NULLIF(c.phone_digits, ''),
+    CASE
+      WHEN c.is_group = false
+       AND c.jid ~* '@(s\\.whatsapp\\.net|c\\.us)$'
+       AND regexp_replace(split_part(split_part(c.jid, '@', 1), ':', 1), '\\D', '', 'g') ~ '^[0-9]{6,20}$'
+      THEN regexp_replace(split_part(split_part(c.jid, '@', 1), ':', 1), '\\D', '', 'g')
+    END
+  ) AS digits
+) phone ON true
 JOIN LATERAL (
   SELECT m.sent_at,
          to_char(m.sent_at AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI') AS hk_time,
@@ -1453,24 +2190,65 @@ JOIN LATERAL (
   ORDER BY m.sent_at DESC, m.id DESC
   LIMIT 1
 ) last ON true
-WHERE ($1::text IS NULL
-       OR COALESCE(c.title, '') ILIKE $1 ESCAPE '\\'
-       OR COALESCE(push.name, '') ILIKE $1 ESCAPE '\\'
-       OR EXISTS (
-         SELECT 1 FROM linked_messages smsg
-         WHERE smsg.chat_jid = c.jid
-           AND smsg.session_id = c.session_id
-           AND (COALESCE(smsg.text_body, '') ILIKE $1 ESCAPE '\\'
-                OR COALESCE(smsg.transcript, '') ILIKE $1 ESCAPE '\\'
-                OR COALESCE(smsg.sender_name, '') ILIKE $1 ESCAPE '\\')
-       ))
+WHERE (
+        ($1::text IS NULL AND cardinality($4::text[]) = 0)
+        OR EXISTS (
+          SELECT 1 FROM unnest($4::text[]) AS tok
+          WHERE concat_ws(' ',
+                  c.title, c.saved_name, c.verified_name, c.notify_name,
+                  array_to_string(c.names, ' '), push.name
+                ) ILIKE ('%' || replace(replace(replace(tok, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%') ESCAPE '\\'
+             OR (
+               tok ~ '^[0-9]{3,}$'
+               AND char_length(COALESCE(phone.digits, '')) >= char_length(tok)
+               AND right(phone.digits, char_length(tok)) = tok
+             )
+             OR EXISTS (
+               SELECT 1 FROM linked_messages who
+               WHERE who.chat_jid = c.jid
+                 AND who.session_id = c.session_id
+                 AND COALESCE(who.sender_name, '') ILIKE ('%' || replace(replace(replace(tok, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%') ESCAPE '\\'
+             )
+        )
+        OR (
+          $1::text IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM linked_messages smsg
+            WHERE smsg.chat_jid = c.jid
+              AND smsg.session_id = c.session_id
+              AND (COALESCE(smsg.text_body, '') ILIKE $1 ESCAPE '\\'
+                   OR COALESCE(smsg.transcript, '') ILIKE $1 ESCAPE '\\')
+          )
+        )
+      )
   AND ($3::text IS NULL OR c.session_id = $3)
+  AND NOT EXISTS (
+    SELECT 1 FROM linked_jid_aliases al
+    WHERE al.session_id = c.session_id AND al.alias_jid = c.jid
+  )
 ORDER BY last.sent_at DESC, c.id DESC
 LIMIT $2`;
 
+function chatPhoneDigits(row: { phone_digits: string | null; jid: string; is_group: boolean }): string | null {
+  if (row.is_group) return null;
+  if (row.phone_digits && /^[0-9]{6,20}$/.test(row.phone_digits)) return row.phone_digits;
+  return phoneFromJid(row.jid);
+}
+
 function mapChat(row: ChatListRow): LinkedChatSummary {
   const isGroup = Boolean(row.is_group);
-  const names = displayTitle(row.title, row.push_name, isGroup, row.jid);
+  const phoneDigits = chatPhoneDigits(row);
+  const names = displayTitle({
+    title: row.title,
+    pushName: row.push_name,
+    savedName: row.saved_name,
+    verifiedName: row.verified_name,
+    notifyName: row.notify_name,
+    names: row.names,
+    phoneDigits,
+    isGroup,
+    jid: row.jid,
+  });
   const fromMe = Boolean(row.from_me);
   return {
     id: num(row.id),
@@ -1484,6 +2262,8 @@ function mapChat(row: ChatListRow): LinkedChatSummary {
     sender: senderLabel(fromMe, row.sender_name, names.title, isGroup),
     sessionId: row.session_id,
     phoneLabel: linkedPhoneLabel(row.session_phone, row.session_id),
+    jid: row.jid,
+    phoneDigits,
   };
 }
 
@@ -1494,9 +2274,11 @@ export async function listLinkedChats(
   sessionId?: string | null,
 ): Promise<{ chats: LinkedChatSummary[]; more: boolean }> {
   const cap = Math.min(Math.max(limit, 1), 200);
-  const pattern = searchPattern(query, cap > 30 ? 200 : 80);
+  const width = cap > 30 ? 200 : 80;
+  const pattern = searchPattern(query, width);
+  const tokens = searchTokens(query, width);
   const phone = sessionId && SESSION_ID.test(sessionId) ? sessionId : null;
-  const { rows } = await pool.query<ChatListRow>(CHAT_LIST_SQL, [pattern, cap + 1, phone]);
+  const { rows } = await pool.query<ChatListRow>(CHAT_LIST_SQL, [pattern, cap + 1, phone, tokens]);
   const more = rows.length > cap;
   return { chats: (more ? rows.slice(0, cap) : rows).map(mapChat), more };
 }
@@ -1547,8 +2329,14 @@ export async function readLinkedChat(id: number, cap: number, includeSystem: boo
     session_id: string;
     session_phone: string | null;
     push_name: string | null;
+    saved_name: string | null;
+    verified_name: string | null;
+    notify_name: string | null;
+    phone_digits: string | null;
+    names: string[] | null;
   }>(
     `SELECT c.id, c.jid, c.title, c.is_group, c.session_id, s.phone AS session_phone,
+            c.saved_name, c.verified_name, c.notify_name, c.phone_digits, c.names,
             (
               SELECT m.sender_name
               FROM linked_messages m
@@ -1568,7 +2356,18 @@ export async function readLinkedChat(id: number, cap: number, includeSystem: boo
   const row = chat.rows[0];
   if (!row) return null;
   const isGroup = Boolean(row.is_group);
-  const names = displayTitle(row.title, row.push_name, isGroup, row.jid);
+  const phoneDigits = chatPhoneDigits(row);
+  const names = displayTitle({
+    title: row.title,
+    pushName: row.push_name,
+    savedName: row.saved_name,
+    verifiedName: row.verified_name,
+    notifyName: row.notify_name,
+    names: row.names,
+    phoneDigits,
+    isGroup,
+    jid: row.jid,
+  });
   const limit = Math.min(Math.max(cap, 1), 500);
   const messages = await pool.query<MessageRow>(CHAT_MESSAGES_SQL, [row.jid, limit + 1, includeSystem, row.session_id]);
   const olderOmitted = messages.rows.length > limit;
@@ -1579,6 +2378,7 @@ export async function readLinkedChat(id: number, cap: number, includeSystem: boo
     safeTitle: names.safeTitle,
     isGroup,
     phoneLabel: linkedPhoneLabel(row.session_phone, row.session_id),
+    phoneDigits,
     olderOmitted,
     messages: kept.flatMap((message) => {
       const text = clean(message.text_body);
@@ -1668,6 +2468,8 @@ export async function linkedDeviceView(query?: string | null, sessionFilter?: st
     chatList: chats.map((chat) => ({
       id: chat.id,
       title: chat.title,
+      jid: chat.jid,
+      phone_digits: chat.phoneDigits,
       is_group: chat.isGroup,
       last_at: chat.lastAt,
       preview: chat.preview,
