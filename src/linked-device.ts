@@ -857,6 +857,101 @@ async function foldStoredDuplicates(): Promise<void> {
   if (merged) console.log(`linked device: merged ${merged} duplicate chats`);
 }
 
+/**
+ * The same phone scanned again gets a new session id. The old link is gone,
+ * but its chats stay, so every contact would show twice. Move the old link's
+ * chats and messages onto the open session for that number.
+ */
+async function absorbOldLinks(session: Session): Promise<void> {
+  const phone = session.phone;
+  if (!phone || session.removed) return;
+  const { rows } = await pool.query<{ id: string }>(
+    `SELECT id FROM linked_sessions WHERE phone = $1 AND id <> $2`,
+    [phone, session.id],
+  );
+  for (const { id: oldId } of rows) {
+    const other = sessions.get(oldId);
+    if (other && !other.removed && other.phase !== "close") continue;
+    const moved = await absorbSession(oldId, session.id);
+    if (moved) console.log(`linked device ${session.id}: merged ${moved} chats from an older link of the same phone`);
+  }
+}
+
+async function absorbSession(fromId: string, intoId: string): Promise<number> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const chats = await client.query(
+      `INSERT INTO linked_chats
+         (session_id, jid, title, is_group, saved_name, verified_name, notify_name, phone_digits, names)
+       SELECT $2, jid, title, is_group, saved_name, verified_name, notify_name, phone_digits, names
+       FROM linked_chats
+       WHERE session_id = $1
+       ON CONFLICT (session_id, jid) DO UPDATE SET
+         saved_name = COALESCE(linked_chats.saved_name, EXCLUDED.saved_name),
+         verified_name = COALESCE(linked_chats.verified_name, EXCLUDED.verified_name),
+         notify_name = COALESCE(linked_chats.notify_name, EXCLUDED.notify_name),
+         phone_digits = COALESCE(linked_chats.phone_digits, EXCLUDED.phone_digits),
+         names = COALESCE((
+           SELECT array_agg(n ORDER BY n)
+           FROM (
+             SELECT DISTINCT btrim(x) AS n
+             FROM unnest(COALESCE(linked_chats.names, '{}') || COALESCE(EXCLUDED.names, '{}')) AS x
+             WHERE btrim(x) <> ''
+             LIMIT 24
+           ) capped
+         ), '{}'),
+         title = COALESCE(
+           CASE
+             WHEN linked_chats.title !~* '@(lid|s\\.whatsapp\\.net|g\\.us|c\\.us|newsletter|broadcast)$'
+             THEN linked_chats.title
+           END,
+           CASE
+             WHEN EXCLUDED.title !~* '@(lid|s\\.whatsapp\\.net|g\\.us|c\\.us|newsletter|broadcast)$'
+             THEN EXCLUDED.title
+           END,
+           linked_chats.title,
+           EXCLUDED.title
+         )`,
+      [fromId, intoId],
+    );
+    // A message both links stored: keep the new row, fill media and transcript from the old one.
+    await client.query(
+      `UPDATE linked_messages dst
+       SET media_path = COALESCE(dst.media_path, src.media_path),
+           transcript = COALESCE(dst.transcript, src.transcript),
+           transcript_model = COALESCE(dst.transcript_model, src.transcript_model),
+           transcript_error = CASE WHEN COALESCE(dst.transcript, src.transcript) IS NOT NULL THEN NULL
+                                   ELSE COALESCE(dst.transcript_error, src.transcript_error) END
+       FROM linked_messages src
+       WHERE src.session_id = $1 AND dst.session_id = $2 AND dst.wa_message_id = src.wa_message_id`,
+      [fromId, intoId],
+    );
+    await client.query(
+      `DELETE FROM linked_messages src
+       USING linked_messages dst
+       WHERE src.session_id = $1 AND dst.session_id = $2 AND dst.wa_message_id = src.wa_message_id`,
+      [fromId, intoId],
+    );
+    await client.query(`UPDATE linked_messages SET session_id = $2 WHERE session_id = $1`, [fromId, intoId]);
+    await client.query(
+      `INSERT INTO linked_jid_aliases (session_id, alias_jid, canonical_jid)
+       SELECT $2, alias_jid, canonical_jid FROM linked_jid_aliases WHERE session_id = $1
+       ON CONFLICT (session_id, alias_jid) DO NOTHING`,
+      [fromId, intoId],
+    );
+    await client.query(`DELETE FROM linked_jid_aliases WHERE session_id = $1`, [fromId]);
+    await client.query(`DELETE FROM linked_chats WHERE session_id = $1`, [fromId]);
+    await client.query("COMMIT");
+    return chats.rowCount ?? 0;
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 /** Ask the open phone which @lid belongs to which phone number, then fold those rows. */
 async function foldLidMappings(session: Session): Promise<void> {
   const sock = session.live;
@@ -1339,7 +1434,9 @@ async function onConnection(
     if (phone) session.phone = phone;
     if (sock.user?.id) session.meJid = sock.user.id;
     if (session.phone) {
-      void ensureSessionRow(session.id, session.phone).catch((err) => logLinked(session.id, err));
+      void ensureSessionRow(session.id, session.phone)
+        .then(() => absorbOldLinks(session))
+        .catch((err) => logLinked(session.id, err));
     }
     scheduleFold(session);
     return;
