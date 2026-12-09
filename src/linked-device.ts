@@ -2323,7 +2323,17 @@ WHERE (
     SELECT 1 FROM linked_jid_aliases al
     WHERE al.session_id = c.session_id AND al.alias_jid = c.jid
   )
-ORDER BY last.sent_at DESC, c.id DESC
+ORDER BY (
+           $5::text IS NOT NULL
+           AND strpos(
+             regexp_replace(lower(concat_ws(' ',
+               c.title, c.saved_name, c.verified_name, c.notify_name,
+               array_to_string(c.names, ' '), push.name
+             )), '[[:space:][:punct:]]+', '', 'g'),
+             $5::text
+           ) > 0
+         ) DESC,
+         last.sent_at DESC, c.id DESC
 LIMIT $2`;
 
 function chatPhoneDigits(row: { phone_digits: string | null; jid: string; is_group: boolean }): string | null {
@@ -2375,7 +2385,8 @@ export async function listLinkedChats(
   const pattern = searchPattern(query, width);
   const tokens = searchTokens(query, width);
   const phone = sessionId && SESSION_ID.test(sessionId) ? sessionId : null;
-  const { rows } = await pool.query<ChatListRow>(CHAT_LIST_SQL, [pattern, cap + 1, phone, tokens]);
+  const compact = (query ?? "").slice(0, width).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+  const { rows } = await pool.query<ChatListRow>(CHAT_LIST_SQL, [pattern, cap + 1, phone, tokens, compact.length >= 2 ? compact : null]);
   const more = rows.length > cap;
   return { chats: (more ? rows.slice(0, cap) : rows).map(mapChat), more };
 }
