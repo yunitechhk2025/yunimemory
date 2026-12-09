@@ -1022,6 +1022,7 @@ function linkedChatRow(c) {
     el("div", { class: "preview" },
       el("span", { class: "tag phone" }, c.phone_label || "Phone"),
       el("span", { class: "tag" + (c.is_group ? " group" : "") }, c.is_group ? "group" : "1:1"),
+      c.not_saved ? el("span", { class: "tag", title: "No name saved on the phone. This is the person's own WhatsApp name." }, "not saved") : "",
       prefix,
       c.preview || "",
     ),
@@ -1092,7 +1093,7 @@ async function loadLinkedOnce() {
     if ([...select.options].some((option) => option.value === session)) select.value = session;
   }
   state.linkedChats = data.chatList || [];
-  const listSig = JSON.stringify(state.linkedChats.map((c) => [c.id, c.title, c.is_group, c.last_at, c.preview, c.from_me, c.sender, c.session_id, c.phone_label]));
+  const listSig = JSON.stringify(state.linkedChats.map((c) => [c.id, c.title, c.is_group, c.last_at, c.preview, c.from_me, c.sender, c.session_id, c.phone_label, c.not_saved]));
   if (listSig !== state.linkedListSignature) {
     state.linkedListSignature = listSig;
     const list = document.getElementById("linkedList");

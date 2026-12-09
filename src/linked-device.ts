@@ -26,7 +26,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   WAMessageStubType,
 } from "@whiskeysockets/baileys";
-import type { Contact, WAMessage, WAMessageContent, WASocket } from "@whiskeysockets/baileys";
+import type { Contact, SignalKeyStore, WAMessage, WAMessageContent, WASocket } from "@whiskeysockets/baileys";
 import { toDataURL } from "qrcode";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
@@ -77,6 +77,10 @@ interface Session {
   syncInflight: number;
   /** Debounced pass that folds @lid chats into the phone-number chat. */
   foldTimer?: ReturnType<typeof setTimeout>;
+  /** This phone's auth key store, used to ask again for the whole contact list. */
+  authKeys?: SignalKeyStore;
+  /** Whole contact list already requested since this process started. */
+  contactsRequested: boolean;
 }
 
 const sessions = new Map<string, Session>();
@@ -179,6 +183,7 @@ function createSession(id: string): Session {
     ingestingBacklog: false,
     syncing: false,
     syncInflight: 0,
+    contactsRequested: false,
   };
 }
 
@@ -1439,6 +1444,7 @@ async function onConnection(
         .catch((err) => logLinked(session.id, err));
     }
     scheduleFold(session);
+    requestContactNamesIfMissing(session, sock, gen);
     return;
   }
   if (update.connection === "close") {
@@ -1480,6 +1486,7 @@ async function openSocketGen(session: Session, gen: number): Promise<void> {
     if (gen !== session.generation || session.removed) return;
     const { state, saveCreds } = await useMultiFileAuthState(dir);
     if (gen !== session.generation || session.removed) return;
+    session.authKeys = state.keys;
     const phone = phoneOf(state.creds.me);
     if (phone) session.phone = phone;
     if (state.creds.me?.id) session.meJid = state.creds.me.id;
@@ -1899,6 +1906,38 @@ async function waitForLinkedSync(session: Session, quietMs: number, maxMs: numbe
 }
 
 /**
+ * Names saved in the phone's contacts reach a linked device only through the
+ * critical_unblock_low app-state collection. A normal resync sends changes
+ * since the stored version, so a name missed earlier never comes back.
+ * Clearing that version makes WhatsApp send the whole list again
+ * (contacts.upsert with each saved name). This is a read, not a send.
+ */
+async function requestContactNames(session: Session, sock: WASocket): Promise<void> {
+  if (session.removed || session.live !== sock || !session.authKeys) return;
+  session.contactsRequested = true;
+  await session.authKeys.set({ "app-state-sync-version": { critical_unblock_low: null } });
+  await sock.resyncAppState(["critical_unblock_low"], true);
+  try {
+    if (sock.ev.isBuffering()) sock.ev.flush();
+  } catch (err) {
+    logLinked(session.id, err);
+  }
+}
+
+/** Once per process: if this phone has no saved contact names stored yet, ask for the list. */
+function requestContactNamesIfMissing(session: Session, sock: WASocket, gen: number): void {
+  if (session.contactsRequested) return;
+  setTimeout(() => {
+    if (gen !== session.generation || session.removed || session.live !== sock || session.phase !== "open") return;
+    if (session.contactsRequested || session.syncing) return;
+    void pool
+      .query(`SELECT 1 FROM linked_chats WHERE session_id = $1 AND saved_name IS NOT NULL LIMIT 1`, [session.id])
+      .then(({ rowCount }) => (rowCount ? undefined : requestContactNames(session, sock)))
+      .catch((err) => logLinked(session.id, err));
+  }, 20_000);
+}
+
+/**
  * Ask one already-open phone for recent history and contact names.
  * Uses the live Baileys socket. Does not log out, delete creds, show a QR,
  * or send a chat message. Duplicate message ids stay no-ops.
@@ -1921,11 +1960,8 @@ export async function syncLinkedPhone(id: string): Promise<{ chats: number; mess
     );
     const beforeTitle = new Map(before.rows.map((row) => [row.jid, row.title ?? null]));
 
-    // New saved-name patches (fullName / firstName) since the last app-state
-    // sync. Already-applied contacts are not replayed; on-demand history
-    // carries those display names without relinking.
     try {
-      await sock.resyncAppState(["critical_unblock_low"], false);
+      await requestContactNames(session, sock);
     } catch (err) {
       logLinked(session.id, err);
     }
@@ -2201,6 +2237,8 @@ export interface LinkedChatSummary {
   phoneDigits: string | null;
   /** Every word of the search is in this chat's name or ends its number. */
   fullMatch: boolean;
+  /** 1:1 chat with no name saved on the phone: the title is the person's own WhatsApp name or the number. */
+  notSaved: boolean;
 }
 
 export interface LinkedChatMessageView {
@@ -2389,6 +2427,7 @@ function mapChat(row: ChatListRow): LinkedChatSummary {
     jid: row.jid,
     phoneDigits,
     fullMatch: Boolean(row.full_match),
+    notSaved: !isGroup && !named(row.saved_name) && !named(row.verified_name),
   };
 }
 
@@ -2558,6 +2597,7 @@ export async function linkedDeviceView(query?: string | null, sessionFilter?: st
     sender: string;
     session_id: string;
     phone_label: string;
+    not_saved: boolean;
   }[];
 }> {
   const sessionId = sessionFilter && SESSION_ID.test(sessionFilter) ? sessionFilter : null;
@@ -2610,6 +2650,7 @@ export async function linkedDeviceView(query?: string | null, sessionFilter?: st
       sender: chat.sender,
       session_id: chat.sessionId,
       phone_label: chat.phoneLabel,
+      not_saved: chat.notSaved,
     })),
   };
 }

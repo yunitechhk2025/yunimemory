@@ -112,6 +112,7 @@ export const LINKED_CHAT_INSTRUCTIONS =
   "工具說只有一個聊天符合，就直接用它。說有多個符合，就列出名稱和電話，問老闆是哪一個。" +
   "工具說沒有完全符合，就講找不到這個名字，問老闆指的是誰（手機上存的名稱或號碼最後 4 個字），最多提工具列出的那幾個相近名字，不要把其他聊天全部列出來，也不要自己揀一個。" +
   "不要解釋成手機通訊錄沒同步、名稱未更新，或系統只顯示舊名。工具沒有列出的名字，就當沒有存到。\n" +
+  "名稱後面註明 their own WhatsApp name 的，是對方自己在 WhatsApp 設的名字，不是老闆手機裡存的名字。提到這個人時講電話號碼，並說明這是對方自己設的 WhatsApp 名稱。\n" +
   "老闆選定之後，用那個 id 呼叫 linked_read_chat。只根據工具返回的內容回答，不要編造沒有出現過的訊息。" +
   "圖片和 PDF 只會有一句註明。語音註明後面有轉寫文字，用那段文字回答老闆聽到了什麼。你不能在這些手機上發送、回覆、反應或標示已讀。";
 
@@ -179,7 +180,8 @@ async function formatLinkedList(args: Record<string, unknown>): Promise<string> 
     const who = chat.preview ? (chat.fromMe ? "You: " : chat.isGroup ? `${chat.sender}: ` : "") : "";
     const preview = chat.preview ? ` — ${who}${chat.preview}` : "";
     const number = chat.phoneDigits ? ` | +${chat.phoneDigits}` : "";
-    return `id ${chat.id} | ${chat.phoneLabel} | ${chat.safeTitle}${number} | ${kind} | ${chat.hkTime}${preview}`;
+    const source = chat.notSaved ? " (their own WhatsApp name; no name saved on the phone)" : "";
+    return `id ${chat.id} | ${chat.phoneLabel} | ${chat.safeTitle}${source}${number} | ${kind} | ${chat.hkTime}${preview}`;
   };
   if (!query.trim()) {
     const lines = chats.map(lineOf);
