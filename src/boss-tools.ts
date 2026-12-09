@@ -98,9 +98,9 @@ export const LINKED_CHAT_INSTRUCTIONS =
   "只有老闆問到這些手機上的某個聊天、群組或裡面的訊息時，才用 linked_list_chats 和 linked_read_chat。不要主動翻這些聊天，也不要回覆這些訊息。\n" +
   "linked_list_chats 搜的是已經存下來的聊天，不是手機通訊錄，也不是即時向 WhatsApp 查人名。" +
   "老闆講了人名、群名、電話或其中幾個字時，把老闆的原話放進 query，不要改寫，也不要先自己判斷沒有這個人。\n" +
-  "比對不分大小寫。query 裡任何一個詞，只要是某個已存名稱的一部分（儲存名、WhatsApp 名稱或 push name），或者是電話號碼的結尾，就算找到。" +
-  "例如「caleb 6611」、「6611」和「Caleb」會找到同一個聊天，只要這個聯絡人身上有這些字或這段號碼。" +
-  "找到多個就列出名稱、電話和所屬手機，問老闆是哪一個。一個都沒有才說沒有。" +
+  "比對不分大小寫。老闆講的每一個詞都要在對方的名稱裡，或者是電話號碼的結尾，才算找到。" +
+  "工具說只有一個聊天符合，就直接用它。說有多個符合，就列出名稱和電話，問老闆是哪一個。" +
+  "工具說沒有完全符合，就講找不到這個名字，問老闆指的是誰（手機上存的名稱或號碼最後 4 個字），最多提工具列出的那幾個相近名字，不要把其他聊天全部列出來，也不要自己揀一個。" +
   "不要解釋成手機通訊錄沒同步、名稱未更新，或系統只顯示舊名。工具沒有列出的名字，就當沒有存到。\n" +
   "老闆選定之後，用那個 id 呼叫 linked_read_chat。只根據工具返回的內容回答，不要編造沒有出現過的訊息。" +
   "圖片和 PDF 只會有一句註明。語音註明後面有轉寫文字，用那段文字回答老闆聽到了什麼。你不能在這些手機上發送、回覆、反應或標示已讀。";
@@ -111,7 +111,7 @@ const LINKED_TOOLS = [
     function: {
       name: "linked_list_chats",
       description:
-        "List chats already stored from the linked phones. This is not a live search of the phone address book. Pass the boss's own words as query, including a partial name or the last digits of a phone number, for example caleb 6611. Matching is case-insensitive: any word that is part of a stored name (saved name, WhatsApp name, or push name) or the end of that chat's phone number is a match. caleb 6611, 6611, and Caleb find the same chat when that contact has any of those. Each line has an id, the phone label, title, phone number when known, group or 1:1, last message time in Asia/Hong_Kong, and a short preview. No raw WhatsApp id is included. If several chats match, list them and ask which one. If none match, say so. Do not invent a phone-contacts or sync explanation. This cannot send.",
+        "List chats already stored from the linked phones. This is not a live search of the phone address book. Pass the boss's own words as query, including a partial name or the last digits of a phone number, for example caleb 6611. Matching is case-insensitive. A chat matches only when every word is part of the other person's stored name (saved name, WhatsApp name, or push name) or ends that chat's phone number. The result says whether one chat, several chats, or no chat matches. Each line has an id, the phone label, title, phone number when known, group or 1:1, last message time in Asia/Hong_Kong, and a short preview. No raw WhatsApp id is included. One match: use it. Several: ask which one. None: ask the boss who they mean; do not list unrelated chats. Do not invent a phone-contacts or sync explanation. This cannot send.",
       parameters: {
         type: "object",
         properties: {
@@ -164,15 +164,33 @@ async function formatLinkedList(args: Record<string, unknown>): Promise<string> 
       ? "No stored linked chat matches those words. This search does not check the phone address book. Do not guess that a contact failed to sync. Call linked_list_chats without a query to list recent chats."
       : "No chats are stored from the linked phones yet.";
   }
-  const lines = chats.map((chat) => {
+  const lineOf = (chat: (typeof chats)[number]): string => {
     const kind = chat.isGroup ? "group" : "1:1";
     const who = chat.preview ? (chat.fromMe ? "You: " : chat.isGroup ? `${chat.sender}: ` : "") : "";
     const preview = chat.preview ? ` — ${who}${chat.preview}` : "";
     const number = chat.phoneDigits ? ` | +${chat.phoneDigits}` : "";
     return `id ${chat.id} | ${chat.phoneLabel} | ${chat.safeTitle}${number} | ${kind} | ${chat.hkTime}${preview}`;
-  });
-  if (more) lines.push("More chats are not shown. Pass a query with the name.");
-  return lines.join("\n");
+  };
+  if (!query.trim()) {
+    const lines = chats.map(lineOf);
+    if (more) lines.push("More chats are not shown. Pass a query with the name.");
+    return lines.join("\n");
+  }
+  const full = chats.filter((chat) => chat.fullMatch);
+  if (full.length === 1) return `One chat matches "${query.trim()}":\n${lineOf(full[0])}`;
+  if (full.length > 1) {
+    return (
+      `${full.length} chats match every word of "${query.trim()}". Do not pick one. ` +
+      `Ask the boss which one, naming each with its number:\n${full.slice(0, 5).map(lineOf).join("\n")}`
+    );
+  }
+  const close = chats.slice(0, 3);
+  return (
+    `No chat name matches every word of "${query.trim()}". ` +
+    "Do not list unrelated chats and do not pick one. Tell the boss you could not find that exact name and ask who they mean " +
+    "(the name as saved on the phone, or the last 4 digits of the number). " +
+    `If useful, mention only these closest names where part of the words match:\n${close.map(lineOf).join("\n")}`
+  );
 }
 
 async function formatLinkedRead(args: Record<string, unknown>): Promise<string> {

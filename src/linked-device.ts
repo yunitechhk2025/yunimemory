@@ -2168,6 +2168,13 @@ function searchTokens(query: string | null | undefined, max: number): string[] {
   return out;
 }
 
+/** The boss's own words. A chat is a full match only when every one is in its name or ends its number. */
+function queryWords(query: string | null | undefined, max: number): string[] {
+  const trimmed = query?.trim().slice(0, max).toLowerCase() ?? "";
+  const words = trimmed.split(/[^\p{L}\p{N}]+/u).filter((part) => part.length >= 2 && part.length <= 80);
+  return [...new Set(words)].slice(0, 8);
+}
+
 function num(value: unknown): number {
   const n = typeof value === "number" ? value : Number(value);
   return Number.isSafeInteger(n) ? n : 0;
@@ -2192,6 +2199,8 @@ export interface LinkedChatSummary {
   jid: string;
   /** Digits of the contact's phone number, when WhatsApp sent one. */
   phoneDigits: string | null;
+  /** Every word of the search is in this chat's name or ends its number. */
+  fullMatch: boolean;
 }
 
 export interface LinkedChatMessageView {
@@ -2237,6 +2246,7 @@ interface ChatListRow {
   from_me: boolean;
   sender_name: string | null;
   has_media: boolean;
+  full_match: boolean;
 }
 
 function previewOf(rawType: string, hasMedia: boolean, textBody: string | null, transcript: string | null): string {
@@ -2251,7 +2261,11 @@ SELECT c.id, c.jid, c.title, c.is_group, c.session_id, s.phone AS session_phone,
        c.saved_name, c.verified_name, c.notify_name, c.phone_digits, c.names,
        push.name AS push_name,
        last.sent_at, last.hk_time, last.text_body, last.transcript, last.raw_type,
-       last.from_me, last.sender_name, last.has_media
+       last.from_me, last.sender_name, last.has_media,
+       (
+         ($5::text IS NOT NULL AND strpos(regexp_replace(nm.text, '[[:space:][:punct:]]+', '', 'g'), $5::text) > 0)
+         OR (cardinality($6::text[]) > 0 AND score.hits = cardinality($6::text[]))
+       ) AS full_match
 FROM linked_chats c
 LEFT JOIN linked_sessions s ON s.id = c.session_id
 LEFT JOIN LATERAL (
@@ -2276,6 +2290,28 @@ LEFT JOIN LATERAL (
     END
   ) AS digits
 ) phone ON true
+LEFT JOIN LATERAL (
+  SELECT lower(concat_ws(' ',
+    c.title, c.saved_name, c.verified_name, c.notify_name, array_to_string(c.names, ' '), push.name,
+    CASE WHEN c.is_group = false THEN (
+      SELECT string_agg(DISTINCT who.sender_name, ' ')
+      FROM linked_messages who
+      WHERE who.chat_jid = c.jid
+        AND who.session_id = c.session_id
+        AND who.from_me = false
+    ) END
+  )) AS text
+) nm ON true
+LEFT JOIN LATERAL (
+  SELECT count(*)::int AS hits
+  FROM unnest($6::text[]) AS piece
+  WHERE strpos(nm.text, piece) > 0
+     OR (
+       piece ~ '^[0-9]{3,}$'
+       AND char_length(COALESCE(phone.digits, '')) >= char_length(piece)
+       AND right(phone.digits, char_length(piece)) = piece
+     )
+) score ON true
 JOIN LATERAL (
   SELECT m.sent_at,
          to_char(m.sent_at AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI') AS hk_time,
@@ -2291,20 +2327,11 @@ WHERE (
         ($1::text IS NULL AND cardinality($4::text[]) = 0)
         OR EXISTS (
           SELECT 1 FROM unnest($4::text[]) AS tok
-          WHERE concat_ws(' ',
-                  c.title, c.saved_name, c.verified_name, c.notify_name,
-                  array_to_string(c.names, ' '), push.name
-                ) ILIKE ('%' || replace(replace(replace(tok, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%') ESCAPE '\\'
+          WHERE strpos(nm.text, tok) > 0
              OR (
                tok ~ '^[0-9]{3,}$'
                AND char_length(COALESCE(phone.digits, '')) >= char_length(tok)
                AND right(phone.digits, char_length(tok)) = tok
-             )
-             OR EXISTS (
-               SELECT 1 FROM linked_messages who
-               WHERE who.chat_jid = c.jid
-                 AND who.session_id = c.session_id
-                 AND COALESCE(who.sender_name, '') ILIKE ('%' || replace(replace(replace(tok, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%') ESCAPE '\\'
              )
         )
         OR (
@@ -2323,17 +2350,7 @@ WHERE (
     SELECT 1 FROM linked_jid_aliases al
     WHERE al.session_id = c.session_id AND al.alias_jid = c.jid
   )
-ORDER BY (
-           $5::text IS NOT NULL
-           AND strpos(
-             regexp_replace(lower(concat_ws(' ',
-               c.title, c.saved_name, c.verified_name, c.notify_name,
-               array_to_string(c.names, ' '), push.name
-             )), '[[:space:][:punct:]]+', '', 'g'),
-             $5::text
-           ) > 0
-         ) DESC,
-         last.sent_at DESC, c.id DESC
+ORDER BY full_match DESC, score.hits DESC, last.sent_at DESC, c.id DESC
 LIMIT $2`;
 
 function chatPhoneDigits(row: { phone_digits: string | null; jid: string; is_group: boolean }): string | null {
@@ -2371,6 +2388,7 @@ function mapChat(row: ChatListRow): LinkedChatSummary {
     phoneLabel: linkedPhoneLabel(row.session_phone, row.session_id),
     jid: row.jid,
     phoneDigits,
+    fullMatch: Boolean(row.full_match),
   };
 }
 
@@ -2386,7 +2404,14 @@ export async function listLinkedChats(
   const tokens = searchTokens(query, width);
   const phone = sessionId && SESSION_ID.test(sessionId) ? sessionId : null;
   const compact = (query ?? "").slice(0, width).toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
-  const { rows } = await pool.query<ChatListRow>(CHAT_LIST_SQL, [pattern, cap + 1, phone, tokens, compact.length >= 2 ? compact : null]);
+  const { rows } = await pool.query<ChatListRow>(CHAT_LIST_SQL, [
+    pattern,
+    cap + 1,
+    phone,
+    tokens,
+    compact.length >= 2 ? compact : null,
+    queryWords(query, width),
+  ]);
   const more = rows.length > cap;
   return { chats: (more ? rows.slice(0, cap) : rows).map(mapChat), more };
 }
