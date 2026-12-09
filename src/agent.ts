@@ -1,7 +1,7 @@
 // Answers users on the agent WhatsApp number with an LLM.
 import { config, type ChannelConfig } from "./config.ts";
 import { pool } from "./db.ts";
-import { BOSS_EXTRA_INSTRUCTIONS, LINKED_CHAT_INSTRUCTIONS, bossTimeLine, bossToolSet } from "./boss-tools.ts";
+import { BOSS_EXTRA_INSTRUCTIONS, CLARIFY_INSTRUCTIONS, LINKED_CHAT_INSTRUCTIONS, bossTimeLine, bossToolSet } from "./boss-tools.ts";
 import { googleConnected } from "./google.ts";
 import { completeChat, type ChatMessage, type Tools } from "./llm.ts";
 import { plainWhatsApp } from "./plain-whatsapp.ts";
@@ -115,8 +115,8 @@ async function bossAccess(waId: string): Promise<{ instructions: string; tools?:
   if (!rowCount) return null;
   const google = await googleConnected();
   const instructions = google
-    ? `${BOSS_INSTRUCTIONS}\n${BOSS_EXTRA_INSTRUCTIONS}\n${LINKED_CHAT_INSTRUCTIONS}\n${bossTimeLine()}`
-    : `${BOSS_NOT_CONNECTED}\n${LINKED_CHAT_INSTRUCTIONS}`;
+    ? `${BOSS_INSTRUCTIONS}\n${CLARIFY_INSTRUCTIONS}${BOSS_EXTRA_INSTRUCTIONS}\n${LINKED_CHAT_INSTRUCTIONS}\n${bossTimeLine()}`
+    : `${BOSS_NOT_CONNECTED}\n${CLARIFY_INSTRUCTIONS}${LINKED_CHAT_INSTRUCTIONS}`;
   return { instructions, tools: bossToolSet(google) };
 }
 

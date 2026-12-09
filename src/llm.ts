@@ -27,6 +27,30 @@ export interface Tools {
 }
 
 const MAX_TOOL_ROUNDS = 6;
+
+/** Ends the turn. The question is the whole reply; the next message answers it. */
+export const ASK_TOOL_NAME = "ask_clarifying_question";
+
+const ASK_TOOL = {
+  type: "function",
+  function: {
+    name: ASK_TOOL_NAME,
+    description:
+      "Ask the boss one short question when the request is not clear enough to act on: which person, which chat, which date or time, which file, which to-do, or what they want done. " +
+      "Calling this ends your turn and sends only this question. Do not call other tools in the same turn. " +
+      "Use it instead of guessing, and instead of listing many possible results.",
+    parameters: {
+      type: "object",
+      properties: {
+        question: {
+          type: "string",
+          description: "One short question in the boss's language. You may name up to 3 likely options.",
+        },
+      },
+      required: ["question"],
+    },
+  },
+};
 const MAX_TOOL_RESULT = 50_000;
 
 interface Route {
@@ -308,14 +332,20 @@ async function callOne(route: Route, messages: ChatMessage[]): Promise<{ text: s
 
 async function runWithTools(route: Route, exchange: ChatMessage[], tools: Tools): Promise<{ text: string; usage: ModelUsage }> {
   let usage: ModelUsage | null = null;
+  const definitions = [...tools.definitions, ASK_TOOL];
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const turn = await request(route, exchange, tools.definitions);
+    const turn = await request(route, exchange, definitions);
     usage = addUsage(usage, turn.usage);
     const calls = turn.message.tool_calls ?? [];
     if (calls.length === 0) {
       const content = messageText(turn.message.content);
       if (!content) throw new Error("response had no content");
       return { text: content, usage };
+    }
+    const question = askedQuestion(calls);
+    if (question) {
+      exchange.push(turn.message);
+      return { text: question, usage };
     }
     // Pushed as returned: Gemini needs its thought signatures echoed back.
     exchange.push(turn.message);
@@ -328,6 +358,18 @@ async function runWithTools(route: Route, exchange: ChatMessage[], tools: Tools)
   const content = messageText(last.message.content);
   if (!content) throw new Error("response had no content after tool calls");
   return { text: content, usage };
+}
+
+function askedQuestion(calls: ToolCall[]): string | null {
+  const call = calls.find((item) => item.function.name === ASK_TOOL_NAME);
+  if (!call) return null;
+  try {
+    const args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
+    const question = typeof args.question === "string" ? args.question.trim() : "";
+    return question ? question.slice(0, 1000) : null;
+  } catch {
+    return null;
+  }
 }
 
 async function runTool(tools: Tools, call: ToolCall): Promise<string> {

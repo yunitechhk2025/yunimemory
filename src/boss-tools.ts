@@ -7,6 +7,16 @@ import type { Tools } from "./llm.ts";
 import { listLinkedChats, readLinkedChat } from "./linked-device.ts";
 import { addTodo, addTodos, completeTodo, listOpenTodoText } from "./todos.ts";
 
+export const CLARIFY_INSTRUCTIONS =
+  "先判斷老板的要求够不够清楚才动手。以下情况要用 ask_clarifying_question 反问，不要猜，也不要把一堆可能结果全部列出来：" +
+  "不知道是哪一个人、哪一个聊天、哪一天或几点、哪一个文件或哪一条待办；工具找到多于一个可能，或者一个都对不上；" +
+  "要做的事会改动或删除东西，但老板没讲清楚是哪一个。\n" +
+  "每次只问一条短问题，可以附最多 3 个最可能的选项（名称加电话尾 4 位、日期或文件名）。" +
+  "问之前可以先用工具查，用查到的结果令问题更具体。\n" +
+  "老板回答之后，把他这句和你上一条问题合起来理解，继续完成原本的要求，不要从头再问。" +
+  "仍然不清楚就再问一条更窄的问题。同一件事已经问过两次，就用目前最合理的理解去做，并在回复里讲明你假设了什么。\n" +
+  "要求已经清楚就直接做，不要为了确认而多问。老板一句话要做几件清楚的事，照做，不要逐件问。\n";
+
 export const BOSS_EXTRA_INSTRUCTIONS =
   "老板交代的事，即使同客服范围无关，都要用工具做完。\n" +
   "待办：todo_add 把老板刚说的一件事记成未完成；todo_list 只列出未完成；" +
