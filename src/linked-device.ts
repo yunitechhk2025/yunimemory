@@ -1924,16 +1924,13 @@ async function requestContactNames(session: Session, sock: WASocket): Promise<vo
   }
 }
 
-/** Once per process: if this phone has no saved contact names stored yet, ask for the list. */
+/** Once per process, after the phone opens: ask for the whole contact list so saved names stay current. */
 function requestContactNamesIfMissing(session: Session, sock: WASocket, gen: number): void {
   if (session.contactsRequested) return;
   setTimeout(() => {
     if (gen !== session.generation || session.removed || session.live !== sock || session.phase !== "open") return;
     if (session.contactsRequested || session.syncing) return;
-    void pool
-      .query(`SELECT 1 FROM linked_chats WHERE session_id = $1 AND saved_name IS NOT NULL LIMIT 1`, [session.id])
-      .then(({ rowCount }) => (rowCount ? undefined : requestContactNames(session, sock)))
-      .catch((err) => logLinked(session.id, err));
+    void requestContactNames(session, sock).catch((err) => logLinked(session.id, err));
   }, 20_000);
 }
 
