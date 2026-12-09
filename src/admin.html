@@ -16,9 +16,6 @@
   nav { display: flex; gap: 4px; }
   nav button { border: 0; background: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; color: var(--muted); }
   nav button.active { background: var(--accent); color: #fff; }
-  .stats { display: flex; gap: 14px; margin-left: auto; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
-  .stats b { color: var(--text); }
-  .stats .bad b { color: var(--danger); }
   main { flex: 1; min-height: 0; display: flex; }
   .view { flex: 1; min-height: 0; display: none; }
   .view.active { display: flex; }
@@ -123,7 +120,6 @@
     <button data-view="linked">Linked device</button>
     <button data-view="google">Boss &amp; Google</button>
   </nav>
-  <div class="stats" id="stats"></div>
 </header>
 <main>
   <section class="view active" id="chats">
@@ -338,7 +334,6 @@ async function del(path) {
 
 async function retryEvents(path) {
   try { await post(path); } catch (err) { alert(err.message); }
-  await loadStats().catch(console.error);
   await loadEvents().catch(console.error);
 }
 
@@ -351,20 +346,6 @@ function fmtShort(iso) {
   return d.toDateString() === new Date().toDateString() ? fmtTime(iso) : d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 const contactName = (row) => row.profile_name || (row.wa_id ? "+" + row.wa_id : "Unknown");
-
-async function loadStats() {
-  const s = await api("stats");
-  const item = (label, value, bad) => el("span", { class: bad && value ? "bad" : "" }, label + " ", el("b", {}, value));
-  document.getElementById("stats").replaceChildren(
-    item("Contacts", s.contacts),
-    item("Conversations", s.conversations),
-    item("Messages", s.messages),
-    item("Pending events", s.events_pending),
-    item("Failed events", s.events_failed, true),
-    item("Failed media", s.media_failed, true),
-    item("Failed agent runs", s.agent_runs_failed, true),
-  );
-}
 
 async function loadConversations() {
   const params = new URLSearchParams();
@@ -864,7 +845,6 @@ function switchView(view) {
 
 async function refresh() {
   try {
-    await loadStats();
     if (state.view === "chats") { await loadConversations(); await loadMessages(false); }
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
@@ -1282,7 +1262,6 @@ else refresh();
 setInterval(() => {
   if (document.hidden) return;
   if (state.view === "chats") refresh();
-  else loadStats().catch(console.error);
 }, 10000);
 setInterval(() => {
   if (document.hidden || state.view !== "linked") return;
