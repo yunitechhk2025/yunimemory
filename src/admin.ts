@@ -1,3 +1,4 @@
+import { redactSensitive } from "./sensitive.ts";
 // Viewer for the stored conversations, served at /admin.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -15,7 +16,6 @@ import {
   saveGoogleClient,
 } from "./google.ts";
 import { GEMINI_OPENAI_BASE, checkAllRoutes, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
-import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
 import { usageReport } from "./usage.ts";
 import { addLinkedPhone, disconnectLinkedDevice, LinkedSyncError, linkedDeviceView, readLinkedChat, syncLinkedPhone } from "./linked-device.ts";
 import { kick } from "./worker.ts";
@@ -145,6 +145,10 @@ admin.post("/api/conversations/:id/reply", express.json({ limit: "16kb" }), asyn
   const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
   if (!Number.isInteger(id) || !text || text.length > WHATSAPP_TEXT_LIMIT) {
     res.status(400).json({ error: "Enter a message of at most 4096 characters." });
+    return;
+  }
+  if (redactSensitive(text) !== text) {
+    res.status(400).json({ error: "Remove card and identity details before sending." });
     return;
   }
   const channel = config.channels.human;
@@ -417,32 +421,6 @@ admin.get("/google/callback", async (req, res) => {
   }
 });
 
-admin.get("/api/transcribe", async (_req, res) => {
-  res.json(await transcribeView());
-});
-
-admin.post("/api/transcribe", express.json({ limit: "8kb" }), async (req, res) => {
-  if (!requireXhr(req, res)) return;
-  const baseUrl = typeof req.body?.baseUrl === "string" ? req.body.baseUrl.trim() : "";
-  const model = typeof req.body?.model === "string" ? req.body.model.trim() : "";
-  const apiKey = typeof req.body?.apiKey === "string" ? req.body.apiKey.trim() : "";
-  const enabled = req.body?.enabled !== false;
-  try {
-    await saveTranscribeConfig({ baseUrl, model, apiKey, enabled });
-  } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : "Invalid speech-to-text settings" });
-    return;
-  }
-  kick();
-  res.json(await transcribeView());
-});
-
-admin.delete("/api/transcribe", async (req, res) => {
-  if (!requireXhr(req, res)) return;
-  await clearTranscribeConfig();
-  kick();
-  res.json(await transcribeView());
-});
 
 admin.get("/api/linked", async (req, res) => {
   const q = typeof req.query.q === "string" ? req.query.q : null;

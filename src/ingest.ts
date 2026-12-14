@@ -1,8 +1,9 @@
-// Turns a raw webhook payload into contacts / conversations / messages / media rows.
+// Turns a sanitized webhook payload into contacts / conversations / messages / media rows.
 import type pg from "pg";
 import { acknowledgeInbound } from "./agent.ts";
 import { config, type ChannelConfig, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
+import { sanitizeWebhook } from "./sensitive.ts";
 
 const MEDIA_TYPES = ["audio", "image", "video", "document", "sticker"];
 
@@ -214,15 +215,15 @@ export async function ingestPendingEvents(): Promise<void> {
     let inbound: AgentInbound[] = [];
     try {
       await db.query("BEGIN");
-      inbound = await ingestPayload(db, event.payload, event.channel);
+      inbound = await ingestPayload(db, sanitizeWebhook(event.payload), event.channel);
       await db.query("UPDATE webhook_events SET processed_at = now() WHERE id = $1", [event.id]);
       await db.query("COMMIT");
     } catch (err) {
       inbound = [];
       await db.query("ROLLBACK");
-      // Keep the raw event and record why it failed; clear `error` to retry it.
-      await pool.query("UPDATE webhook_events SET error = $2 WHERE id = $1", [event.id, String(err)]);
-      console.error(`webhook event ${event.id} failed to ingest:`, err);
+      // Keep the sanitized event and record why it failed; clear `error` to retry it.
+      await pool.query("UPDATE webhook_events SET error = $2 WHERE id = $1", [event.id, "Could not normalize WhatsApp event"]);
+      console.error(`webhook event ${event.id} failed to ingest`);
     } finally {
       db.release();
     }

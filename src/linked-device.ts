@@ -10,10 +10,8 @@
 // When a phone's creds are deleted, one email goes to the fixed logout inbox.
 // Boss numbers can read the stored history. Customers are never offered that.
 import { randomBytes } from "node:crypto";
-import { createWriteStream } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
-import { pipeline } from "node:stream/promises";
 import makeWASocket, {
   Browsers,
   DisconnectReason,
@@ -31,7 +29,8 @@ import { toDataURL } from "qrcode";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import { sendLinkedPhoneLogoutMail } from "./google.ts";
-import { transcribeAudio, transcriptionEnabled } from "./transcribe.ts";
+import { canScreenMedia, MAX_LOCAL_MEDIA_BYTES, screenMedia } from "./local-media.ts";
+import { redactSensitive, UNSCREENED_ATTACHMENT } from "./sensitive.ts";
 
 type Phase = "connecting" | "qr" | "open" | "close";
 
@@ -155,13 +154,11 @@ function sessionLogger(id: string): QuietLogger {
   return logger;
 }
 
-/** Temp-file downloads started in the receive handler, keyed by session and message id. */
+/** In-memory media checks started in the receive handler, keyed by session and message id. */
 const pendingDownloads = new Map<string, Promise<string>>();
 const MEDIA_PARALLEL = 4;
 let mediaActive = 0;
 const mediaWaiters: Array<() => void> = [];
-const transcriptQueue: Array<() => Promise<void>> = [];
-let transcribing = false;
 
 let bootPromise: Promise<void> | undefined;
 
@@ -189,7 +186,7 @@ function createSession(id: string): Session {
 
 function safeError(err: unknown): string {
   const text = err instanceof Error ? err.message : typeof err === "string" ? err : "Linked device error";
-  return text.replace(/https?:\/\/\S+/gi, "[url]").replace(/\s+/g, " ").slice(0, 200);
+  return redactSensitive(text).replace(/https?:\/\/\S+/gi, "[url]").replace(/\s+/g, " ").slice(0, 200);
 }
 
 function logLinked(id: string, err: unknown): void {
@@ -242,7 +239,7 @@ function sentAt(msg: WAMessage): Date {
 function clean(value: string | null | undefined): string | null {
   if (!value) return null;
   const trimmed = value.replace(/\u0000/g, "").trim();
-  return trimmed || null;
+  return trimmed ? redactSensitive(trimmed) : null;
 }
 
 function textOf(content: WAMessageContent | null | undefined): string | null {
@@ -273,63 +270,12 @@ function rawTypeOf(contentType: string | undefined, stub: number | null | undefi
   return "unknown";
 }
 
-interface SavedMedia {
-  kind: "voice" | "pdf";
-  mime: string;
-  ext: string;
-}
-
-function baseMime(mime: string | null | undefined): string {
-  return (mime ?? "").split(";")[0].trim().toLowerCase();
-}
-
-function audioExt(mime: string | null | undefined): string {
-  switch (baseMime(mime)) {
-    case "audio/ogg":
-    case "audio/opus":
-      return "ogg";
-    case "audio/mpeg":
-    case "audio/mp3":
-      return "mp3";
-    case "audio/mp4":
-    case "audio/m4a":
-    case "audio/x-m4a":
-    case "audio/aac":
-      return "m4a";
-    case "audio/amr":
-      return "amr";
-    case "audio/webm":
-      return "webm";
-    case "audio/wav":
-    case "audio/x-wav":
-    case "audio/wave":
-      return "wav";
-    default:
-      return "ogg";
-  }
-}
-
-function mediaToSave(content: WAMessageContent | null | undefined): SavedMedia | null {
-  const audio = content?.audioMessage;
-  if (audio) {
-    // Every audio message, including history. WhatsApp voice notes are ogg/opus.
-    const mime = audio.mimetype || "audio/ogg";
-    return { kind: "voice", mime, ext: audioExt(mime) };
-  }
-  const doc = content?.documentMessage;
-  if (doc) {
-    const mime = baseMime(doc.mimetype);
-    const name = (doc.fileName ?? "").toLowerCase();
-    if (mime === "application/pdf" || name.endsWith(".pdf")) {
-      return { kind: "pdf", mime: doc.mimetype || "application/pdf", ext: "pdf" };
-    }
-  }
+function linkedMedia(content: WAMessageContent | undefined): { kind: string; mime: string | null } | null {
+  if (content?.imageMessage) return { kind: "image", mime: content.imageMessage.mimetype ?? null };
+  if (content?.audioMessage) return { kind: "audio", mime: content.audioMessage.mimetype ?? null };
+  if (content?.documentMessage) return { kind: "document", mime: content.documentMessage.mimetype ?? null };
+  if (content?.videoMessage || content?.stickerMessage) return { kind: "unsupported", mime: null };
   return null;
-}
-
-function safeFilePart(value: string): string {
-  const cleaned = value.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(0, 120);
-  return cleaned || "file";
 }
 
 function assertSessionId(id: string): void {
@@ -365,7 +311,7 @@ function enqueueBacklog(session: Session, messages: WAMessage[]): void {
 }
 
 /**
- * Live text is queued on its own. Audio is downloaded here, on the socket that
+ * Live text is queued on its own. Supported media is screened here, on the socket that
  * just delivered the message, because the media URL or directPath expires.
  * History uses the same download. Neither path sends a chat message.
  */
@@ -441,11 +387,6 @@ function downloadKey(sessionId: string, waId: string): string {
   return `${sessionId}:${waId}`;
 }
 
-function discardDownload(job: Promise<string> | undefined): void {
-  if (!job) return;
-  void job.then((tmp) => rm(tmp, { force: true })).catch(() => {});
-}
-
 function takeDownload(sessionId: string, waId: string): Promise<string> | undefined {
   const key = downloadKey(sessionId, waId);
   const job = pendingDownloads.get(key);
@@ -455,10 +396,9 @@ function takeDownload(sessionId: string, waId: string): Promise<string> | undefi
 
 function dropSessionDownloads(sessionId: string): void {
   const prefix = `${sessionId}:`;
-  for (const [key, job] of pendingDownloads) {
+  for (const key of pendingDownloads.keys()) {
     if (!key.startsWith(prefix)) continue;
     pendingDownloads.delete(key);
-    discardDownload(job);
   }
 }
 
@@ -468,39 +408,13 @@ function startMediaDownloads(session: Session, sock: WASocket, messages: WAMessa
     const waId = msg.key.id;
     const chatJid = msg.key.remoteJid;
     if (!waId || !chatJid || ignoredJid(chatJid)) continue;
-    const saved = mediaToSave(extractMessageContent(msg.message) ?? undefined);
-    if (!saved) continue;
+    const media = linkedMedia(extractMessageContent(msg.message) ?? undefined);
+    if (!media || !canScreenMedia(media.kind)) continue;
     const key = downloadKey(session.id, waId);
     if (pendingDownloads.has(key)) continue;
     ready ??= sock.refreshMediaConn().then(() => undefined, () => undefined);
-    const abs = path.join(config.mediaDir, mediaRel(session, chatJid, waId, saved.ext));
-    const job = ready.then(() => withMediaSlot(() => downloadToTemp(sock, session.id, msg, abs)));
-    job.catch(() => {});
+    const job = ready.then(() => withMediaSlot(() => readLinkedMedia(sock, session.id, msg, media)));
     pendingDownloads.set(key, job);
-  }
-}
-
-function enqueueTranscript(job: () => Promise<void>): void {
-  transcriptQueue.push(job);
-  void pumpTranscripts();
-}
-
-async function pumpTranscripts(): Promise<void> {
-  if (transcribing) return;
-  transcribing = true;
-  try {
-    while (transcriptQueue.length) {
-      const job = transcriptQueue.shift();
-      if (!job) break;
-      try {
-        await job();
-      } catch (err) {
-        console.error(`linked device: ${safeError(err)}`);
-      }
-    }
-  } finally {
-    transcribing = false;
-    if (transcriptQueue.length) void pumpTranscripts();
   }
 }
 
@@ -1106,7 +1020,6 @@ async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
   const rawJid = msg.key.remoteJid;
   const download = waId ? takeDownload(session.id, waId) : undefined;
   if (!waId || !rawJid || ignoredJid(rawJid) || session.removed) {
-    discardDownload(download);
     return;
   }
   const chatJid = await resolveChatJid(session, rawJid, msg.key.remoteJidAlt);
@@ -1114,11 +1027,9 @@ async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
   const content = extractMessageContent(msg.message) ?? undefined;
   const contentType = getContentType(content);
   if (contentType && SKIP_TYPES.has(contentType)) {
-    discardDownload(download);
     return;
   }
   if (!contentType && !msg.messageStubType && !textOf(content)) {
-    discardDownload(download);
     return;
   }
 
@@ -1131,7 +1042,6 @@ async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
     phoneDigits: phoneFromJid(chatJid),
   });
 
-  const saved = mediaToSave(content);
   const inserted = await pool.query(
     `INSERT INTO linked_messages
        (session_id, wa_message_id, chat_jid, sender_jid, sender_name, sent_at, text_body, raw_type, from_me)
@@ -1140,41 +1050,17 @@ async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
      RETURNING id`,
     [session.id, waId, chatJid, senderJid, senderName, sentAt(msg), textOf(content), rawTypeOf(contentType, msg.messageStubType), fromMe],
   );
-  let rowId = inserted.rows[0]?.id as number | undefined;
-  if (!rowId && saved) {
-    const existing = await pool.query(
-      `SELECT id FROM linked_messages
-       WHERE session_id = $1 AND wa_message_id = $2 AND media_path IS NULL`,
-      [session.id, waId],
-    );
-    rowId = existing.rows[0]?.id as number | undefined;
+  const id = inserted.rows[0]?.id;
+  if (id && linkedMedia(content)) {
+    const result = download ?? Promise.resolve(UNSCREENED_ATTACHMENT);
+    void result.then(async (screened) => {
+      if (session.removed) return;
+      await pool.query(
+        "UPDATE linked_messages SET text_body = concat_ws(chr(10), text_body, $2::text) WHERE id = $1",
+        [id, screened],
+      );
+    }).catch((err) => logLinked(session.id, err));
   }
-  if (rowId && saved) {
-    const id = rowId;
-    const media = saved;
-    const rel = mediaRel(session, rawJid, waId, media.ext);
-    const abs = path.join(config.mediaDir, rel);
-    let job = download;
-    if (!job) {
-      const sock = session.live;
-      if (!sock || session.removed) job = Promise.reject(new Error("linked device is not connected"));
-      else {
-        job = sock.refreshMediaConn().then(() => undefined, () => undefined).then(() => withMediaSlot(() => downloadToTemp(sock, session.id, msg, abs)));
-        job.catch(() => {});
-      }
-    }
-    void finishMedia(id, rel, abs, media, job).catch((err) => logLinked(session.id, err));
-    return;
-  }
-  discardDownload(download);
-}
-
-function mediaRel(session: Session, chatJid: string, waId: string, ext: string): string {
-  // The original phone's files stay where they already are.
-  if (session.id === LEGACY_SESSION_ID) {
-    return path.posix.join("linked", safeFilePart(chatJid), `${safeFilePart(waId)}.${ext}`);
-  }
-  return path.posix.join("linked", safeFilePart(session.id), safeFilePart(chatJid), `${safeFilePart(waId)}.${ext}`);
 }
 
 function mediaContext(sock: WASocket, sessionId: string): {
@@ -1188,101 +1074,29 @@ function mediaContext(sock: WASocket, sessionId: string): {
   };
 }
 
-async function pullMedia(sock: WASocket, sessionId: string, msg: WAMessage, tmp: string): Promise<void> {
-  const stream = await sock.downloadMediaMessage(msg, "stream", {}, mediaContext(sock, sessionId));
-  await pipeline(stream, createWriteStream(tmp));
-  const info = await stat(tmp);
-  if (!info.size) throw new Error("empty media");
-}
-
-/** Download while this socket still has the media URL. An expired URL is refreshed once. */
-async function downloadToTemp(sock: WASocket, sessionId: string, msg: WAMessage, abs: string): Promise<string> {
-  await mkdir(path.dirname(abs), { recursive: true });
-  const tmp = `${abs}.${randomBytes(4).toString("hex")}.partial`;
+async function readLinkedMedia(
+  sock: WASocket,
+  sessionId: string,
+  msg: WAMessage,
+  media: { kind: string; mime: string | null },
+): Promise<string> {
   try {
-    await pullMedia(sock, sessionId, msg, tmp);
-    return tmp;
-  } catch {
-    await rm(tmp, { force: true });
+    const stream = await sock.downloadMediaMessage(msg, "stream", {}, mediaContext(sock, sessionId));
+    const timeout = setTimeout(() => stream.destroy(), 30_000);
     try {
-      await sock.refreshMediaConn(true).catch(() => undefined);
-      const refreshed = await sock.updateMediaMessage(msg);
-      await pullMedia(sock, sessionId, refreshed, tmp);
-      return tmp;
-    } catch (err) {
-      await rm(tmp, { force: true });
-      throw err;
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      for await (const chunk of stream) {
+        bytes += chunk.length;
+        if (bytes > MAX_LOCAL_MEDIA_BYTES) return UNSCREENED_ATTACHMENT;
+        chunks.push(chunk);
+      }
+      return await screenMedia(media.kind, media.mime, Buffer.concat(chunks, bytes));
+    } finally {
+      clearTimeout(timeout);
     }
-  }
-}
-
-async function markMediaError(id: number, err: unknown): Promise<void> {
-  const message = safeError(err);
-  await pool.query(
-    `UPDATE linked_messages SET transcript_error = $2
-     WHERE id = $1 AND transcript IS NULL AND media_path IS NULL`,
-    [id, message],
-  );
-  console.error(`linked media ${id} download failed: ${message}`);
-}
-
-async function finishMedia(id: number, rel: string, abs: string, media: SavedMedia, download: Promise<string>): Promise<void> {
-  let tmp: string;
-  try {
-    tmp = await download;
-  } catch (err) {
-    await markMediaError(id, err);
-    return;
-  }
-  try {
-    await rename(tmp, abs);
-  } catch (err) {
-    await rm(tmp, { force: true });
-    const existing = await pool.query(`SELECT media_path FROM linked_messages WHERE id = $1`, [id]);
-    if (existing.rows[0]?.media_path === rel) return;
-    await markMediaError(id, err);
-    return;
-  }
-  const { rowCount } = await pool.query(
-    `UPDATE linked_messages SET media_path = $2, transcript_error = NULL
-     WHERE id = $1 AND media_path IS NULL`,
-    [id, rel],
-  );
-  if (!rowCount) {
-    const existing = await pool.query(`SELECT media_path FROM linked_messages WHERE id = $1`, [id]);
-    if (existing.rows[0]?.media_path !== rel) await rm(abs, { force: true });
-    return;
-  }
-  if (media.kind === "voice") enqueueTranscript(() => transcribeVoice(id, abs, media.mime));
-}
-
-async function transcribeVoice(id: number, abs: string, mime: string): Promise<void> {
-  if (!(await transcriptionEnabled())) return;
-  try {
-    const data = await readFile(abs);
-    const result = await transcribeAudio({ data, mime, filename: path.basename(abs) });
-    if (!result.text.trim()) {
-      await pool.query(`UPDATE linked_messages SET transcript_error = $2 WHERE id = $1 AND transcript IS NULL`, [
-        id,
-        "empty transcript",
-      ]);
-      return;
-    }
-    await pool.query(
-      `UPDATE linked_messages
-       SET transcript = $2, transcript_model = $3, transcript_error = NULL,
-           transcript_input_tokens = $4, transcript_output_tokens = $5,
-           transcript_audio_seconds = $6, transcript_usage_captured = true
-       WHERE id = $1 AND transcript IS NULL`,
-      [id, result.text, result.model, result.usage.inputTokens, result.usage.outputTokens, result.usage.audioSeconds],
-    );
-  } catch (err) {
-    const message = safeError(err).slice(0, 300);
-    await pool.query(`UPDATE linked_messages SET transcript_error = $2 WHERE id = $1 AND transcript IS NULL`, [
-      id,
-      message,
-    ]);
-    console.error(`linked voice ${id} transcription failed: ${message}`);
+  } catch {
+    return UNSCREENED_ATTACHMENT;
   }
 }
 
@@ -1360,7 +1174,7 @@ function wire(sock: WASocket, session: Session, gen: number, saveCreds: () => Pr
   sock.ev.on("messages.upsert", ({ messages, type }) => {
     if (!current()) return;
     // notify is a message just sent or received. append is offline catch-up
-    // and must not stand in front of that. Both download audio in this handler.
+    // and must not stand in front of that. Both screen supported media in this handler.
     if (type === "notify") receiveMessages(session, sock, messages, true);
     else receiveMessages(session, sock, messages, false);
   });

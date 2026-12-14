@@ -2,18 +2,16 @@
 // via app_settings.llm_env_priority (default 1000, so it stays last until dragged).
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
+import { redactSensitive } from "./sensitive.ts";
 import { addUsage, readModelUsage, recordModelUsage, type ModelUsage } from "./usage.ts";
 
 const TIMEOUT_MS = 60_000;
 
 export const GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
 
-export type ImagePart = { type: "image_url"; image_url: { url: string } };
-type ChatContentPart = { type: "text"; text: string } | ImagePart;
-
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | ChatContentPart[] | null;
+  content: string | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
 }
@@ -144,29 +142,25 @@ export async function listRoutes(): Promise<ListedRoute[]> {
 export async function completeChat(
   messages: ChatMessage[],
   tools?: Tools,
-  textFallback?: ChatMessage[],
 ): Promise<{ text: string; model: string; messages: ChatMessage[]; usage: ModelUsage }> {
   const routes = await enabledRoutes();
-  if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
+  if (routes.length === 0) throw new Error("No enabled chat model.");
   const errors: string[] = [];
-  // Give every route a chance to read the picture before replying from text alone.
-  const inputs = textFallback ? [messages, textFallback] : [messages];
   let toolInvoked = false;
-  const activeTools = tools && textFallback ? {
+  const activeTools = tools ? {
     definitions: tools.definitions,
     run: (name: string, args: Record<string, unknown>) => {
       toolInvoked = true;
       return tools.run(name, args);
     },
-  } : tools;
-  const attempts = inputs.flatMap((input) => routes.map((route) => ({ input, route })));
-  for (const { input, route } of attempts) {
+  } : undefined;
+  for (const route of routes) {
     try {
       if (!activeTools) {
-        const one = await callOne(route, input);
-        return { text: one.text, model: route.model, messages: input, usage: one.usage };
+        const one = await callOne(route, messages);
+        return { text: one.text, model: route.model, messages, usage: one.usage };
       }
-      const exchange = [...input];
+      const exchange = [...messages];
       const ran = await runWithTools(route, exchange, activeTools);
       return { text: ran.text, model: route.model, messages: exchange, usage: ran.usage };
     } catch (err) {
@@ -181,12 +175,12 @@ export async function completeChat(
 
 /** One short completion on a saved route. The API key stays in the database. */
 export async function testRoute(id?: number): Promise<{ ok: boolean; model: string; text?: string; error?: string }> {
-  const route = await probeRoute(id);
+  const route = await geminiOrSavedRoute(id);
   if (!route) {
     return {
       ok: false,
       model: "",
-      error: id == null ? "No enabled Gemini route" : "Route not found",
+      error: id == null ? "No enabled Gemini chat route" : "Route not found",
     };
   }
   return { model: route.model, ...(await probe(route)) };
@@ -224,81 +218,29 @@ export async function checkAllRoutes(): Promise<{ id: string; model: string; ok:
   return Promise.all(routes.map(async (route) => ({ id: route.id, model: route.model, ...(await probe(route)) })));
 }
 
-async function probeRoute(id?: number): Promise<Route | null> {
+async function geminiOrSavedRoute(id?: number): Promise<Route | null> {
   const { rows } = id == null
     ? await pool.query(
         `SELECT model, base_url, api_key FROM llm_routes
          WHERE enabled AND provider = 'gemini'
-         ORDER BY priority, id
-         LIMIT 1`,
+         ORDER BY priority, id`,
       )
     : await pool.query(
         `SELECT model, base_url, api_key FROM llm_routes WHERE id = $1`,
         [id],
       );
-  const row = rows[0];
-  if (!row) return null;
-  return {
+  const routes = rows.map((row) => ({
     model: row.model as string,
     baseUrl: String(row.base_url).replace(/\/$/, ""),
     apiKey: row.api_key as string,
-  };
+  }));
+  return routes[0] ?? null;
 }
 
 function publicError(err: unknown, secret: string): string {
   let message = err instanceof Error ? err.message : String(err);
   if (secret) message = message.split(secret).join("••••");
   return message.slice(0, 300);
-}
-
-/** First enabled Gemini route's model, or null when voice notes should not use Gemini. */
-export async function enabledGeminiModel(): Promise<string | null> {
-  const route = await probeRoute();
-  return route?.model ?? null;
-}
-
-const TRANSCRIBE_PROMPT =
-  "Transcribe this audio verbatim. Write exactly what is spoken. " +
-  "If the speaker uses Cantonese (廣東話), keep the Cantonese wording as spoken. " +
-  "Do not translate it into Mandarin (普通話) or any other language. " +
-  "Do not add a translation, summary, labels, or commentary. Return only the transcript.";
-
-/**
- * Official OpenAI-compatible audio input: chat/completions with input_audio.
- * Documented formats are wav and mp3.
- * https://ai.google.dev/gemini-api/docs/openai
- */
-export async function transcribeWithGemini(
-  audio: Buffer,
-  format: "wav" | "mp3",
-): Promise<{ text: string; model: string; usage: ModelUsage }> {
-  const route = await probeRoute();
-  if (!route) throw new Error("No enabled Gemini route");
-  const res = await fetch(`${route.baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${route.apiKey}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      model: route.model,
-      messages: [{
-        role: "user",
-        content: [
-          { type: "text", text: TRANSCRIBE_PROMPT },
-          { type: "input_audio", input_audio: { data: audio.toString("base64"), format } },
-        ],
-      }],
-    }),
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!res.ok) {
-    const body = (await res.text()).slice(0, 300).split(route.apiKey).join("••••");
-    throw new Error(`HTTP ${res.status} ${body}`);
-  }
-  const result = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
-  const usage = readModelUsage(result);
-  await recordModelUsage({ kind: "transcription", model: route.model, usage });
-  const text = messageText(result.choices?.[0]?.message?.content);
-  if (!text) throw new Error("Transcription response had no text");
-  return { text, model: route.model, usage };
 }
 
 function messageText(content: unknown): string {
@@ -396,11 +338,12 @@ async function runTool(tools: Tools, call: ToolCall): Promise<string> {
   } catch {
     return "Error: tool arguments were not valid JSON.";
   }
+  const serialized = JSON.stringify(args);
+  if (redactSensitive(serialized) !== serialized) return "Sensitive tool input blocked.";
   try {
-    return (await tools.run(call.function.name, args)).slice(0, MAX_TOOL_RESULT);
+    return redactSensitive(await tools.run(call.function.name, args)).slice(0, MAX_TOOL_RESULT);
   } catch (err) {
-    console.error(`tool ${call.function.name} failed:`, err);
-    return `Error: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500);
+    return redactSensitive(`Error: ${err instanceof Error ? err.message : String(err)}`).slice(0, 500);
   }
 }
 
@@ -412,22 +355,29 @@ async function request(
 ): Promise<{ message: ChatMessage; usage: ModelUsage }> {
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
     method: "POST",
+    redirect: "error",
     headers: { Authorization: `Bearer ${route.apiKey}`, "content-type": "application/json" },
     body: JSON.stringify({
       model: route.model,
-      messages,
+      messages: messages.map((message) => ({
+        ...message,
+        content: message.content === null ? null : redactSensitive(messageText(message.content)),
+        ...(message.tool_calls ? { tool_calls: message.tool_calls.map((call) => ({
+          ...call,
+          function: {
+            ...call.function,
+            arguments: redactSensitive(call.function.arguments) === call.function.arguments ? call.function.arguments : "{}",
+          },
+        })) } : {}),
+      })),
       ...(tools?.length ? { tools } : {}),
       ...(tools?.length && toolChoice ? { tool_choice: toolChoice } : {}),
     }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) {
-    // Some providers quote rejected input in error bodies, including image data URLs.
-    if (messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === "image_url"))) {
-      await res.body?.cancel();
-      throw new Error(`HTTP ${res.status} on a request with an image`);
-    }
-    throw new Error(`HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
+    await res.body?.cancel();
+    throw new Error(`Chat request failed with HTTP ${res.status}`);
   }
   const result = (await res.json()) as { choices?: { message?: ChatMessage }[] };
   const usage = readModelUsage(result);

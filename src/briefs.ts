@@ -1,3 +1,4 @@
+import { redactSensitive } from "./sensitive.ts";
 // Morning brief at 08:30 and an optional Friday 18:00 wrap, Asia/Hong_Kong.
 // One row per boss per Hong Kong date, so a restart later that day does not send again.
 // Outside the 24-hour WhatsApp window the row records a skip. No paid templates.
@@ -121,14 +122,15 @@ async function deliverOne(
   if ((claim.rowCount ?? 0) === 0) return "retry";
   if (!window.ok) return "skipped";
   try {
-    const sent = await sendText(channel, waId, text);
+    const screenedText = redactSensitive(text);
+    const sent = await sendText(channel, waId, screenedText);
     try {
       await pool.query(
         `INSERT INTO messages
            (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
          VALUES ($1, $2, 'outbound', 'text', $3, now(), $4, 'agent', 'api')
          ON CONFLICT (wa_message_id) DO NOTHING`,
-        [sent.waMessageId, window.conversationId, text, JSON.stringify(sent.request)],
+        [sent.waMessageId, window.conversationId, screenedText, JSON.stringify(sent.request)],
       );
       await pool.query(`UPDATE conversations SET last_message_at = now() WHERE id = $1`, [window.conversationId]);
     } catch (err) {

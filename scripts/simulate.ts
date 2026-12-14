@@ -1,21 +1,19 @@
-// Local end-to-end test without Meta: starts a fake Graph API + fake
-// transcription + fake LLM on port 4010, then posts signed sample webhooks
-// to both numbers:
-//   agent: text, a voice note, and a picture with a caption -> the agent should reply
-//   human: a customer message and a staff reply from the Business app -> recorded only
-//
-// Run the server with the local settings in .env (GRAPH_BASE_URL,
-// TRANSCRIBE_BASE_URL and LLM_BASE_URL pointing at http://localhost:4010).
+// Sends signed privacy fixtures through a disposable app, Graph mock, and model mock.
+// The app can use a fixture OCR executable for deterministic checks.
 import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
+import assert from "node:assert/strict";
+import pg from "pg";
 
 const MOCK_PORT = 4010;
 const base = `http://localhost:${process.env.PORT || 3000}`;
 const sent: { phoneId: string; body: any }[] = [];
 const pictureCaption = "这张图片里面有什么？";
 const pictureBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
-const pictureDataUrl = `data:image/png;base64,${pictureBase64}`;
-const pictureReply = "模拟图片回答：收到图片和说明。";
+const card = "4111 1111 1111 1111";
+const hkid = "A123456(3)";
+const modelRequests: string[] = [];
+const downloads: string[] = [];
 const textOnlyCaption = "请根据说明回复：这是示例商品。";
 
 function readBody(req: import("node:http").IncomingMessage): Promise<string> {
@@ -29,30 +27,22 @@ function readBody(req: import("node:http").IncomingMessage): Promise<string> {
 const mock = createServer(async (req, res) => {
   const url = req.url ?? "";
   res.setHeader("content-type", "application/json");
-  if (url.endsWith("/audio/transcriptions")) {
-    req.resume();
-    res.end(JSON.stringify({ text: "请问可以送货到九龙吗？", language: "zh" }));
-  } else if (url.endsWith("/chat/completions")) {
-    const body = JSON.parse(await readBody(req));
+  if (url.endsWith("/chat/completions")) {
+    const json = await readBody(req);
+    modelRequests.push(json);
+    const body = JSON.parse(json);
     const lastUser = [...body.messages].reverse().find((m: any) => m.role === "user");
-    const content = lastUser?.content;
-    if (Array.isArray(content) && content.some((part) => part.type === "text" && part.text === textOnlyCaption)) {
-      res.statusCode = 400;
-      res.end(JSON.stringify({ error: "This mock route cannot read this picture." }));
-      return;
-    }
-    const pictureReceived = Array.isArray(content) &&
-      content.some((part) => part.type === "text" && part.text === pictureCaption) &&
-      content.some((part) => part.type === "image_url" && part.image_url.url === pictureDataUrl);
-    res.end(JSON.stringify({ choices: [{ message: { content: pictureReceived ? pictureReply : `模拟回答：${content}` } }] }));
+    res.end(JSON.stringify({ choices: [{ message: { content: `模拟回答：${lastUser?.content}` } }] }));
   } else if (req.method === "POST" && url.endsWith("/messages")) {
     const phoneId = url.split("/").at(-2)!;
     sent.push({ phoneId, body: JSON.parse(await readBody(req)) });
     res.end(JSON.stringify({ messaging_product: "whatsapp", messages: [{ id: `wamid.sent.${Date.now()}.${sent.length}` }] }));
   } else if (url.startsWith("/download/MEDIA_PICTURE_")) {
+    downloads.push(url);
     res.setHeader("content-type", "image/png");
-    res.end(Buffer.from(pictureBase64, "base64"));
+    res.end(url.includes("_sensitive") ? Buffer.from("sensitive-ocr-fixture") : Buffer.from(pictureBase64, "base64"));
   } else if (url.startsWith("/download/")) {
+    downloads.push(url);
     res.setHeader("content-type", "audio/ogg");
     res.end(Buffer.from("OggS-fake-audio-bytes"));
   } else {
@@ -82,16 +72,16 @@ const humanPhone = process.env.WA_HUMAN_PHONE_NUMBER_ID || "HUMAN_PHONE_ID";
 const agentUser = "85291110000";
 const pictureUser = "85293330000";
 const textOnlyUser = "85294440000";
-const humanCustomer = "85292220000";
+const humanCustomer = agentUser;
 
-function pictureEventFor(user: string, caption: string) {
+function pictureEventFor(user: string, caption: string, fixture = "safe") {
   return {
     channel: "agent" as const,
     payload: envelope(agentPhone, "85230000001", "messages", {
       contacts: [{ profile: { name: "Picture User" }, wa_id: user }],
       messages: [{
         from: user, id: `wamid.agent.picture.${run}.${user}`, timestamp: String(now), type: "image",
-        image: { id: `MEDIA_PICTURE_${run}`, mime_type: "image/png", caption },
+        image: { id: `MEDIA_PICTURE_${run}_${fixture}`, mime_type: "image/png", caption, filename: card },
       }],
     }),
   };
@@ -99,9 +89,13 @@ function pictureEventFor(user: string, caption: string) {
 
 const pictureEvent = pictureEventFor(pictureUser, pictureCaption);
 const posts: { channel: "agent" | "human"; payload: object }[] = [
+  { channel: "human", payload: envelope(humanPhone, "85255832327", "messages", {
+    messages: [{ from: humanCustomer, id: `wamid.human.picture.${run}`, timestamp: String(now - 2), type: "image",
+      image: { id: `MEDIA_PICTURE_${run}_sensitive`, mime_type: "image/png", caption: `HKID ${hkid}` } }],
+  }) },
   { channel: "agent", payload: envelope(agentPhone, "85230000001", "messages", {
     contacts: [{ profile: { name: "Agent User" }, wa_id: agentUser }],
-    messages: [{ from: agentUser, id: `wamid.agent.text.${run}`, timestamp: String(now), type: "text", text: { body: "你们几点营业？" } }],
+    messages: [{ from: agentUser, id: `wamid.agent.text.${run}`, timestamp: String(now), type: "text", text: { body: `你们几点营业？ HKID ${hkid}` } }],
   }) },
   { channel: "agent", payload: envelope(agentPhone, "85230000001", "messages", {
     contacts: [{ profile: { name: "Agent User" }, wa_id: agentUser }],
@@ -113,11 +107,11 @@ const posts: { channel: "agent" | "human"; payload: object }[] = [
     messages: [{ from: humanCustomer, id: `wamid.human.in.${run}`, timestamp: String(now), type: "text", text: { body: "我的订单到哪了？" } }],
   }) },
   { channel: "human", payload: envelope(humanPhone, "85255832327", "smb_message_echoes", {
-    message_echoes: [{ from: "85255832327", to: humanCustomer, id: `wamid.human.echo.${run}`, timestamp: String(now + 5), type: "text", text: { body: "已经发货，明天送到。" } }],
+    message_echoes: [{ from: "85255832327", to: humanCustomer, id: `wamid.human.echo.${run}`, timestamp: String(now - 1), type: "text", text: { body: `已经发货，明天送到。card number: ${card}` } }],
   }) },
   pictureEvent,
   pictureEvent, // Meta redelivery must produce only one image reply.
-  pictureEventFor(textOnlyUser, textOnlyCaption),
+  pictureEventFor(textOnlyUser, textOnlyCaption, "sensitive"),
 ];
 
 for (const { channel, payload } of posts) {
@@ -130,20 +124,66 @@ for (const { channel, payload } of posts) {
     headers: { "content-type": "application/json", "x-hub-signature-256": signature },
     body,
   });
+  assert.equal(res.status, 200);
   console.log(`POST /webhook/${channel} -> ${res.status}`);
 }
 
-console.log("Waiting 15s for ingest, media download, transcription and agent replies...");
-await new Promise((resolve) => setTimeout(resolve, 15000));
-const replies = sent.filter((s) => s.body.type === "text");
-console.log(`Text replies the server sent through the fake Graph API: ${replies.length}`);
-for (const s of replies) console.log(`  via ${s.phoneId} to ${s.body.to}: ${s.body.text.body}`);
-mock.close();
-const pictureReplies = replies.filter((s) => s.phoneId === agentPhone && s.body.to === pictureUser);
-if (pictureReplies.length !== 1 || pictureReplies[0].body.text.body !== pictureReply) {
-  throw new Error("Expected one reply for the picture with its image data and caption.");
-}
-const fallbackReplies = replies.filter((s) => s.phoneId === agentPhone && s.body.to === textOnlyUser);
-if (fallbackReplies.length !== 1 || !fallbackReplies[0].body.text.body.includes(textOnlyCaption)) {
-  throw new Error("Expected one caption-based reply after the mock model rejects the picture.");
+const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+try {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    if (sent.filter((entry) => entry.body.type === "text").length >= 3) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  const replies = sent.filter((entry) => entry.body.type === "text");
+  const pictureReplies = replies.filter((entry) => entry.body.to === pictureUser);
+  assert.equal(pictureReplies.length, 1, "Meta redelivery should produce one picture reply");
+  assert.match(pictureReplies[0].body.text.body, /这张图片里面有什么/);
+  assert.equal(replies.filter((entry) => entry.body.to === textOnlyUser).length, 1);
+  assert.equal(replies.some((entry) => entry.phoneId === humanPhone), false);
+  assert.equal(modelRequests.some((body) => body.includes("image_url") || body.includes("input_audio") || body.includes(card) || body.includes(hkid)), false);
+
+  const events = (await db.query("SELECT channel, payload FROM webhook_events")).rows;
+  const messages = (await db.query(
+    "SELECT cv.channel, m.text_body, m.raw FROM messages m JOIN conversations cv ON cv.id = m.conversation_id",
+  )).rows;
+  const media = (await db.query(
+    `SELECT cv.channel, md.status, md.storage_path FROM media md
+     JOIN messages m ON md.message_id = m.id JOIN conversations cv ON cv.id = m.conversation_id`,
+  )).rows;
+  assert.ok(events.length >= posts.length);
+  for (const channel of ["agent", "human"]) {
+    const stored = JSON.stringify([...events, ...messages].filter((item) => item.channel === channel));
+    assert.equal(stored.includes(card), false);
+    assert.equal(stored.includes(hkid), false);
+    assert.match(stored, /ID REMOVED/);
+    const channelMedia = media.filter((item) => item.channel === channel);
+    assert.ok(channelMedia.length > 0);
+    assert.ok(channelMedia.every((item) => item.status === "screened" && item.storage_path === null));
+  }
+  assert.match(JSON.stringify(messages.filter((item) => item.channel === "human")), /CARD REMOVED/);
+  if (!process.env.LOCAL_AUDIO_TRANSCRIBER) assert.equal(downloads.some((url) => url.includes("MEDIA_AGENT")), false);
+  if (process.env.PRIVACY_FIXTURE_OCR === "true") {
+    assert.match(JSON.stringify(modelRequests), /Sample Product/);
+    for (const channel of ["agent", "human"]) {
+      assert.match(JSON.stringify(messages.filter((item) => item.channel === channel)), /Sensitive attachment blocked/);
+    }
+  }
+  if (process.env.ADMIN_PASSWORD) {
+    const { rows } = await db.query("SELECT id FROM conversations WHERE channel = 'human' LIMIT 1");
+    const res = await fetch(`${base}/admin/api/conversations/${rows[0].id}/reply`, {
+      method: "POST",
+      headers: {
+        Authorization: "Basic " + Buffer.from(`fixture:${process.env.ADMIN_PASSWORD}`).toString("base64"),
+        "Content-Type": "application/json",
+        "X-Requested-With": "yunimemory",
+      },
+      body: JSON.stringify({ text: `Card number: ${card}` }),
+    });
+    assert.equal(res.status, 400, "The staff reply must be rejected");
+    assert.equal(sent.some((entry) => entry.phoneId === humanPhone && entry.body.type === "text"), false);
+  }
+  console.log("Privacy simulation passed for webhook storage, screened media, duplicate delivery, and model requests.");
+} finally {
+  await db.end();
+  mock.close();
 }

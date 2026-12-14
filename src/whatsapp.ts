@@ -4,20 +4,48 @@ import { config, type ChannelConfig } from "./config.ts";
 export async function downloadMedia(
   accessToken: string,
   waMediaId: string,
-): Promise<{ data: Buffer; mimeType: string | null }> {
+  maxBytes: number,
+): Promise<{ data: Buffer | null; mimeType: string | null }> {
   if (!accessToken) throw new Error("No access token configured for this channel");
   const headers = { Authorization: `Bearer ${accessToken}` };
+  const signal = AbortSignal.timeout(30_000);
 
   // Step 1: media ID -> short-lived download URL.
-  const metaRes = await fetch(`${config.graphUrl}/${waMediaId}`, { headers });
-  if (!metaRes.ok) throw new Error(`Media lookup failed: ${metaRes.status} ${await metaRes.text()}`);
+  const metaRes = await fetch(`${config.graphUrl}/${encodeURIComponent(waMediaId)}`, { headers, signal });
+  if (!metaRes.ok) throw new Error(`Media lookup failed: ${metaRes.status}`);
   const meta = (await metaRes.json()) as { url?: string; mime_type?: string };
   if (!meta.url) throw new Error("Media lookup returned no url");
 
   // Step 2: download the file itself (also needs the token).
-  const fileRes = await fetch(meta.url, { headers });
+  const fileRes = await fetch(meta.url, { headers, signal });
   if (!fileRes.ok) throw new Error(`Media download failed: ${fileRes.status}`);
-  return { data: Buffer.from(await fileRes.arrayBuffer()), mimeType: meta.mime_type ?? null };
+  const mimeType = meta.mime_type ?? null;
+  return { data: await readLimitedMedia(fileRes, maxBytes), mimeType };
+}
+
+async function readLimitedMedia(fileRes: Response, maxBytes: number): Promise<Buffer | null> {
+  if (!fileRes.body || Number(fileRes.headers.get("content-length")) > maxBytes) {
+    await fileRes.body?.cancel();
+    return null;
+  }
+  const reader = fileRes.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, bytes);
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export async function sendText(
@@ -83,6 +111,6 @@ async function post(channel: ChannelConfig, request: object, signal?: AbortSigna
     body: JSON.stringify(request),
     signal,
   });
-  if (!res.ok) throw new Error(`Send failed: ${res.status} ${await res.text()}`);
+  if (!res.ok) throw new Error(`Send failed: ${res.status}`);
   return res.json();
 }

@@ -1,7 +1,6 @@
 -- Applied on every server start; every statement must be idempotent.
 
--- 1) Raw webhook payloads, exactly as Meta sent them. Source of truth:
---    everything below can be rebuilt from this table.
+-- 1) Sanitized webhook payloads for replay and normalization.
 CREATE TABLE IF NOT EXISTS webhook_events (
   id           bigserial PRIMARY KEY,
   received_at  timestamptz NOT NULL DEFAULT now(),
@@ -54,7 +53,7 @@ CREATE TABLE IF NOT EXISTS media (
   kind                text NOT NULL,           -- audio, image, video, document, sticker
   mime_type           text,
   status              text NOT NULL DEFAULT 'pending'
-                        CHECK (status IN ('pending', 'stored', 'failed')),
+                        CHECK (status IN ('pending', 'stored', 'failed', 'screened')),
   attempts            int NOT NULL DEFAULT 0,
   last_attempt_at     timestamptz,
   error               text,
@@ -65,6 +64,15 @@ CREATE TABLE IF NOT EXISTS media (
   transcribe_error    text,
   created_at          timestamptz NOT NULL DEFAULT now()
 );
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'media'::regclass AND conname = 'media_status_check'
+             AND pg_get_constraintdef(oid) NOT LIKE '%screened%') THEN
+    ALTER TABLE media DROP CONSTRAINT media_status_check;
+    ALTER TABLE media ADD CONSTRAINT media_status_check CHECK (status IN ('pending', 'stored', 'failed', 'screened'));
+  END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS media_pending_idx ON media (id) WHERE status = 'pending';
 
 -- 6) Speech-to-text output. Kept separate from messages so a voice note can

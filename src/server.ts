@@ -3,6 +3,7 @@ import express from "express";
 import { admin } from "./admin.ts";
 import { config, type ChannelConfig } from "./config.ts";
 import { applySchema, pool } from "./db.ts";
+import { sanitizeWebhook } from "./sensitive.ts";
 import { startLinkedDevice } from "./linked-device.ts";
 import { kick, runWorker } from "./worker.ts";
 
@@ -40,7 +41,7 @@ app.get("/webhook/:channel", (req, res) => {
   }
 });
 
-// Meta posts every message / status here. We only verify and store the raw
+// Meta posts every message / status here. We only verify and store a sanitized
 // payload before answering, so Meta gets its 200 fast; the worker does the rest.
 app.post("/webhook/:channel", express.raw({ type: () => true, limit: "5mb" }), async (req, res) => {
   const channel = channelFor(req.params.channel);
@@ -62,7 +63,7 @@ app.post("/webhook/:channel", express.raw({ type: () => true, limit: "5mb" }), a
   }
   await pool.query("INSERT INTO webhook_events (channel, payload) VALUES ($1, $2)", [
     channel.name,
-    JSON.stringify(payload),
+    JSON.stringify(sanitizeWebhook(payload)),
   ]);
   res.sendStatus(200);
   kick();
