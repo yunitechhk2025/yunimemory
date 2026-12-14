@@ -29,7 +29,7 @@ import { toDataURL } from "qrcode";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import { sendLinkedPhoneLogoutMail } from "./google.ts";
-import { canScreenMedia, MAX_LOCAL_MEDIA_BYTES, screenMedia } from "./local-media.ts";
+import { canScreenMedia, MAX_LOCAL_MEDIA_BYTES, screenMedia, unavailableMediaMessage } from "./local-media.ts";
 import { redactSensitive, UNSCREENED_ATTACHMENT } from "./sensitive.ts";
 
 type Phase = "connecting" | "qr" | "open" | "close";
@@ -1051,8 +1051,9 @@ async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
     [session.id, waId, chatJid, senderJid, senderName, sentAt(msg), textOf(content), rawTypeOf(contentType, msg.messageStubType), fromMe],
   );
   const id = inserted.rows[0]?.id;
-  if (id && linkedMedia(content)) {
-    const result = download ?? Promise.resolve(UNSCREENED_ATTACHMENT);
+  const media = linkedMedia(content);
+  if (id && media) {
+    const result = download ?? Promise.resolve(unavailableMediaMessage(media.kind));
     void result.then(async (screened) => {
       if (session.removed) return;
       await pool.query(

@@ -1,5 +1,4 @@
 // Sends signed privacy fixtures through a disposable app, Graph mock, and model mock.
-// The app can use a fixture OCR executable for deterministic checks.
 import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
@@ -9,7 +8,6 @@ const MOCK_PORT = 4010;
 const base = `http://localhost:${process.env.PORT || 3000}`;
 const sent: { phoneId: string; body: any }[] = [];
 const pictureCaption = "这张图片里面有什么？";
-const pictureBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==";
 const card = "4111 1111 1111 1111";
 const hkid = "A123456(3)";
 const modelRequests: string[] = [];
@@ -37,19 +35,9 @@ const mock = createServer(async (req, res) => {
     const phoneId = url.split("/").at(-2)!;
     sent.push({ phoneId, body: JSON.parse(await readBody(req)) });
     res.end(JSON.stringify({ messaging_product: "whatsapp", messages: [{ id: `wamid.sent.${Date.now()}.${sent.length}` }] }));
-  } else if (url.startsWith("/download/MEDIA_PICTURE_")) {
-    downloads.push(url);
-    res.setHeader("content-type", "image/png");
-    res.end(url.includes("_sensitive") ? Buffer.from("sensitive-ocr-fixture") : Buffer.from(pictureBase64, "base64"));
-  } else if (url.startsWith("/download/")) {
-    downloads.push(url);
-    res.setHeader("content-type", "audio/ogg");
-    res.end(Buffer.from("OggS-fake-audio-bytes"));
   } else {
-    // Media lookup: /{media-id} or /{version}/{media-id}
-    const mediaId = url.split("/").pop();
-    const mimeType = mediaId?.startsWith("MEDIA_PICTURE_") ? "image/png" : "audio/ogg; codecs=opus";
-    res.end(JSON.stringify({ url: `http://localhost:${MOCK_PORT}/download/${mediaId}`, mime_type: mimeType }));
+    downloads.push(url);
+    res.writeHead(404).end();
   }
 }).listen(MOCK_PORT);
 
@@ -92,6 +80,10 @@ const posts: { channel: "agent" | "human"; payload: object }[] = [
   { channel: "human", payload: envelope(humanPhone, "85255832327", "messages", {
     messages: [{ from: humanCustomer, id: `wamid.human.picture.${run}`, timestamp: String(now - 2), type: "image",
       image: { id: `MEDIA_PICTURE_${run}_sensitive`, mime_type: "image/png", caption: `HKID ${hkid}` } }],
+  }) },
+  { channel: "human", payload: envelope(humanPhone, "85255832327", "messages", {
+    messages: [{ from: humanCustomer, id: `wamid.human.audio.${run}`, timestamp: String(now - 1), type: "audio",
+      audio: { id: `MEDIA_HUMAN_AUDIO_${run}`, mime_type: "audio/ogg" } }],
   }) },
   { channel: "agent", payload: envelope(agentPhone, "85230000001", "messages", {
     contacts: [{ profile: { name: "Agent User" }, wa_id: agentUser }],
@@ -156,18 +148,14 @@ try {
     assert.equal(stored.includes(card), false);
     assert.equal(stored.includes(hkid), false);
     assert.match(stored, /ID REMOVED/);
+    assert.match(stored, /Picture processing disabled/);
+    assert.match(stored, /Voice note processing disabled/);
     const channelMedia = media.filter((item) => item.channel === channel);
     assert.ok(channelMedia.length > 0);
     assert.ok(channelMedia.every((item) => item.status === "screened" && item.storage_path === null));
   }
   assert.match(JSON.stringify(messages.filter((item) => item.channel === "human")), /CARD REMOVED/);
-  if (!process.env.LOCAL_AUDIO_TRANSCRIBER) assert.equal(downloads.some((url) => url.includes("MEDIA_AGENT")), false);
-  if (process.env.PRIVACY_FIXTURE_OCR === "true") {
-    assert.match(JSON.stringify(modelRequests), /Sample Product/);
-    for (const channel of ["agent", "human"]) {
-      assert.match(JSON.stringify(messages.filter((item) => item.channel === channel)), /Sensitive attachment blocked/);
-    }
-  }
+  assert.deepEqual(downloads, [], "Picture and voice attachments must not be looked up or downloaded");
   if (process.env.ADMIN_PASSWORD) {
     const { rows } = await db.query("SELECT id FROM conversations WHERE channel = 'human' LIMIT 1");
     const res = await fetch(`${base}/admin/api/conversations/${rows[0].id}/reply`, {

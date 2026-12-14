@@ -3,8 +3,7 @@ FROM node:22.23-alpine
 ENV NODE_ENV=production
 WORKDIR /app
 
-# OCR runs in the app container with English and Chinese recognition.
-RUN apk add --no-cache ffmpeg tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-chi_tra tesseract-ocr-data-chi_sim poppler-utils
+RUN apk add --no-cache poppler-utils
 
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force

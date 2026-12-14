@@ -159,12 +159,8 @@ jobs:
 
             run_root bash deploy/deploy.sh
             run_root docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec -T app sh -ec '
-              languages="$(tesseract --list-langs)"
-              for lang in eng chi_tra chi_sim; do
-                printf "%s\n" "$languages" | grep -Fxq "$lang"
-              done
               command -v pdftotext >/dev/null
-              echo "Local attachment readers and OCR languages are available."
+              echo "Local PDF text reader is available."
             '
 
             body="$(curl -fsS --retry 5 --retry-delay 3 "https://${DOMAIN}/health")"

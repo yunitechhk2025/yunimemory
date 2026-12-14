@@ -59,7 +59,7 @@ The deployment runs Express, the webhook worker, and the Baileys sessions in one
 
 Both Cloud API numbers and linked phones apply local text redaction. The human number archives screened content for staff. The agent number supplies screened text to the model. A staff reply typed in the dashboard is rejected if it contains detected card or ID details. Staff replies sent independently from WhatsApp are screened when their echoes reach Yuni Memory.
 
-[local-media.ts](src/local-media.ts) reads JPEG, PNG, and WebP through Tesseract using English, Traditional Chinese, and Simplified Chinese. Low-confidence OCR is discarded. Text PDFs can be read through Poppler, up to 20 pages. Scanned PDFs with no readable text, unsupported formats, failed scans, and files above 8 MiB receive a placeholder. An offline voice executable is optional. The archive keeps screened extracted text and the attachment status. Original file bytes stay in memory during screening.
+Pictures and voice notes are recorded as placeholders, with any caption screened as text. Yuni Memory does not download either attachment. [local-media.ts](src/local-media.ts) screens PDF text through Poppler, up to 20 pages. PDFs with no readable text, unsupported files, failed scans, and files above 8 MiB get a placeholder. Original PDF bytes stay in memory during screening.
 
 ## What the system stores and what the model sees
 
@@ -138,13 +138,11 @@ npm run dev
 
 For the mock flow, use disposable data, dummy credentials for both channels, and a fresh PostgreSQL database. Set `GRAPH_BASE_URL` and `LLM_BASE_URL` to `http://localhost:4010`, clear `GRAPH_API_VERSION`, and use an empty `LINKED_AUTH_DIR`. Run `npm run simulate` after starting the app. The simulator checks both channels, attachment screening, redelivery, and the text sent to a fake model. With a local admin password, it also verifies that a staff reply containing a card number is rejected.
 
-To enable voice notes, set `LOCAL_AUDIO_TRANSCRIBER` to a trusted offline executable inside the runtime. It reads original audio from stdin and returns plain UTF-8 text on stdout. Provide the executable and any model files in the deployed image or via a mount. Keep original audio and intermediate files in memory within the executable as well. Without it, voice notes get a placeholder without downloading the original.
-
 Before rolling this out to existing data, review historical webhooks, media, transcripts, logs, and backups under the applicable retention policy. This change leaves those records in place. WhatsApp and linked phones can retain the original messages in their own systems.
 
 ## Current gaps and failure boundaries
 
 - Recent conversation history is implemented. The older-turn summaries and permanent spoken preferences described in the workspace's Cursor rules have no schema or runtime path yet. The company facts section in [agent-system.md](prompts/agent-system.md) is a placeholder.
-- WhatsApp pictures and PDFs contribute screened text and captions. Picture interpretation beyond OCR and video understanding are unavailable. Drive PDF text uses the Google tool path.
+- Text PDFs contribute screened text and captions. Pictures, voice notes and video contribute metadata and screened captions when available. Drive PDF text uses the Google tool path.
 - Batch claims prevent automatic re-sends for an already claimed trigger. A process exit after a run claim can leave it in `running`. Briefs also claim before Graph sends and remove the claim on a caught send error. A process exit between claim and send can leave a brief recorded as sent. These are separate database and provider operations.
 - The boss tool registry selects the definitions offered to the model. The dispatcher uses a shared runner. Once a tool has been invoked, the route runner stops on failure to avoid repeating writes.

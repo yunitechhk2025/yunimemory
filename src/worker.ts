@@ -7,8 +7,7 @@ import { sendDueBriefs } from "./briefs.ts";
 import { config, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 import { ingestPendingEvents } from "./ingest.ts";
-import { canScreenMedia, MAX_LOCAL_MEDIA_BYTES, screenMedia } from "./local-media.ts";
-import { UNSCREENED_ATTACHMENT } from "./sensitive.ts";
+import { canScreenMedia, MAX_LOCAL_MEDIA_BYTES, screenMedia, unavailableMediaMessage } from "./local-media.ts";
 import { downloadMedia } from "./whatsapp.ts";
 
 const POLL_MS = 5000;
@@ -25,7 +24,7 @@ async function screenPendingMedia(): Promise<void> {
      ORDER BY md.id LIMIT 10`,
   );
   for (const row of rows) {
-    let screened = UNSCREENED_ATTACHMENT;
+    let screened = unavailableMediaMessage(row.kind);
     let retry = false;
     const channel = config.channels[row.channel as ChannelName];
     if (canScreenMedia(row.kind) && channel?.accessToken) {
@@ -66,10 +65,10 @@ export async function runWorker(): Promise<never> {
     workRequested = false;
     try {
       await ingestPendingEvents();
-      // Dots expire after ~25s. Refresh them before download and transcription, which can run longer.
+      // Dots expire after ~25s. Refresh them before PDF downloads and screening, which can run longer.
       await keepPendingAgentTyping();
       await screenPendingMedia();
-      // Transcription often runs longer than the indicator. Refresh first when the last one is old.
+      // Screening may run longer than the indicator. Refresh first when the last one is old.
       await keepPendingAgentTyping();
       await replyToAgentConversations();
       await sendDueBriefs();
