@@ -9,13 +9,13 @@ function cleanText(value: string): string {
   return value.replace(/\s+/g, " ").trim().slice(0, TEXT_LIMIT);
 }
 
-export async function listOpenTodos(limit = MATCH_LIMIT): Promise<{ items: TodoRow[]; total: number }> {
+export async function listOpenTodos(limit = MATCH_LIMIT, query = ""): Promise<{ items: TodoRow[]; total: number }> {
   const { rows } = await pool.query(
     `SELECT id::text AS id, text, (count(*) OVER ())::int AS total
-     FROM todos WHERE status = 'open'
+     FROM todos WHERE status = 'open' AND ($2 = '' OR strpos(lower(text), lower($2)) > 0)
      ORDER BY created_at, id
      LIMIT $1`,
-    [limit],
+    [limit, query],
   );
   if (rows.length === 0) return { items: [], total: 0 };
   return {
@@ -60,9 +60,10 @@ export async function addTodos(texts: string[]): Promise<TodoRow[]> {
   return added;
 }
 
-export async function listOpenTodoText(): Promise<string> {
-  const { items, total } = await listOpenTodos(50);
-  if (items.length === 0) return "No open to-dos.";
+export async function listOpenTodoText(query = ""): Promise<string> {
+  const keyword = query.trim();
+  const { items, total } = await listOpenTodos(50, keyword);
+  if (items.length === 0) return keyword ? "No open to-dos contain that keyword." : "No open to-dos.";
   const more = total > items.length ? `\n…and ${total - items.length} more` : "";
   return `${formatOpen(items)}${more}`;
 }

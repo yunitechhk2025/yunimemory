@@ -26,6 +26,7 @@ const CALENDAR = "https://www.googleapis.com/calendar/v3/calendars/primary";
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 const HK = "Asia/Hong_Kong";
 const TIMEOUT_MS = 30_000;
+const CALENDAR_DESCRIPTION_LIMIT = 2_500;
 const MAX_TEXT = 40_000;
 const MAX_SHEET_ROWS = 500;
 
@@ -412,42 +413,56 @@ function eventBound(value: string): CalWhen {
   return { dateTime: parsed.toISOString(), timeZone: HK };
 }
 
-function describeEvent(event: CalEvent): string {
+function describeEvent(event: CalEvent, includeId = true): string {
   const when = `${hkTime(event.start?.dateTime, event.start?.date)} – ${hkTime(event.end?.dateTime, event.end?.date)}`;
   const where = event.location ? ` @ ${event.location}` : "";
   const guests = event.attendees?.length ? ` · ${event.attendees.length} guests` : "";
-  return `${when} ${event.summary || "(no title)"}${where}${guests} id=${event.id}`;
+  const id = includeId ? ` id=${event.id}` : "";
+  return `${when} ${event.summary || "(no title)"}${where}${guests}${id}`;
 }
 
-async function calendarEvents(timeMin: string, timeMax: string, query: string): Promise<CalEvent[]> {
-  const params = new URLSearchParams({
-    singleEvents: "true", orderBy: "startTime", maxResults: "15", timeMin, timeMax,
-  });
-  if (query) params.set("q", query);
-  const result = (await google(`${CALENDAR}/events?${params}`)) as { items?: CalEvent[] };
-  return result.items ?? [];
-}
-
-/** Upcoming week, used by the admin test and as the default when the boss asks "what's on". */
+/** Upcoming week, used by the admin connection test. */
 export async function upcomingEvents(query = ""): Promise<string> {
-  const start = new Date();
-  const end = new Date(start.getTime() + 7 * 24 * 60 * 60 * 1000);
-  const items = await calendarEvents(start.toISOString(), end.toISOString(), query);
-  if (items.length === 0) return query ? `No events matching "${query}" in the next 7 days.` : "No events in the next 7 days.";
-  return items.map(describeEvent).join("\n");
+  return listEvents({ query, include_event_ids: true }, true);
 }
 
-async function listEvents(args: Record<string, unknown>): Promise<string> {
+async function listEvents(args: Record<string, unknown>, adminTest = false): Promise<string> {
   const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string).trim() : "");
   const query = text("query");
-  if (!text("time_min") && !text("time_max")) return upcomingEvents(query);
-  const min = text("time_min") ? eventBound(text("time_min")) : { dateTime: new Date().toISOString() };
-  const max = text("time_max")
-    ? eventBound(text("time_max"))
-    : { dateTime: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() };
-  const items = await calendarEvents(min.dateTime ?? `${min.date}T00:00:00+08:00`, max.dateTime ?? `${max.date}T00:00:00+08:00`, query);
-  if (items.length === 0) return "No events in that range.";
-  return items.map(describeEvent).join("\n");
+  const start = text("time_min");
+  const end = text("time_max");
+  const now = new Date();
+  const inOneWeek = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const min = start ? eventBound(start) : { dateTime: now.toISOString() };
+  const max = end ? eventBound(end) : { dateTime: inOneWeek.toISOString() };
+  const includeIds = args.include_event_ids === true;
+  const includeDetails = args.include_details === true;
+  const fields = ["summary", "location", "start(date,dateTime)", "end(date,dateTime)"];
+  if (includeIds) fields.push("id");
+  if (includeDetails || adminTest) fields.push("attendees(responseStatus)");
+  if (includeDetails) fields.push("description");
+  const params = new URLSearchParams({
+    singleEvents: "true",
+    orderBy: "startTime",
+    maxResults: "15",
+    timeMin: min.dateTime ?? `${min.date}T00:00:00+08:00`,
+    timeMax: max.dateTime ?? `${max.date}T00:00:00+08:00`,
+    fields: `nextPageToken,items(${fields.join(",")})`,
+  });
+  if (query) params.set("q", query);
+  const result = (await google(`${CALENDAR}/events?${params}`)) as { items?: CalEvent[]; nextPageToken?: string };
+  const lines = (result.items ?? []).map((event) => {
+    const summary = describeEvent(event, includeIds);
+    if (!includeDetails) return summary;
+    const description = event.description?.replace(/\s+/g, " ").trim();
+    if (!description) return summary;
+    const truncated = description.length > CALENDAR_DESCRIPTION_LIMIT ? "… (description shortened)" : "";
+    return `${summary}\nDescription: ${description.slice(0, CALENDAR_DESCRIPTION_LIMIT)}${truncated}`;
+  });
+  if (result.nextPageToken && !adminTest) lines.push("More events matched. Use a narrower date range or keyword to retrieve them.");
+  if (lines.length) return lines.join("\n");
+  if (start || end) return "No events in that range.";
+  return query ? `No events matching "${query}" in the next 7 days.` : "No events in the next 7 days.";
 }
 
 function eventId(value: unknown): string {
@@ -995,13 +1010,15 @@ export const GOOGLE_TOOLS = [
     type: "function",
     function: {
       name: "calendar_list_events",
-      description: "List the boss's Google Calendar events, in Hong Kong time. Defaults to the next 7 days. Returns titles, times and event ids.",
+      description: "List Google Calendar titles, times (Hong Kong) and locations. Defaults to the next 7 days.",
       parameters: {
         type: "object",
         properties: {
           time_min: { type: "string", description: "Range start, ISO 8601 with +08:00, or YYYY-MM-DD. Optional." },
           time_max: { type: "string", description: "Range end, same format. Optional." },
           query: { type: "string", description: "Optional keyword, e.g. a client or meeting name." },
+          include_event_ids: { type: "boolean", description: "Set true when finding an event to update or cancel." },
+          include_details: { type: "boolean", description: "Set true when asked for descriptions or guest counts. Use a narrow date range or keyword." },
         },
       },
     },
@@ -1028,7 +1045,7 @@ export const GOOGLE_TOOLS = [
     type: "function",
     function: {
       name: "calendar_update_event",
-      description: "Change the title, time or place of one event. Get event_id from calendar_list_events. If the event has guests, they are notified of the change.",
+      description: "Change the title, time or place of one event. Get event_id from calendar_list_events with include_event_ids=true. If the event has guests, they are notified of the change.",
       parameters: {
         type: "object",
         properties: {
@@ -1047,7 +1064,7 @@ export const GOOGLE_TOOLS = [
     type: "function",
     function: {
       name: "calendar_cancel_event",
-      description: "Cancel one calendar event by id. If it has guests, they are notified. If several events could match, list them and ask the boss before cancelling.",
+      description: "Cancel one calendar event by id from calendar_list_events with include_event_ids=true. If it has guests, they are notified. If several events could match, ask the boss before cancelling.",
       parameters: {
         type: "object",
         properties: { event_id: { type: "string" } },

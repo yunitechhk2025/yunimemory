@@ -59,8 +59,11 @@ const EXTRA_TOOLS = [
     type: "function",
     function: {
       name: "todo_list",
-      description: "List unfinished to-dos. Done items are omitted.",
-      parameters: { type: "object", properties: {} },
+      description: "List open to-dos. Omit query for a general list.",
+      parameters: {
+        type: "object",
+        properties: { query: { type: "string", description: "Optional literal keyword to find in open to-do text, ignoring case." } },
+      },
     },
   },
   {
@@ -304,7 +307,7 @@ export async function runBossTool(name: string, args: Record<string, unknown>): 
   const text = (key: string) => (typeof args[key] === "string" ? args[key] as string : "");
   switch (name) {
     case "todo_add": return addTodo(text("text"));
-    case "todo_list": return listOpenTodoText();
+    case "todo_list": return listOpenTodoText(text("query"));
     case "todo_complete": return completeTodo(args);
     case "save_meeting_notes": return saveMeetingNotes(args);
     case "linked_list_chats":
