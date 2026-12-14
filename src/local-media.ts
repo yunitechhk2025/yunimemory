@@ -8,8 +8,8 @@ export function canScreenMedia(kind: string): boolean {
 }
 
 export function unavailableMediaMessage(kind: string): string {
-  if (kind === "image") return "[Picture processing disabled]";
-  if (kind === "audio") return "[Voice note processing disabled]";
+  if (kind === "image") return "[Picture unavailable]";
+  if (kind === "audio") return "[Voice note unavailable]";
   return UNSCREENED_ATTACHMENT;
 }
 

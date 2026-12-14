@@ -7,6 +7,8 @@ import pg from "pg";
 const MOCK_PORT = 4010;
 const base = `http://localhost:${process.env.PORT || 3000}`;
 const sent: { phoneId: string; body: any }[] = [];
+const pictureBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==", "base64");
+const voiceRequests: string[] = [];
 const pictureCaption = "这张图片里面有什么？";
 const card = "4111 1111 1111 1111";
 const hkid = "A123456(3)";
@@ -25,19 +27,32 @@ function readBody(req: import("node:http").IncomingMessage): Promise<string> {
 const mock = createServer(async (req, res) => {
   const url = req.url ?? "";
   res.setHeader("content-type", "application/json");
-  if (url.endsWith("/chat/completions")) {
+  if (url.endsWith("/audio/transcriptions")) {
+    voiceRequests.push(await readBody(req));
+    res.end(JSON.stringify({ text: `Voice test CVV is 123` }));
+  } else if (url.endsWith("/chat/completions")) {
     const json = await readBody(req);
     modelRequests.push(json);
     const body = JSON.parse(json);
     const lastUser = [...body.messages].reverse().find((m: any) => m.role === "user");
-    res.end(JSON.stringify({ choices: [{ message: { content: `模拟回答：${lastUser?.content}` } }] }));
+    const text = Array.isArray(lastUser?.content)
+      ? lastUser.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join(" ")
+      : lastUser?.content;
+    res.end(JSON.stringify({ choices: [{ message: { content: `模拟回答：${text}` } }] }));
   } else if (req.method === "POST" && url.endsWith("/messages")) {
     const phoneId = url.split("/").at(-2)!;
     sent.push({ phoneId, body: JSON.parse(await readBody(req)) });
     res.end(JSON.stringify({ messaging_product: "whatsapp", messages: [{ id: `wamid.sent.${Date.now()}.${sent.length}` }] }));
   } else {
     downloads.push(url);
-    res.writeHead(404).end();
+    const image = url.includes("MEDIA_PICTURE");
+    const mime = image ? "image/png" : "audio/ogg";
+    if (url.startsWith("/download/")) {
+      res.setHeader("content-type", mime);
+      res.end(image ? pictureBytes : Buffer.from("OggS-local-test"));
+    } else {
+      res.end(JSON.stringify({ url: `http://localhost:${MOCK_PORT}/download/${url.split("/").at(-1)}`, mime_type: mime }));
+    }
   }
 }).listen(MOCK_PORT);
 
@@ -132,7 +147,7 @@ try {
   assert.match(pictureReplies[0].body.text.body, /这张图片里面有什么/);
   assert.equal(replies.filter((entry) => entry.body.to === textOnlyUser).length, 1);
   assert.equal(replies.some((entry) => entry.phoneId === humanPhone), false);
-  assert.equal(modelRequests.some((body) => body.includes("image_url") || body.includes("input_audio") || body.includes(card) || body.includes(hkid)), false);
+  assert.equal(modelRequests.some((body) => body.includes(card) || body.includes(hkid)), false);
 
   const events = (await db.query("SELECT channel, payload FROM webhook_events")).rows;
   const messages = (await db.query(
@@ -148,14 +163,18 @@ try {
     assert.equal(stored.includes(card), false);
     assert.equal(stored.includes(hkid), false);
     assert.match(stored, /ID REMOVED/);
-    assert.match(stored, /Picture processing disabled/);
-    assert.match(stored, /Voice note processing disabled/);
     const channelMedia = media.filter((item) => item.channel === channel);
     assert.ok(channelMedia.length > 0);
-    assert.ok(channelMedia.every((item) => item.status === "screened" && item.storage_path === null));
+    assert.ok(channelMedia.every((item) => item.status === "stored" && item.storage_path !== null));
   }
   assert.match(JSON.stringify(messages.filter((item) => item.channel === "human")), /CARD REMOVED/);
-  assert.deepEqual(downloads, [], "Picture and voice attachments must not be looked up or downloaded");
+  assert.ok(downloads.some((url) => url.startsWith("/download/MEDIA_PICTURE")));
+  assert.ok(modelRequests.some((body) => body.includes(`data:image/png;base64,${pictureBytes.toString("base64")}`)));
+  assert.ok(voiceRequests.length >= 2, "Both numbers should send a voice fixture for transcription");
+  assert.ok(voiceRequests.every((body) => body.includes("OggS-local-test")));
+  const transcripts = (await db.query("SELECT text FROM transcripts")).rows;
+  assert.ok(transcripts.length >= 2);
+  assert.ok(transcripts.every((row) => row.text === "Voice test CVV is [CARD DETAIL REMOVED]"));
   if (process.env.ADMIN_PASSWORD) {
     const { rows } = await db.query("SELECT id FROM conversations WHERE channel = 'human' LIMIT 1");
     const res = await fetch(`${base}/admin/api/conversations/${rows[0].id}/reply`, {

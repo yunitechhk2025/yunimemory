@@ -46,20 +46,20 @@ flowchart LR
     Admin --> Usage
 ```
 
-The deployment runs Express, the webhook worker, and the Baileys sessions in one Node.js process. [db.ts](src/db.ts) owns the shared PostgreSQL pool and startup schema application. PostgreSQL stores Cloud API and linked-phone records in separate tables. Baileys credentials and legacy media sit on disk. New attachments are screened in memory. PostgreSQL queries and the `ai_messages` view supply the model's conversation context.
+The deployment runs Express, the webhook worker, and the Baileys sessions in one Node.js process. [db.ts](src/db.ts) owns the shared PostgreSQL pool and startup schema application. PostgreSQL stores Cloud API and linked-phone records in separate tables. Baileys credentials and Cloud voice and picture files sit on disk. PDF text is screened in memory. PostgreSQL queries and the `ai_messages` view supply the model's conversation context.
 
 ## Cloud API lifecycle
 
 1. [server.ts](src/server.ts) applies [schema.sql](db/schema.sql), starts Express, then starts the linked-phone manager and worker. `GET /health` runs `SELECT 1`. `GET /webhook/:channel` handles Meta verification. The POST verifies the HMAC against the raw bytes, parses JSON, screens and allowlists fields, inserts the sanitized payload with its URL channel, returns HTTP 200, and wakes the worker.
 2. [ingest.ts](src/ingest.ts) processes up to 100 queued events per pass, in ID order. Each event is normalized in a transaction. The business phone number ID takes priority over the webhook URL for routing. The URL can serve as a fallback when its channel has no configured phone ID. Inbound customer messages, staff echoes, and delivery receipts have distinct processing paths. Failed transactions leave the event available for operator retry after its error is cleared.
 3. Once the transaction commits, [agent.ts](src/agent.ts) uses [whatsapp.ts](src/whatsapp.ts) to send the combined read-and-typing request and a separate 👌 reaction in parallel. Only newly inserted inbound messages on the configured agent number qualify. An in-memory per-recipient timer refreshes typing roughly every 20 seconds.
-4. [worker.ts](src/worker.ts) refreshes typing, screens attachments in memory for both numbers, answers agent batches, then checks due briefs. The loop wakes on demand or polls after five seconds. Graph download retries use a growing delay and stop at five attempts.
+4. [worker.ts](src/worker.ts) refreshes typing, downloads Cloud voice notes and images for both numbers, screens PDF text locally, answers agent batches, then checks due briefs. The loop wakes on demand or polls after five seconds. Graph download retries use a growing delay and stop at five attempts.
 5. The agent groups inbound messages after the latest claimed trigger for each qualifying conversation. It waits for pending attachment screening in that batch, then claims the latest inbound row via the unique `agent_runs.trigger_message_id`. Every claimed run advances the conversation watermark, including skipped and failed runs. A run outside the 24-hour window records a skip.
 6. The model sees the system prompt and the latest 20 rows from `ai_messages` by default, through the trigger row. It also gets up to 30 rows from the same contact's human conversation, bounded by the trigger's send time. `AGENT_HISTORY_LIMIT` and `AGENT_HUMAN_HISTORY_LIMIT` tune these limits. [plain-whatsapp.ts](src/plain-whatsapp.ts) cleans up the reply, which is capped at 4,096 characters. A model failure uses the configured fallback text. Successful Graph sends are recorded as outbound messages, with run status and diagnostics in `agent_runs`.
 
 Both Cloud API numbers and linked phones apply local text redaction. The human number archives screened content for staff. The agent number supplies screened text to the model. A staff reply typed in the dashboard is rejected if it contains detected card or ID details. Staff replies sent independently from WhatsApp are screened when their echoes reach Yuni Memory.
 
-Pictures and voice notes are recorded as placeholders, with any caption screened as text. Yuni Memory does not download either attachment. [local-media.ts](src/local-media.ts) screens PDF text through Poppler, up to 20 pages. PDFs with no readable text, unsupported files, failed scans, and files above 8 MiB get a placeholder. Original PDF bytes stay in memory during screening.
+Cloud voice notes and images are archived for both numbers. Configured transcription sends audio to Gemini or a Whisper-compatible API. The agent can send up to three recent JPEG, PNG, or WebP pictures up to 5 MiB each to a vision-capable chat route. The code screens captions and returned transcripts as text. Linked-phone voice transcription also uses the configured route. [local-media.ts](src/local-media.ts) continues to screen PDF text through Poppler, up to 20 pages. PDFs with no readable text, unsupported files, failed scans, and files above 8 MiB get a placeholder.
 
 ## What the system stores and what the model sees
 
@@ -86,7 +86,7 @@ flowchart LR
 | `webhook_events` | Sanitized JSONB inbox, URL channel, processing time and error. Retrying clears the error. Message and receipt uniqueness constrain duplicate effects. |
 | `contacts`, `conversations`, `messages` | Contact is unique by WhatsApp ID. A conversation is unique by business phone number ID and contact. Cloud messages dedupe globally by WhatsApp message ID. Messages retain direction, sender type, source, quote reference, and sanitized JSON. |
 | `message_status_events` | Delivery history dedupes by WhatsApp message ID, status, and occurrence time. Receipts may arrive independently of the stored message. |
-| `media`, `transcripts`, `ai_messages` | One Cloud media row per message and one transcript per media/model. The view selects the latest transcript and falls back to body, caption, or button text. Newly screened attachments add safe text or a placeholder to the message body. The original binary is discarded. |
+| `media`, `transcripts`, `ai_messages` | One Cloud media row per message and one transcript per media/model. The view selects the latest transcript and falls back to body, caption, or button text. Screened PDFs add text or a placeholder to the message body. Cloud voice and picture originals are retained in the media archive. |
 | `agent_runs` | One run per batch trigger with prompt, reply, status, error, latency, usage, and optional reply-message link. |
 | `linked_sessions`, `linked_chats`, `linked_messages`, `linked_jid_aliases` | Chats are keyed by session and JID. Linked messages dedupe by session and WhatsApp message ID. The numeric chat ID is used by admin and boss tools. JID aliases are session-scoped. Screened attachment text lives on linked message rows. |
 | `linked_logout_alerts` | Durable pending/sent tracking, with one pending alert per linked session. The sending path reconciles pending rows with saved registration state at startup. |
@@ -136,13 +136,13 @@ docker compose up -d db
 npm run dev
 ```
 
-For the mock flow, use disposable data, dummy credentials for both channels, and a fresh PostgreSQL database. Set `GRAPH_BASE_URL` and `LLM_BASE_URL` to `http://localhost:4010`, clear `GRAPH_API_VERSION`, and use an empty `LINKED_AUTH_DIR`. Run `npm run simulate` after starting the app. The simulator checks both channels, attachment screening, redelivery, and the text sent to a fake model. With a local admin password, it also verifies that a staff reply containing a card number is rejected.
+For the mock flow, use disposable data, dummy credentials for both channels, and a fresh PostgreSQL database. Set `GRAPH_BASE_URL` and `LLM_BASE_URL` to `http://localhost:4010`, clear `GRAPH_API_VERSION`, and use an empty `LINKED_AUTH_DIR`. Run `npm run simulate` after starting the app. The simulator checks both channels, attachment screening, redelivery, and the text sent to a fake model. With a local admin password and dummy transcription settings, it also verifies that a staff reply containing a card number is rejected.
 
 Before rolling this out to existing data, review historical webhooks, media, transcripts, logs, and backups under the applicable retention policy. This change leaves those records in place. WhatsApp and linked phones can retain the original messages in their own systems.
 
 ## Current gaps and failure boundaries
 
 - Recent conversation history is implemented. The older-turn summaries and permanent spoken preferences described in the workspace's Cursor rules have no schema or runtime path yet. The company facts section in [agent-system.md](prompts/agent-system.md) is a placeholder.
-- Text PDFs contribute screened text and captions. Pictures, voice notes and video contribute metadata and screened captions when available. Drive PDF text uses the Google tool path.
+- Text PDFs contribute screened text. The human number archives pictures, and the agent number can read them through a vision model. Video understanding is outside the current scope. Drive PDF text uses the Google tool path.
 - Batch claims prevent automatic re-sends for an already claimed trigger. A process exit after a run claim can leave it in `running`. Briefs also claim before Graph sends and remove the claim on a caught send error. A process exit between claim and send can leave a brief recorded as sent. These are separate database and provider operations.
 - The boss tool registry selects the definitions offered to the model. The dispatcher uses a shared runner. Once a tool has been invoked, the route runner stops on failure to avoid repeating writes.

@@ -57,6 +57,12 @@ export const config = {
   linkedAuthDir: process.env.LINKED_AUTH_DIR || "./data/linked-auth",
   /** Empty disables the /admin viewer entirely. */
   adminPassword: process.env.ADMIN_PASSWORD || "",
+  transcribe: {
+    baseUrl: (process.env.TRANSCRIBE_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, ""),
+    apiKey: process.env.TRANSCRIBE_API_KEY || "",
+    model: process.env.TRANSCRIBE_MODEL || "whisper-1",
+    maxAttempts: 3,
+  },
   agent: {
     baseUrl: (process.env.LLM_BASE_URL || "").replace(/\/$/, ""),
     apiKey: process.env.LLM_API_KEY || "",

@@ -30,6 +30,7 @@ import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import { sendLinkedPhoneLogoutMail } from "./google.ts";
 import { canScreenMedia, MAX_LOCAL_MEDIA_BYTES, screenMedia, unavailableMediaMessage } from "./local-media.ts";
+import { transcribeAudio, transcriptionEnabled } from "./transcribe.ts";
 import { redactSensitive, UNSCREENED_ATTACHMENT } from "./sensitive.ts";
 
 type Phase = "connecting" | "qr" | "open" | "close";
@@ -409,7 +410,7 @@ function startMediaDownloads(session: Session, sock: WASocket, messages: WAMessa
     const chatJid = msg.key.remoteJid;
     if (!waId || !chatJid || ignoredJid(chatJid)) continue;
     const media = linkedMedia(extractMessageContent(msg.message) ?? undefined);
-    if (!media || !canScreenMedia(media.kind)) continue;
+    if (!media || !(canScreenMedia(media.kind) || media.kind === "audio")) continue;
     const key = downloadKey(session.id, waId);
     if (pendingDownloads.has(key)) continue;
     ready ??= sock.refreshMediaConn().then(() => undefined, () => undefined);
@@ -1082,6 +1083,7 @@ async function readLinkedMedia(
   media: { kind: string; mime: string | null },
 ): Promise<string> {
   try {
+    if (media.kind === "audio" && !(await transcriptionEnabled())) return unavailableMediaMessage(media.kind);
     const stream = await sock.downloadMediaMessage(msg, "stream", {}, mediaContext(sock, sessionId));
     const timeout = setTimeout(() => stream.destroy(), 30_000);
     try {
@@ -1092,7 +1094,12 @@ async function readLinkedMedia(
         if (bytes > MAX_LOCAL_MEDIA_BYTES) return UNSCREENED_ATTACHMENT;
         chunks.push(chunk);
       }
-      return await screenMedia(media.kind, media.mime, Buffer.concat(chunks, bytes));
+      const data = Buffer.concat(chunks, bytes);
+      if (media.kind === "audio") {
+        const result = await transcribeAudio({ data, mime: media.mime, filename: "voice.ogg" });
+        return "[Voice transcript]\n" + result.text;
+      }
+      return await screenMedia(media.kind, media.mime, data);
     } finally {
       clearTimeout(timeout);
     }

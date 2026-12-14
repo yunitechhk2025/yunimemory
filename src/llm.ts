@@ -9,9 +9,12 @@ const TIMEOUT_MS = 60_000;
 
 export const GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
 
+export type ImagePart = { type: "image_url"; image_url: { url: string } };
+type ChatContentPart = { type: "text"; text: string } | ImagePart;
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
+  content: string | ChatContentPart[] | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
 }
@@ -142,10 +145,13 @@ export async function listRoutes(): Promise<ListedRoute[]> {
 export async function completeChat(
   messages: ChatMessage[],
   tools?: Tools,
+  textFallback?: ChatMessage[],
 ): Promise<{ text: string; model: string; messages: ChatMessage[]; usage: ModelUsage }> {
   const routes = await enabledRoutes();
-  if (routes.length === 0) throw new Error("No enabled chat model.");
+  if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
   const errors: string[] = [];
+  // Give every route a chance to read the picture before replying from text alone.
+  const inputs = textFallback ? [messages, textFallback] : [messages];
   let toolInvoked = false;
   const activeTools = tools ? {
     definitions: tools.definitions,
@@ -153,14 +159,15 @@ export async function completeChat(
       toolInvoked = true;
       return tools.run(name, args);
     },
-  } : undefined;
-  for (const route of routes) {
+  } : tools;
+  const attempts = inputs.flatMap((input) => routes.map((route) => ({ input, route })));
+  for (const { input, route } of attempts) {
     try {
       if (!activeTools) {
-        const one = await callOne(route, messages);
-        return { text: one.text, model: route.model, messages, usage: one.usage };
+        const one = await callOne(route, input);
+        return { text: one.text, model: route.model, messages: input, usage: one.usage };
       }
-      const exchange = [...messages];
+      const exchange = [...input];
       const ran = await runWithTools(route, exchange, activeTools);
       return { text: ran.text, model: route.model, messages: exchange, usage: ran.usage };
     } catch (err) {
@@ -234,13 +241,67 @@ async function geminiOrSavedRoute(id?: number): Promise<Route | null> {
     baseUrl: String(row.base_url).replace(/\/$/, ""),
     apiKey: row.api_key as string,
   }));
-  return routes[0] ?? null;
+  const directGemini = id == null && config.agent.baseUrl === GEMINI_OPENAI_BASE && config.agent.apiKey
+    ? config.agent
+    : null;
+  return routes[0] ?? directGemini;
 }
 
 function publicError(err: unknown, secret: string): string {
   let message = err instanceof Error ? err.message : String(err);
   if (secret) message = message.split(secret).join("••••");
   return message.slice(0, 300);
+}
+
+/** First enabled Gemini route's model, or null when voice notes should not use Gemini. */
+export async function enabledGeminiModel(): Promise<string | null> {
+  const route = await geminiOrSavedRoute();
+  return route?.model ?? null;
+}
+
+const TRANSCRIBE_PROMPT =
+  "Transcribe this audio verbatim. Write exactly what is spoken. " +
+  "If the speaker uses Cantonese (廣東話), keep the Cantonese wording as spoken. " +
+  "Do not translate it into Mandarin (普通話) or any other language. " +
+  "Do not add a translation, summary, labels, or commentary. Return only the transcript.";
+
+/**
+ * Official OpenAI-compatible audio input: chat/completions with input_audio.
+ * Documented formats are wav and mp3.
+ * https://ai.google.dev/gemini-api/docs/openai
+ */
+export async function transcribeWithGemini(
+  audio: Buffer,
+  format: "wav" | "mp3",
+): Promise<{ text: string; model: string; usage: ModelUsage }> {
+  const route = await geminiOrSavedRoute();
+  if (!route) throw new Error("No enabled Gemini route");
+  const res = await fetch(`${route.baseUrl}/chat/completions`, {
+    method: "POST",
+    redirect: "error",
+    headers: { Authorization: `Bearer ${route.apiKey}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      model: route.model,
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: TRANSCRIBE_PROMPT },
+          { type: "input_audio", input_audio: { data: audio.toString("base64"), format } },
+        ],
+      }],
+    }),
+    signal: AbortSignal.timeout(120_000),
+  });
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error(`Gemini transcription failed with HTTP ${res.status}`);
+  }
+  const result = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
+  const usage = readModelUsage(result);
+  await recordModelUsage({ kind: "transcription", model: route.model, usage });
+  const text = messageText(result.choices?.[0]?.message?.content);
+  if (!text) throw new Error("Transcription response had no text");
+  return { text, model: route.model, usage };
 }
 
 function messageText(content: unknown): string {
@@ -361,7 +422,9 @@ async function request(
       model: route.model,
       messages: messages.map((message) => ({
         ...message,
-        content: message.content === null ? null : redactSensitive(messageText(message.content)),
+        content: Array.isArray(message.content)
+          ? message.content.map((part) => part.type === "text" ? { ...part, text: redactSensitive(part.text) } : part)
+          : message.content === null ? null : redactSensitive(messageText(message.content)),
         ...(message.tool_calls ? { tool_calls: message.tool_calls.map((call) => ({
           ...call,
           function: {
