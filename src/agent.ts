@@ -1,9 +1,11 @@
 // Answers users on the agent WhatsApp number with an LLM.
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { config, type ChannelConfig } from "./config.ts";
 import { pool } from "./db.ts";
 import { BOSS_EXTRA_INSTRUCTIONS, CLARIFY_INSTRUCTIONS, LINKED_CHAT_INSTRUCTIONS, bossTimeLine, bossToolSet } from "./boss-tools.ts";
 import { googleConnected } from "./google.ts";
-import { completeChat, type ChatMessage, type Tools } from "./llm.ts";
+import { completeChat, type ChatMessage, type ImagePart, type Tools } from "./llm.ts";
 import { plainWhatsApp } from "./plain-whatsapp.ts";
 import { transcriptionEnabled } from "./transcribe.ts";
 import { markReadWithTyping, sendReaction, sendText } from "./whatsapp.ts";
@@ -11,6 +13,10 @@ import { markReadWithTyping, sendReaction, sendText } from "./whatsapp.ts";
 const ACK_EMOJI = "👌";
 const WHATSAPP_TEXT_LIMIT = 4096;
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_PROMPT_IMAGES = 3;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const IMAGE_UNAVAILABLE = "[用户发送了一张图片，暂时无法读取图片内容]";
 // WhatsApp drops the typing indicator after about 25 seconds.
 const TYPING_REFRESH_MS = 20_000;
 // Older than this, send again before a long wait instead of hoping the interval lands in time.
@@ -25,37 +31,97 @@ const TYPE_LABELS: Record<string, string> = {
   location: "一个位置",
 };
 
-/** True while a voice note in the batch is still being downloaded or transcribed. */
-async function audioStillProcessing(conversationId: string, afterId: string, transcribing: boolean): Promise<boolean> {
+/** True while a picture or voice note in this batch is still being prepared. */
+async function mediaStillProcessing(run: {
+  conversationId: string;
+  afterId: string;
+  triggerMessageId: string;
+  transcribing: boolean;
+}): Promise<boolean> {
   const { rowCount } = await pool.query(
     `SELECT 1 FROM messages m JOIN media md ON md.message_id = m.id
-     WHERE m.conversation_id = $1 AND m.direction = 'inbound' AND m.id > $2 AND md.kind = 'audio'
+     WHERE m.conversation_id = $1 AND m.direction = 'inbound' AND m.id > $2 AND m.id <= $3
+       AND md.kind IN ('audio', 'image')
        AND (md.status = 'pending'
-            OR (md.status = 'stored' AND $3 AND md.transcribe_attempts < $4
+            OR (md.kind = 'audio' AND md.status = 'stored' AND $4 AND md.transcribe_attempts < $5
                 AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.media_id = md.id)))
      LIMIT 1`,
-    [conversationId, afterId, transcribing, config.transcribe.maxAttempts],
+    [run.conversationId, run.afterId, run.triggerMessageId, run.transcribing, config.transcribe.maxAttempts],
   );
   return (rowCount ?? 0) > 0;
 }
 
+interface PromptRow {
+  message_id: string;
+  direction: "inbound" | "outbound";
+  type: string;
+  content: string | null;
+  storage_path: string | null;
+  mime_type: string | null;
+  size_bytes: string | null;
+}
+
+async function readPromptImage(row: PromptRow): Promise<ImagePart | null> {
+  const mime = row.mime_type?.split(";")[0].trim().toLowerCase() ?? "";
+  const size = Number(row.size_bytes);
+  if (!row.storage_path || !IMAGE_MIME_TYPES.has(mime) || size <= 0 || size > MAX_IMAGE_BYTES) return null;
+  try {
+    const data = await readFile(path.join(config.mediaDir, row.storage_path));
+    if (data.length !== size) return null;
+    return { type: "image_url", image_url: { url: `data:${mime};base64,${data.toString("base64")}` } };
+  } catch (err) {
+    console.error(`Could not read image for message ${row.message_id}:`, err instanceof Error ? err.name : String(err));
+    return null;
+  }
+}
+
 async function buildPrompt(conversationId: string, upToMessageId: string): Promise<ChatMessage[]> {
-  const { rows } = await pool.query(
-    `SELECT direction, type, content FROM ai_messages
-     WHERE conversation_id = $1 AND message_id <= $2
-     ORDER BY sent_at DESC, message_id DESC LIMIT $3`,
+  const { rows } = await pool.query<PromptRow>(
+    `SELECT a.message_id, a.direction, a.type, a.content, md.storage_path, md.mime_type, md.size_bytes
+     FROM ai_messages a
+     LEFT JOIN media md ON md.message_id = a.message_id AND md.kind = 'image' AND md.status = 'stored'
+     WHERE a.conversation_id = $1 AND a.message_id <= $2
+     ORDER BY a.sent_at DESC, a.message_id DESC LIMIT $3`,
     [conversationId, upToMessageId, config.agent.historyLimit],
   );
-  const history: ChatMessage[] = rows.reverse().map((row) => ({
-    role: row.direction === "inbound" ? "user" : "assistant",
-    content: row.content ?? `[用户发送了${TYPE_LABELS[row.type] ?? "一条消息"}，暂时无法读取内容]`,
-  }));
+  const history: ChatMessage[] = [];
+  let images = 0;
+  for (const row of rows) {
+    const role = row.direction === "inbound" ? "user" : "assistant";
+    if (role === "user" && row.type === "image") {
+      const image = images < MAX_PROMPT_IMAGES ? await readPromptImage(row) : null;
+      if (image) {
+        images += 1;
+        history.push({
+          role,
+          content: [{ type: "text", text: row.content ?? "[用户发送了一张图片]" }, image],
+        });
+      } else {
+        history.push({ role, content: row.content ? `${row.content}\n${IMAGE_UNAVAILABLE}` : IMAGE_UNAVAILABLE });
+      }
+    } else {
+      history.push({
+        role,
+        content: row.content ?? `[用户发送了${TYPE_LABELS[row.type] ?? "一条消息"}，暂时无法读取内容]`,
+      });
+    }
+  }
   const staffChat = await humanChannelContext(conversationId, upToMessageId);
   return [
     { role: "system", content: config.agent.systemPrompt },
     ...(staffChat ? [{ role: "system" as const, content: staffChat }] : []),
-    ...history,
+    ...history.reverse(),
   ];
+}
+
+function textPrompt(prompt: ChatMessage[], pictureMarker: string): ChatMessage[] {
+  return prompt.map((message) => {
+    if (!Array.isArray(message.content)) return message;
+    return {
+      ...message,
+      content: message.content.map((part) => part.type === "text" ? part.text : pictureMarker).join("\n"),
+    };
+  });
 }
 
 /** The same customer's recent chat with staff on the human number, as background for the agent. */
@@ -306,15 +372,15 @@ async function answer(run: {
   // 👌 and the first typing indicator were sent when this message was stored.
   // Hold the refresher through download, transcription, the model, and tool rounds.
   beginTyping(run.waId, run.waMessageId);
-  // Voice still downloading or transcribing: leave the refresher running for the next tick.
-  let waitingOnAudio = false;
+  // Keep typing while pictures or voice notes are being prepared.
+  let waitingOnMedia = false;
   try {
-    waitingOnAudio = await audioStillProcessing(run.conversationId, run.afterId, run.transcribing);
+    waitingOnMedia = await mediaStillProcessing(run);
   } catch (err) {
     endTyping(run.waId);
     throw err;
   }
-  if (waitingOnAudio) {
+  if (waitingOnMedia) {
     keepTyping(run.waId, run.waMessageId, true);
     return;
   }
@@ -356,7 +422,10 @@ async function answer(run: {
     let outputTokens: number | null = null;
     let usageCaptured = false;
     try {
-      const result = await completeChat(prompt, boss?.tools);
+      const fallbackPrompt = prompt.some((message) => Array.isArray(message.content))
+        ? textPrompt(prompt, IMAGE_UNAVAILABLE)
+        : undefined;
+      const result = await completeChat(prompt, boss?.tools, fallbackPrompt);
       reply = result.text;
       usedModel = result.model;
       prompt = result.messages;
@@ -370,6 +439,7 @@ async function answer(run: {
     }
     // * and # look like raw markdown on WhatsApp. A # inside a URL stays.
     reply = plainWhatsApp(reply).slice(0, WHATSAPP_TEXT_LIMIT);
+    const loggedPrompt = JSON.stringify(textPrompt(prompt, "[图片已提供给模型]"));
 
     try {
       // Clear the dots before the message so WhatsApp shows the reply in their place.
@@ -391,7 +461,7 @@ async function answer(run: {
          SET status = $2, model = $3, input = $4, output = $5, reply_message_id = $6, error = $7,
              latency_ms = $8, input_tokens = $9, output_tokens = $10, usage_captured = $11, finished_at = now()
          WHERE id = $1`,
-        [runId, llmError ? "failed" : "replied", usedModel, JSON.stringify(prompt), reply,
+        [runId, llmError ? "failed" : "replied", usedModel, loggedPrompt, reply,
          saved.rows[0]?.id ?? null, llmError, Date.now() - started, inputTokens, outputTokens, usageCaptured],
       );
     } catch (err) {
@@ -400,7 +470,7 @@ async function answer(run: {
          SET status = 'failed', model = $2, input = $3, output = $4, error = $5, latency_ms = $6,
              input_tokens = $7, output_tokens = $8, usage_captured = $9, finished_at = now()
          WHERE id = $1`,
-        [runId, usedModel, JSON.stringify(prompt), reply, String(err), Date.now() - started,
+        [runId, usedModel, loggedPrompt, reply, String(err), Date.now() - started,
          inputTokens, outputTokens, usageCaptured],
       );
       console.error(`agent run ${runId} could not send reply:`, err);

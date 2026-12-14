@@ -8,9 +8,12 @@ const TIMEOUT_MS = 60_000;
 
 export const GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
 
+export type ImagePart = { type: "image_url"; image_url: { url: string } };
+type ChatContentPart = { type: "text"; text: string } | ImagePart;
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
+  content: string | ChatContentPart[] | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
 }
@@ -141,22 +144,36 @@ export async function listRoutes(): Promise<ListedRoute[]> {
 export async function completeChat(
   messages: ChatMessage[],
   tools?: Tools,
+  textFallback?: ChatMessage[],
 ): Promise<{ text: string; model: string; messages: ChatMessage[]; usage: ModelUsage }> {
   const routes = await enabledRoutes();
   if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
   const errors: string[] = [];
-  for (const route of routes) {
+  // Give every route a chance to read the picture before replying from text alone.
+  const inputs = textFallback ? [messages, textFallback] : [messages];
+  let toolInvoked = false;
+  const activeTools = tools && textFallback ? {
+    definitions: tools.definitions,
+    run: (name: string, args: Record<string, unknown>) => {
+      toolInvoked = true;
+      return tools.run(name, args);
+    },
+  } : tools;
+  const attempts = inputs.flatMap((input) => routes.map((route) => ({ input, route })));
+  for (const { input, route } of attempts) {
     try {
-      if (!tools) {
-        const one = await callOne(route, messages);
-        return { text: one.text, model: route.model, messages, usage: one.usage };
+      if (!activeTools) {
+        const one = await callOne(route, input);
+        return { text: one.text, model: route.model, messages: input, usage: one.usage };
       }
-      const exchange = [...messages];
-      const ran = await runWithTools(route, exchange, tools);
+      const exchange = [...input];
+      const ran = await runWithTools(route, exchange, activeTools);
       return { text: ran.text, model: route.model, messages: exchange, usage: ran.usage };
     } catch (err) {
       errors.push(`${route.model}: ${err instanceof Error ? err.message : String(err)}`);
       console.error(`LLM ${route.model} failed:`, err);
+      // A boss tool may already have written to Google or Postgres.
+      if (toolInvoked) break;
     }
   }
   throw new Error(errors.join(" | "));
@@ -404,7 +421,14 @@ async function request(
     }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) {
+    // Some providers quote rejected input in error bodies, including image data URLs.
+    if (messages.some((message) => Array.isArray(message.content) && message.content.some((part) => part.type === "image_url"))) {
+      await res.body?.cancel();
+      throw new Error(`HTTP ${res.status} on a request with an image`);
+    }
+    throw new Error(`HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
+  }
   const result = (await res.json()) as { choices?: { message?: ChatMessage }[] };
   const usage = readModelUsage(result);
   await recordModelUsage({ kind: "chat", model: route.model, usage });
