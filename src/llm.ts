@@ -1,6 +1,7 @@
 // Tries configured models in priority order. The env LLM_* model joins that order
 // via app_settings.llm_env_priority (default 1000, so it stays last until dragged).
 import { config } from "./config.ts";
+import { estimatePromptTokens, estimateTextTokens, fitTextTokens } from "./context-budget.ts";
 import { pool } from "./db.ts";
 import { redactSensitive } from "./sensitive.ts";
 import { addUsage, readModelUsage, recordModelUsage, type ModelUsage } from "./usage.ts";
@@ -146,6 +147,7 @@ export async function completeChat(
   messages: ChatMessage[],
   tools?: Tools,
   textFallback?: ChatMessage[],
+  contextWindowTokens?: number,
 ): Promise<{ text: string; model: string; messages: ChatMessage[]; usage: ModelUsage }> {
   const routes = await enabledRoutes();
   if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
@@ -168,7 +170,7 @@ export async function completeChat(
         return { text: one.text, model: route.model, messages: input, usage: one.usage };
       }
       const exchange = [...input];
-      const ran = await runWithTools(route, exchange, activeTools);
+      const ran = await runWithTools(route, exchange, activeTools, contextWindowTokens);
       return { text: ran.text, model: route.model, messages: exchange, usage: ran.usage };
     } catch (err) {
       errors.push(`${route.model}: ${err instanceof Error ? err.message : String(err)}`);
@@ -178,6 +180,24 @@ export async function completeChat(
     }
   }
   throw new Error(errors.join(" | "));
+}
+
+export function estimateChatInput(messages: ChatMessage[], tools?: Tools): number {
+  return estimatePromptTokens(messages, tools ? [...tools.definitions, ASK_TOOL] : undefined);
+}
+
+export async function compactChatHistory(messages: ChatMessage[], signal: AbortSignal): Promise<string> {
+  for (const route of await enabledRoutes()) {
+    if (signal.aborted) break;
+    try {
+      const { message, finishReason } = await request(route, messages, undefined, undefined, signal);
+      const text = messageText(message.content).trim();
+      if (text && !message.tool_calls?.length && finishReason !== "length" && finishReason !== "max_tokens") return text;
+    } catch {
+      // Try the next configured route within the shared compaction deadline.
+    }
+  }
+  throw new Error("Conversation compaction did not complete");
 }
 
 /** One short completion on a saved route. The API key stays in the database. */
@@ -350,11 +370,30 @@ async function callOne(route: Route, messages: ChatMessage[]): Promise<{ text: s
   return { text: content, usage: turn.usage };
 }
 
-async function runWithTools(route: Route, exchange: ChatMessage[], tools: Tools): Promise<{ text: string; usage: ModelUsage }> {
+function budgetToolResults(messages: ChatMessage[], definitions: object[], window?: number): ChatMessage[] {
+  if (!window) return messages;
+  const maxInput = Math.floor(window * 0.85);
+  if (estimatePromptTokens(messages, definitions) <= maxInput) return messages;
+  const bounded = messages.map((message) =>
+    message.role === "tool" ? { ...message, content: "[Earlier tool result shortened]" } : message);
+  let remaining = Math.max(0, maxInput - estimatePromptTokens(bounded, definitions));
+  for (let i = bounded.length - 1; i >= 0 && remaining > 0; i--) {
+    if (messages[i].role !== "tool") continue;
+    const content = fitTextTokens(messageText(messages[i].content), remaining);
+    if (!content) break;
+    bounded[i].content = content;
+    remaining -= estimateTextTokens(content);
+  }
+  return bounded;
+}
+
+async function runWithTools(
+  route: Route, exchange: ChatMessage[], tools: Tools, contextWindowTokens?: number,
+): Promise<{ text: string; usage: ModelUsage }> {
   let usage: ModelUsage | null = null;
   const definitions = [...tools.definitions, ASK_TOOL];
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const turn = await request(route, exchange, definitions);
+    const turn = await request(route, budgetToolResults(exchange, definitions, contextWindowTokens), definitions);
     usage = addUsage(usage, turn.usage);
     const calls = turn.message.tool_calls ?? [];
     if (calls.length === 0) {
@@ -373,7 +412,7 @@ async function runWithTools(route: Route, exchange: ChatMessage[], tools: Tools)
       exchange.push({ role: "tool", tool_call_id: call.id, content: await runTool(tools, call) });
     }
   }
-  const last = await request(route, exchange, tools.definitions, "none");
+  const last = await request(route, budgetToolResults(exchange, tools.definitions, contextWindowTokens), tools.definitions, "none");
   usage = addUsage(usage, last.usage);
   const content = messageText(last.message.content);
   if (!content) throw new Error("response had no content after tool calls");
@@ -413,7 +452,8 @@ async function request(
   messages: ChatMessage[],
   tools?: object[],
   toolChoice?: "none",
-): Promise<{ message: ChatMessage; usage: ModelUsage }> {
+  signal?: AbortSignal,
+): Promise<{ message: ChatMessage; usage: ModelUsage; finishReason?: string }> {
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
     method: "POST",
     redirect: "error",
@@ -436,18 +476,18 @@ async function request(
       ...(tools?.length ? { tools } : {}),
       ...(tools?.length && toolChoice ? { tool_choice: toolChoice } : {}),
     }),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: signal ?? AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) {
     await res.body?.cancel();
     throw new Error(`Chat request failed with HTTP ${res.status}`);
   }
-  const result = (await res.json()) as { choices?: { message?: ChatMessage }[] };
+  const result = (await res.json()) as { choices?: { message?: ChatMessage; finish_reason?: string }[] };
   const usage = readModelUsage(result);
   await recordModelUsage({ kind: "chat", model: route.model, usage });
   const message = result.choices?.[0]?.message;
   if (!message) throw new Error("response had no message");
-  return { message: { ...message, role: "assistant" }, usage };
+  return { message: { ...message, role: "assistant" }, usage, finishReason: result.choices?.[0]?.finish_reason };
 }
 
 function hint(key: string): string {

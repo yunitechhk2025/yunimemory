@@ -41,6 +41,14 @@ function systemPrompt(): string {
   }
 }
 
+function contextWindowTokens(): number {
+  const value = Number(process.env.AGENT_CONTEXT_WINDOW_TOKENS || 32_768);
+  if (!Number.isSafeInteger(value) || value < 8192 || value > 2_000_000) {
+    throw new Error("AGENT_CONTEXT_WINDOW_TOKENS must be an integer between 8192 and 2000000");
+  }
+  return value;
+}
+
 const graphBase = (process.env.GRAPH_BASE_URL || "https://graph.facebook.com").replace(/\/$/, "");
 const graphVersion = process.env.GRAPH_API_VERSION;
 
@@ -68,7 +76,7 @@ export const config = {
     apiKey: process.env.LLM_API_KEY || "",
     model: process.env.LLM_MODEL || "qwen-plus",
     systemPrompt: systemPrompt(),
-    historyLimit: Number(process.env.AGENT_HISTORY_LIMIT || 20),
+    contextWindowTokens: contextWindowTokens(),
     /** Messages from the same customer's human-number chat given as background; 0 disables. */
     humanHistoryLimit: Number(process.env.AGENT_HUMAN_HISTORY_LIMIT || 30),
     fallbackReply: process.env.AGENT_FALLBACK_REPLY || "抱歉，我暂时无法回答，请稍后再试。",

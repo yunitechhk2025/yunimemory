@@ -2,6 +2,8 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { config, type ChannelConfig } from "./config.ts";
+import { estimateTextTokens } from "./context-budget.ts";
+import { buildConversationPrompt, type HistoryRow } from "./conversation-history.ts";
 import { pool } from "./db.ts";
 import { BOSS_EXTRA_INSTRUCTIONS, CLARIFY_INSTRUCTIONS, LINKED_CHAT_INSTRUCTIONS, bossTimeLine, bossToolSet } from "./boss-tools.ts";
 import { googleConnected } from "./google.ts";
@@ -14,7 +16,6 @@ import { markReadWithTyping, sendReaction, sendText } from "./whatsapp.ts";
 const ACK_EMOJI = "👌";
 const WHATSAPP_TEXT_LIMIT = 4096;
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
-const MAX_PROMPT_IMAGES = 3;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const IMAGE_UNAVAILABLE = "[用户发送了一张图片，暂时无法读取图片内容]";
@@ -42,7 +43,7 @@ async function mediaStillProcessing(run: {
   const { rowCount } = await pool.query(
     `SELECT 1 FROM messages m JOIN media md ON md.message_id = m.id
      WHERE m.conversation_id = $1 AND m.direction = 'inbound' AND m.id > $2 AND m.id <= $3
-       AND md.kind IN ('audio', 'image')
+       AND md.kind IN ('audio', 'image', 'document')
        AND (md.status = 'pending'
             OR (md.kind = 'audio' AND md.status = 'stored' AND $4 AND md.transcribe_attempts < $5
                 AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.media_id = md.id)))
@@ -52,67 +53,41 @@ async function mediaStillProcessing(run: {
   return (rowCount ?? 0) > 0;
 }
 
-interface PromptRow {
-  message_id: string;
-  direction: "inbound" | "outbound";
-  type: string;
-  content: string | null;
-  storage_path: string | null;
-  mime_type: string | null;
-  size_bytes: string | null;
+function imageMime(row: HistoryRow): string {
+  return row.mime_type?.split(";")[0].trim().toLowerCase() ?? "";
 }
 
-async function readPromptImage(row: PromptRow): Promise<ImagePart | null> {
-  const mime = row.mime_type?.split(";")[0].trim().toLowerCase() ?? "";
+function canUseImage(row: HistoryRow): boolean {
   const size = Number(row.size_bytes);
-  if (!row.storage_path || !IMAGE_MIME_TYPES.has(mime) || size <= 0 || size > MAX_IMAGE_BYTES) return null;
+  return Boolean(row.storage_path && IMAGE_MIME_TYPES.has(imageMime(row)) && size > 0 && size <= MAX_IMAGE_BYTES);
+}
+
+async function readPromptImage(row: HistoryRow): Promise<ImagePart | null> {
+  if (!row.storage_path) return null;
   try {
     const data = await readFile(path.join(config.mediaDir, row.storage_path));
-    if (data.length !== size) return null;
-    return { type: "image_url", image_url: { url: `data:${mime};base64,${data.toString("base64")}` } };
+    if (data.length !== Number(row.size_bytes)) return null;
+    return { type: "image_url", image_url: { url: `data:${imageMime(row)};base64,${data.toString("base64")}` } };
   } catch (err) {
     console.error(`Could not read image for message ${row.message_id}:`, err instanceof Error ? err.name : String(err));
     return null;
   }
 }
 
-async function buildPrompt(conversationId: string, upToMessageId: string): Promise<ChatMessage[]> {
-  const { rows } = await pool.query<PromptRow>(
-    `SELECT a.message_id, a.direction, a.type, a.content, md.storage_path, md.mime_type, md.size_bytes
-     FROM ai_messages a
-     LEFT JOIN media md ON md.message_id = a.message_id AND md.kind = 'image' AND md.status = 'stored'
-     WHERE a.conversation_id = $1 AND a.message_id <= $2
-     ORDER BY a.sent_at DESC, a.message_id DESC LIMIT $3`,
-    [conversationId, upToMessageId, config.agent.historyLimit],
-  );
-  const history: ChatMessage[] = [];
-  let images = 0;
-  for (const row of rows) {
-    const role = row.direction === "inbound" ? "user" : "assistant";
-    if (role === "user" && row.type === "image") {
-      const image = images < MAX_PROMPT_IMAGES ? await readPromptImage(row) : null;
-      if (image) {
-        images += 1;
-        history.push({
-          role,
-          content: [{ type: "text", text: row.content ?? "[用户发送了一张图片]" }, image],
-        });
-      } else {
-        history.push({ role, content: row.content ? `${row.content}\n${IMAGE_UNAVAILABLE}` : IMAGE_UNAVAILABLE });
-      }
-    } else {
-      history.push({
-        role,
-        content: row.content ?? `[用户发送了${TYPE_LABELS[row.type] ?? "一条消息"}，暂时无法读取内容]`,
-      });
-    }
+function formatHistoryText(row: HistoryRow, text: string, useImage: boolean): string {
+  if (row.direction === "inbound" && row.type === "image") {
+    if (useImage) return text;
+    return row.content ? `${text}\n${IMAGE_UNAVAILABLE}` : IMAGE_UNAVAILABLE;
   }
-  const staffChat = await humanChannelContext(conversationId, upToMessageId);
-  return [
-    { role: "system", content: config.agent.systemPrompt },
-    ...(staffChat ? [{ role: "system" as const, content: staffChat }] : []),
-    ...history.reverse(),
-  ];
+  return row.content != null ? text : `[用户发送了${TYPE_LABELS[row.type] ?? "一条消息"}，暂时无法读取内容]`;
+}
+
+async function renderHistory(row: HistoryRow, text: string, useImage: boolean): Promise<ChatMessage> {
+  const role = row.direction === "inbound" ? "user" : "assistant";
+  if (!useImage) return { role, content: text };
+  const image = await readPromptImage(row);
+  return image ? { role, content: [{ type: "text", text }, image] }
+    : { role, content: formatHistoryText(row, text, false) };
 }
 
 function textPrompt(prompt: ChatMessage[], pictureMarker: string): ChatMessage[] {
@@ -140,16 +115,22 @@ async function humanChannelContext(conversationId: string, upToMessageId: string
     [conversationId, upToMessageId, config.agent.humanHistoryLimit],
   );
   if (rows.length === 0) return null;
-  const lines = rows.reverse().map((row) => {
+  let remaining = Math.min(2500, Math.floor(config.agent.contextWindowTokens * 0.08));
+  const lines: string[] = [];
+  for (const row of rows) {
     const speaker = row.direction === "inbound" ? "客户" : "店员";
-    return `[${row.time}] ${speaker}：${row.content ?? `[${TYPE_LABELS[row.type] ?? "一条消息"}，无法读取内容]`}`;
-  });
+    const line = redactSensitive(`[${row.time}] ${speaker}：${row.content ?? `[${TYPE_LABELS[row.type] ?? "一条消息"}，无法读取内容]`}`);
+    remaining -= estimateTextTokens(line) + 1;
+    if (remaining < 0) break;
+    lines.push(line);
+  }
+  if (!lines.length) return null;
   return (
     "以下是这位客户之前在本店人工客服号码上与店员的聊天记录（香港时间），仅作为背景参考，不要逐字复述。" +
     "回答时请与这些记录保持一致，不要重复询问客户已经提供过的信息；" +
     "店员在记录中已经答应客户的事情（如价格、预约、优惠），相关时应予以承认和跟进。" +
     "不要自称店员，也不要承诺记录中店员没有确认过的事情。\n\n" +
-    lines.join("\n")
+    lines.reverse().join("\n")
   );
 }
 
@@ -411,9 +392,18 @@ async function answer(run: {
       return;
     }
 
-    let prompt = await buildPrompt(run.conversationId, run.triggerMessageId);
     const boss = await bossAccess(run.waId);
-    if (boss) prompt.splice(1, 0, { role: "system", content: boss.instructions });
+    const instructions: ChatMessage[] = [{ role: "system", content: config.agent.systemPrompt }];
+    if (boss) instructions.push({ role: "system", content: boss.instructions });
+    const staffChat = await humanChannelContext(run.conversationId, run.triggerMessageId);
+    if (staffChat) instructions.push({ role: "system", content: staffChat });
+    const context = await buildConversationPrompt({
+      conversationId: run.conversationId, triggerMessageId: run.triggerMessageId, instructions,
+      boss: Boolean(boss), tools: boss?.tools, transcribing: run.transcribing,
+      canUseImage, formatText: formatHistoryText, render: renderHistory,
+    });
+    let prompt = context.prompt;
+    const contextUsage = JSON.stringify(context.usage);
     // The model and its tool rounds often outlast the 25s indicator.
     keepTyping(run.waId, run.waMessageId, true);
     let reply: string;
@@ -426,7 +416,7 @@ async function answer(run: {
       const fallbackPrompt = prompt.some((message) => Array.isArray(message.content))
         ? textPrompt(prompt, IMAGE_UNAVAILABLE)
         : undefined;
-      const result = await completeChat(prompt, boss?.tools, fallbackPrompt);
+      const result = await completeChat(prompt, boss?.tools, fallbackPrompt, context.usage.context_window_tokens);
       reply = result.text;
       usedModel = result.model;
       prompt = result.messages;
@@ -446,15 +436,22 @@ async function answer(run: {
     })));
 
     try {
+      if (Date.now() - run.lastInboundAt.getTime() > SERVICE_WINDOW_MS) {
+        await pool.query(
+          `UPDATE agent_runs SET status = 'skipped', error = $2, context_usage = $3, finished_at = now() WHERE id = $1`,
+          [runId, "Outside the 24-hour customer service window before send", contextUsage],
+        );
+        return;
+      }
       // Clear the dots before the message so WhatsApp shows the reply in their place.
       endTyping(run.waId);
       const sent = await sendText(channel, run.waId, reply);
       const saved = await pool.query(
         `INSERT INTO messages
            (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
-         VALUES ($1, $2, 'outbound', 'text', $3, now(), $4, 'agent', 'api')
+         VALUES ($1, $2, 'outbound', 'text', $3, now(), $4, 'agent', $5)
          ON CONFLICT (wa_message_id) DO NOTHING RETURNING id`,
-        [sent.waMessageId, run.conversationId, reply, JSON.stringify(sent.request)],
+        [sent.waMessageId, run.conversationId, reply, JSON.stringify(sent.request), boss ? "boss-api" : "api"],
       );
       await pool.query(
         `UPDATE conversations SET last_message_at = now() WHERE id = $1`,
@@ -463,19 +460,19 @@ async function answer(run: {
       await pool.query(
         `UPDATE agent_runs
          SET status = $2, model = $3, input = $4, output = $5, reply_message_id = $6, error = $7,
-             latency_ms = $8, input_tokens = $9, output_tokens = $10, usage_captured = $11, finished_at = now()
+             latency_ms = $8, input_tokens = $9, output_tokens = $10, usage_captured = $11, context_usage = $12, finished_at = now()
          WHERE id = $1`,
         [runId, llmError ? "failed" : "replied", usedModel, loggedPrompt, reply,
-         saved.rows[0]?.id ?? null, llmError, Date.now() - started, inputTokens, outputTokens, usageCaptured],
+         saved.rows[0]?.id ?? null, llmError, Date.now() - started, inputTokens, outputTokens, usageCaptured, contextUsage],
       );
     } catch (err) {
       await pool.query(
         `UPDATE agent_runs
          SET status = 'failed', model = $2, input = $3, output = $4, error = $5, latency_ms = $6,
-             input_tokens = $7, output_tokens = $8, usage_captured = $9, finished_at = now()
+             input_tokens = $7, output_tokens = $8, usage_captured = $9, context_usage = $10, finished_at = now()
          WHERE id = $1`,
         [runId, usedModel, loggedPrompt, reply, String(err), Date.now() - started,
-         inputTokens, outputTokens, usageCaptured],
+         inputTokens, outputTokens, usageCaptured, contextUsage],
       );
       console.error(`agent run ${runId} could not send reply:`, err);
     }

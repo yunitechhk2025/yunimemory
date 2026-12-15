@@ -759,6 +759,7 @@ async function loadUsage() {
 
 async function loadRuns() {
   const rows = await api("agent-runs");
+  const numbers = new Intl.NumberFormat();
   document.getElementById("runRows").replaceChildren(...rows.map((r) => el("tr", {},
     el("td", {}, r.id),
     el("td", {}, fmtFull(r.created_at)),
@@ -769,6 +770,18 @@ async function loadRuns() {
     el("td", { class: "wrap" },
       r.error ? el("div", { class: "fail" }, r.error) : null,
       r.output || "",
+      r.context_usage ? el("div", { class: "sub" },
+        "Initial context (estimated) " + numbers.format(r.context_usage.estimated_input_tokens) + " / " +
+        numbers.format(r.context_usage.context_window_tokens) + " tokens (" +
+        Math.round(100 * r.context_usage.estimated_input_tokens / r.context_usage.context_window_tokens) + "%)",
+        " · " + r.context_usage.recent_messages + " recent messages",
+        ({ updated: " · Summary updated", reused: " · Summary reused", deferred: " · More history to compact" })[r.context_usage.compaction] || "",
+      ) : null,
+      r.input_tokens != null || r.output_tokens != null ? el("div", { class: "sub" },
+        "Reply tokens (provider) · " +
+        (r.input_tokens == null ? "—" : numbers.format(r.input_tokens)) + " in · " +
+        (r.output_tokens == null ? "—" : numbers.format(r.output_tokens)) + " out",
+      ) : null,
       r.input ? el("details", {}, el("summary", {}, "prompt (" + r.input.length + " messages)"),
         r.input.map((p) => el("pre", {}, p.role + ":\n" + p.content))) : null),
   )));

@@ -128,7 +128,7 @@ async function deliverOne(
       await pool.query(
         `INSERT INTO messages
            (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
-         VALUES ($1, $2, 'outbound', 'text', $3, now(), $4, 'agent', 'api')
+         VALUES ($1, $2, 'outbound', 'text', $3, now(), $4, 'agent', 'boss-api')
          ON CONFLICT (wa_message_id) DO NOTHING`,
         [sent.waMessageId, window.conversationId, screenedText, JSON.stringify(sent.request)],
       );

@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at             timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS messages_conversation_idx ON messages (conversation_id, sent_at);
+CREATE INDEX IF NOT EXISTS messages_conversation_history_idx ON messages (conversation_id, id);
 
 -- 5) Files attached to messages (voice notes, images, documents).
 CREATE TABLE IF NOT EXISTS media (
@@ -122,6 +123,16 @@ CREATE TABLE IF NOT EXISTS agent_runs (
 );
 CREATE INDEX IF NOT EXISTS agent_runs_conversation_idx
   ON agent_runs (conversation_id, trigger_message_id);
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS context_usage jsonb;
+
+CREATE TABLE IF NOT EXISTS conversation_summaries (
+  conversation_id    bigint NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+  audience           text NOT NULL CHECK (audience IN ('customer', 'boss')),
+  through_message_id bigint NOT NULL,
+  summary            text NOT NULL,
+  updated_at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (conversation_id, audience)
+);
 
 -- 9) Extra LLMs the agent tries, in priority order, together with the env LLM_* fallback.
 --    Added from /admin. api_key stays server-side; the viewer only shows a hint.

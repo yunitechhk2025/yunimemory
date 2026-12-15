@@ -540,7 +540,8 @@ admin.get("/api/usage", async (_req, res) => {
 admin.get("/api/agent-runs", async (req, res) => {
   const { rows } = await pool.query(
     `SELECT r.id, r.conversation_id, r.status, r.model, r.input, r.output, r.error, r.latency_ms,
-            r.created_at, r.finished_at, c.wa_id, c.profile_name
+            r.created_at, r.finished_at, c.wa_id, c.profile_name, r.context_usage,
+            r.input_tokens, r.output_tokens
      FROM agent_runs r
      JOIN conversations cv ON cv.id = r.conversation_id
      JOIN contacts c ON c.id = cv.contact_id
