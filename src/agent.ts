@@ -5,6 +5,7 @@ import { config, type ChannelConfig } from "./config.ts";
 import { estimateTextTokens } from "./context-budget.ts";
 import { buildConversationPrompt, type HistoryRow } from "./conversation-history.ts";
 import { pool } from "./db.ts";
+import { bossRuleContext, bossRuleTools, explicitBossRule, listBossRules, loadBossRuleTurn, saveBossRule, type RuleTurn } from "./boss-rules.ts";
 import { BOSS_EXTRA_INSTRUCTIONS, CLARIFY_INSTRUCTIONS, LINKED_CHAT_INSTRUCTIONS, bossTimeLine, bossToolSet } from "./boss-tools.ts";
 import { googleConnected } from "./google.ts";
 import { completeChat, type ChatMessage, type ImagePart, type Tools } from "./llm.ts";
@@ -158,14 +159,24 @@ const BOSS_NOT_CONNECTED =
  * Customers are not, so they never receive linked-phone chats or Google tools.
  * Linked-phone reads are offered to every boss. Google tools need a connected account.
  */
-async function bossAccess(waId: string): Promise<{ instructions: string; tools?: Tools } | null> {
-  const { rowCount } = await pool.query("SELECT 1 FROM boss_numbers WHERE wa_id = $1", [waId]);
+async function bossAccess(run: {
+  waId: string; conversationId: string; afterId: string; triggerMessageId: string;
+}): Promise<{ instructions: string; tools: Tools; ruleTurn: RuleTurn } | null> {
+  const { rowCount } = await pool.query("SELECT 1 FROM boss_numbers WHERE wa_id = $1", [run.waId]);
   if (!rowCount) return null;
-  const google = await googleConnected();
+  const [google, rules, ruleTurn] = await Promise.all([
+    googleConnected(),
+    listBossRules(run.waId),
+    loadBossRuleTurn(run.conversationId, run.afterId, run.triggerMessageId),
+  ]);
   const instructions = google
     ? `${BOSS_INSTRUCTIONS}\n${CLARIFY_INSTRUCTIONS}${BOSS_EXTRA_INSTRUCTIONS}\n${LINKED_CHAT_INSTRUCTIONS}\n${bossTimeLine()}`
     : `${BOSS_NOT_CONNECTED}\n${CLARIFY_INSTRUCTIONS}${LINKED_CHAT_INSTRUCTIONS}`;
-  return { instructions, tools: bossToolSet(google) };
+  return {
+    instructions: instructions + "\n" + bossRuleContext(rules),
+    tools: bossRuleTools(run.waId, ruleTurn, bossToolSet(google)),
+    ruleTurn,
+  };
 }
 
 interface TypingRefresh {
@@ -392,18 +403,19 @@ async function answer(run: {
       return;
     }
 
-    const boss = await bossAccess(run.waId);
+    const boss = await bossAccess(run);
+    const directRule = boss ? explicitBossRule(boss.ruleTurn) : null;
     const instructions: ChatMessage[] = [{ role: "system", content: config.agent.systemPrompt }];
     if (boss) instructions.push({ role: "system", content: boss.instructions });
     const staffChat = await humanChannelContext(run.conversationId, run.triggerMessageId);
     if (staffChat) instructions.push({ role: "system", content: staffChat });
-    const context = await buildConversationPrompt({
+    const context = directRule ? null : await buildConversationPrompt({
       conversationId: run.conversationId, triggerMessageId: run.triggerMessageId, instructions,
       boss: Boolean(boss), tools: boss?.tools, transcribing: run.transcribing,
       canUseImage, formatText: formatHistoryText, render: renderHistory,
     });
-    let prompt = context.prompt;
-    const contextUsage = JSON.stringify(context.usage);
+    let prompt = context?.prompt ?? [];
+    const contextUsage = context ? JSON.stringify(context.usage) : null;
     // The model and its tool rounds often outlast the 25s indicator.
     keepTyping(run.waId, run.waMessageId, true);
     let reply: string;
@@ -413,19 +425,32 @@ async function answer(run: {
     let outputTokens: number | null = null;
     let usageCaptured = false;
     try {
-      const fallbackPrompt = prompt.some((message) => Array.isArray(message.content))
-        ? textPrompt(prompt, IMAGE_UNAVAILABLE)
-        : undefined;
-      const result = await completeChat(prompt, boss?.tools, fallbackPrompt, context.usage.context_window_tokens);
-      reply = result.text;
-      usedModel = result.model;
-      prompt = result.messages;
-      inputTokens = result.usage.inputTokens;
-      outputTokens = result.usage.outputTokens;
-      usageCaptured = true;
+      if (directRule) {
+        if (directRule.text != null) {
+          const saved = await saveBossRule(run.waId, directRule.text);
+          reply = directRule.chinese ? `已記住。以後會按呢條規則做：${saved}` : `Saved as a standing rule: ${saved}`;
+        } else {
+          reply = directRule.chinese ? "你想我記住邊條規則？" : "Which rule should I remember?";
+        }
+      } else {
+        const fallbackPrompt = prompt.some((message) => Array.isArray(message.content))
+          ? textPrompt(prompt, IMAGE_UNAVAILABLE)
+          : undefined;
+        const result = await completeChat(prompt, boss?.tools, fallbackPrompt, context?.usage.context_window_tokens);
+        reply = result.text;
+        usedModel = result.model;
+        prompt = result.messages;
+        inputTokens = result.usage.inputTokens;
+        outputTokens = result.usage.outputTokens;
+        usageCaptured = true;
+      }
     } catch (err) {
       llmError = String(err);
-      reply = config.agent.fallbackReply;
+      reply = directRule
+        ? directRule.chinese
+          ? "未能儲存。請用一句話講清楚長期規則，並移除敏感資料。"
+          : "I couldn't save that rule. Please send one clear ongoing instruction without sensitive details."
+        : config.agent.fallbackReply;
       console.error(`agent run ${runId} LLM call failed:`, err);
     }
     // * and # look like raw markdown on WhatsApp. A # inside a URL stays.

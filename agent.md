@@ -87,6 +87,8 @@ flowchart LR
     Alias[("linked_jid_aliases")] --> Chat
     LinkedMsg -->|"Explicit boss tool read"| Prompt
     Boss[("boss_numbers")] -->|"Sender authorization"| Prompt
+    Boss --> Rules[("boss_rules")]
+    Rules -->|"Standing preferences for this boss"| Prompt
 ```
 
 | Data | Identity and use |
@@ -98,7 +100,7 @@ flowchart LR
 | `agent_runs` | One run per batch trigger with prompt, reply, status, error, latency, usage, and optional reply-message link. |
 | `linked_sessions`, `linked_chats`, `linked_messages`, `linked_jid_aliases` | Chats are keyed by session and JID. Linked messages dedupe by session and WhatsApp message ID. The numeric chat ID is used by admin and boss tools. JID aliases are session-scoped. Screened attachment text lives on linked message rows. |
 | `linked_logout_alerts` | Durable pending/sent tracking, with one pending alert per linked session. The sending path reconciles pending rows with saved registration state at startup. |
-| `boss_numbers`, `google_account`, `todos` | Allowlisted senders, a shared Google OAuth account, and a shared to-do list. |
+| `boss_numbers`, `boss_rules`, `google_account`, `todos` | Allowlisted senders, per-boss standing rules, a shared Google OAuth account, and a shared to-do list. |
 | `brief_settings`, `brief_deliveries` | Schedule toggles and one delivery record per brief kind, boss WhatsApp ID, and Hong Kong date. |
 | `llm_routes`, `app_settings`, `transcribe_config`, `llm_usage` | Model routing, environment-route priority, legacy transcription configuration, and provider usage observations. |
 
@@ -112,6 +114,12 @@ The sanitized webhook inbox supports re-normalizing inbound and echo data. Outbo
 - [google.ts](src/google.ts) owns OAuth and provider calls. Calendar creates events without inviting guests. Updating or cancelling an event with attendees can notify them. Gmail supports reads and recipient-free drafts, including threaded replies. Drive lists and reads files and converts supported PDFs and Office files through temporary Google-native copies. Meeting notes create one Google Doc and add action items through [todos.ts](src/todos.ts). [todo-match.ts](src/todo-match.ts) resolves completion phrases and lets the tool ask when several items fit.
 - [briefs.ts](src/briefs.ts) runs inside the worker. The daily 08:30 Hong Kong brief defaults on and includes the day's calendar, recent unread mail, and open to-dos. The optional Friday 18:00 wrap defaults off and covers Monday's calendar and open to-dos. [hk-time.ts](src/hk-time.ts) supplies Hong Kong date logic. [brief-text.ts](src/brief-text.ts) builds structured facts, including overlapping appointments and possible travel time between different locations. A model can rephrase the facts into Cantonese. If phrasing fails validation, the worker uses the original facts. An expired or missing agent-number service window records a skip for the day.
 - [usage.ts](src/usage.ts) collects tokens and audio duration where providers report them. The admin totals combine per-call rows with older run and transcript rows only when those rows lack captured usage. It shows Hong Kong month and lifetime totals with model list-price estimates where known.
+
+### Standing boss rules
+
+[boss-rules.ts](src/boss-rules.ts) recognizes English and Chinese memory signals such as “remember,” “going forward,” “記住,” and “以後” on the agent number. Clear standalone rules can be saved without asking the model. An ambiguous “remember the rules” can refer to one recent directive or prompt a short clarification. The model has tools to save, list, update, and forget a rule. Mutations require a matching current boss message, and rule text must come from the boss's original words. Linked chats, staff history, and model tool output may inform an answer but cannot authorize a write.
+
+Rules are persisted in PostgreSQL per boss WhatsApp number, loaded for subsequent boss turns, and available independently of Google. Each boss can save up to 20 rules of up to 400 characters. Recurring preferences remain subject to the app's system instructions and permissions. Recognized sensitive values and temporary instructions are excluded. Ordinary customer prompts never receive the rules or memory tools.
 
 ## Linked phones
 
@@ -150,7 +158,7 @@ Before rolling this out to existing data, review historical webhooks, media, tra
 
 ## Current gaps and failure boundaries
 
-- Permanent spoken preferences through `save_boss_rule` have no schema or runtime path yet. The company facts section in [agent-system.md](prompts/agent-system.md) is a placeholder.
+- The company facts section in [agent-system.md](prompts/agent-system.md) is a placeholder.
 - Text PDFs contribute screened text. The human number archives pictures, and the agent number can read them through a vision model. Video understanding is outside the current scope. Drive PDF text uses the Google tool path.
 - Batch claims prevent automatic re-sends for an already claimed trigger. A process exit after a run claim can leave it in `running`. Briefs also claim before Graph sends and remove the claim on a caught send error. A process exit between claim and send can leave a brief recorded as sent. These are separate database and provider operations.
 - The boss tool registry selects the definitions offered to the model. The dispatcher uses a shared runner. Once a tool has been invoked, the route runner stops on failure to avoid repeating writes.

@@ -174,6 +174,17 @@ CREATE TABLE IF NOT EXISTS boss_numbers (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Durable preferences for one verified boss sender on the agent number.
+CREATE TABLE IF NOT EXISTS boss_rules (
+  id          bigserial PRIMARY KEY,
+  boss_wa_id  text NOT NULL CHECK (boss_wa_id ~ '^[0-9]{6,20}$'),
+  rule        text NOT NULL CHECK (char_length(rule) BETWEEN 1 AND 400),
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS boss_rules_owner_rule_idx
+  ON boss_rules (boss_wa_id, lower(rule));
+
 -- 13) The boss's Google account. One row. OAuth client from Google Cloud plus the
 --     refresh token from "Connect Google" in /admin. Secrets never leave the server.
 CREATE TABLE IF NOT EXISTS google_account (
