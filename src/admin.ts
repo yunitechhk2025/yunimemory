@@ -7,6 +7,7 @@ import express from "express";
 import { briefSettings, saveBriefSettings } from "./briefs.ts";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
+import { demoAdmin } from "./demo-admin.ts";
 import {
   disconnectGoogle,
   finishGoogleAuth,
@@ -64,6 +65,8 @@ admin.get("/", (_req, res) => {
   );
   res.type("html").send(page);
 });
+
+admin.use("/api/demo", demoAdmin);
 
 admin.get("/api/stats", async (_req, res) => {
   const { rows } = await pool.query(`

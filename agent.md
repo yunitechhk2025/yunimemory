@@ -2,6 +2,8 @@
 
 [AGENTS.md](AGENTS.md) contains the short working instructions for coding agents. This guide maps the current implementation from entry points to stored data and external services.
 
+The **Demo cases** workspace provides case-owned sources, drafts, quotes and follow-ups. See [Demo implementation and verification](YUNI_AI_DEMO_IMPLEMENTATION.md).
+
 ## How the pieces fit together
 
 ```mermaid

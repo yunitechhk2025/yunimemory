@@ -512,3 +512,46 @@ CREATE TABLE IF NOT EXISTS llm_usage (
   created_at     timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS llm_usage_created_idx ON llm_usage (created_at);
+
+CREATE TABLE IF NOT EXISTS demo_cases (
+  id uuid PRIMARY KEY,
+  kind text NOT NULL CHECK (kind IN ('engineering', 'household', 'meeting', 'documents')),
+  title text NOT NULL,
+  owner_wa_id text,
+  revision int NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS demo_sources (
+  case_id uuid NOT NULL REFERENCES demo_cases(id),
+  id uuid NOT NULL,
+  message_id bigint REFERENCES messages(id),
+  name text NOT NULL,
+  mime text NOT NULL,
+  data bytea NOT NULL,
+  sha256 text NOT NULL,
+  inspection jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (case_id, id),
+  UNIQUE (case_id, message_id)
+);
+
+CREATE TABLE IF NOT EXISTS demo_versions (
+  case_id uuid NOT NULL REFERENCES demo_cases(id),
+  revision int NOT NULL,
+  kind text NOT NULL,
+  data jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (case_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS demo_files (
+  case_id uuid NOT NULL,
+  revision int NOT NULL,
+  filename text NOT NULL,
+  mime text NOT NULL,
+  data bytea NOT NULL,
+  sha256 text NOT NULL,
+  PRIMARY KEY (case_id, revision, filename),
+  FOREIGN KEY (case_id, revision) REFERENCES demo_versions(case_id, revision)
+);

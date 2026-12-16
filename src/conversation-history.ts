@@ -86,9 +86,11 @@ async function readPage(options: HistoryOptions, after: string, through: string,
      LEFT JOIN media md ON md.message_id = a.message_id
      WHERE a.conversation_id = $1 AND a.message_id > $2 AND a.message_id <= $3
        AND ($5 OR m.source IS DISTINCT FROM 'boss-api')
+       AND m.source IS DISTINCT FROM 'demo-api'
+       AND (m.id = $8 OR m.direction <> 'inbound' OR COALESCE(m.text_body, '') !~* '^[[:space:]]*/demo([[:space:]]|$)')
      ORDER BY a.message_id ${descending ? "DESC" : "ASC"} LIMIT $4`,
     [options.conversationId, after, through, PAGE_SIZE, Boolean(options.boss), config.transcribe.maxAttempts,
-     Boolean(options.transcribing)],
+     Boolean(options.transcribing), options.triggerMessageId],
   );
   return rows;
 }

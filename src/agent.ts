@@ -5,6 +5,7 @@ import { config, type ChannelConfig } from "./config.ts";
 import { estimateTextTokens } from "./context-budget.ts";
 import { buildConversationPrompt, type HistoryRow } from "./conversation-history.ts";
 import { pool } from "./db.ts";
+import { demoCommand } from "./demo-cases.ts";
 import { bossRuleContext, bossRuleTools, explicitBossRule, listBossRules, loadBossRuleTurn, saveBossRule, type RuleTurn } from "./boss-rules.ts";
 import { BOSS_EXTRA_INSTRUCTIONS, CLARIFY_INSTRUCTIONS, LINKED_CHAT_INSTRUCTIONS, bossTimeLine, bossToolSet } from "./boss-tools.ts";
 import { googleConnected } from "./google.ts";
@@ -404,12 +405,13 @@ async function answer(run: {
     }
 
     const boss = await bossAccess(run);
-    const directRule = boss ? explicitBossRule(boss.ruleTurn) : null;
+    const directDemo = boss ? await demoCommand(run) : null;
+    const directRule = boss && !directDemo ? explicitBossRule(boss.ruleTurn) : null;
     const instructions: ChatMessage[] = [{ role: "system", content: config.agent.systemPrompt }];
     if (boss) instructions.push({ role: "system", content: boss.instructions });
     const staffChat = await humanChannelContext(run.conversationId, run.triggerMessageId);
     if (staffChat) instructions.push({ role: "system", content: staffChat });
-    const context = directRule ? null : await buildConversationPrompt({
+    const context = directRule || directDemo ? null : await buildConversationPrompt({
       conversationId: run.conversationId, triggerMessageId: run.triggerMessageId, instructions,
       boss: Boolean(boss), tools: boss?.tools, transcribing: run.transcribing,
       canUseImage, formatText: formatHistoryText, render: renderHistory,
@@ -425,7 +427,9 @@ async function answer(run: {
     let outputTokens: number | null = null;
     let usageCaptured = false;
     try {
-      if (directRule) {
+      if (directDemo) {
+        reply = directDemo;
+      } else if (directRule) {
         if (directRule.text != null) {
           const saved = await saveBossRule(run.waId, directRule.text);
           reply = directRule.chinese ? `已記住。以後會按呢條規則做：${saved}` : `Saved as a standing rule: ${saved}`;
@@ -476,7 +480,8 @@ async function answer(run: {
            (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
          VALUES ($1, $2, 'outbound', 'text', $3, now(), $4, 'agent', $5)
          ON CONFLICT (wa_message_id) DO NOTHING RETURNING id`,
-        [sent.waMessageId, run.conversationId, reply, JSON.stringify(sent.request), boss ? "boss-api" : "api"],
+        [sent.waMessageId, run.conversationId, reply, JSON.stringify(sent.request),
+         directDemo ? "demo-api" : boss ? "boss-api" : "api"],
       );
       await pool.query(
         `UPDATE conversations SET last_message_at = now() WHERE id = $1`,
