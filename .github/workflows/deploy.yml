@@ -159,15 +159,37 @@ jobs:
               exit 1
             fi
 
+            if [[ -z "${WA_HUMAN_PHONE_NUMBER_ID:-}" || -z "${WA_AGENT_PHONE_NUMBER_ID:-}" ||
+                  "${WA_HUMAN_PHONE_NUMBER_ID}" == "${WA_AGENT_PHONE_NUMBER_ID}" ||
+                  -z "${WA_HUMAN_VERIFY_TOKEN:-}" || -z "${WA_HUMAN_APP_SECRET:-}" ||
+                  -z "${WA_AGENT_VERIFY_TOKEN:-}" || -z "${WA_AGENT_APP_SECRET:-}" ]]; then
+              echo "Business archiving requires two distinct WhatsApp phone IDs and credentials for both webhook channels." >&2
+              exit 1
+            fi
+
             run_root bash deploy/deploy.sh
             run_root docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec -T app sh -ec '
               command -v pdftotext >/dev/null
               echo "Local PDF text reader is available."
             '
             run_root docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec -T app node --input-type=module <<'NODE'
+            import { config } from "./src/config.ts";
             import { pool } from "./src/db.ts";
             import { transcriptionEnabled } from "./src/transcribe.ts";
             try {
+              const { human, agent } = config.channels;
+              if (!human?.phoneNumberId || !agent?.phoneNumberId || human.phoneNumberId === agent.phoneNumberId) {
+                throw new Error("Both business WhatsApp channels must be configured with distinct phone IDs.");
+              }
+              console.log("Business archive configuration verified for both WhatsApp channels.");
+              if (config.adminPassword) {
+                const credentials = Buffer.from(`verification:${config.adminPassword}`).toString("base64");
+                const linked = await fetch(`http://127.0.0.1:${config.port}/admin/api/linked`, {
+                  headers: { Authorization: `Basic ${credentials}` },
+                });
+                if (linked.status !== 404) throw new Error(`Linked archive endpoint returned HTTP ${linked.status}.`);
+                console.log("Linked archive endpoint is unavailable.");
+              }
               console.log("Voice transcription route configured: " + await transcriptionEnabled());
             } finally {
               await pool.end();

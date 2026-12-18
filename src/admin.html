@@ -20,27 +20,11 @@
   .view { flex: 1; min-height: 0; display: none; }
   .view.active { display: flex; }
 
-  #chats aside, #linked aside { width: 340px; border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  #chats aside { width: 340px; border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
   .filters { padding: 10px; display: flex; gap: 6px; border-bottom: 1px solid var(--border); }
   .filters input, .filters select { font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
   .filters input { flex: 1; min-width: 0; }
-  #convList, #linkedList { overflow-y: auto; flex: 1; min-height: 0; }
-  .linked-status { padding: 10px 12px; border-bottom: 1px solid var(--border); }
-  .linked-status .sub { margin: 0 0 8px; }
-  .linked-status button { font: inherit; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); cursor: pointer; }
-  .linked-status button:disabled { opacity: 0.55; cursor: default; }
-  #linkedAdd { margin-top: 4px; }
-  .linked-phone { padding: 8px 0; border-top: 1px solid var(--border); }
-  .linked-phone:first-child { border-top: 0; padding-top: 0; }
-  .linked-phone .row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-  .linked-phone .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-  .linked-phone .sub { margin: 0; }
-  .linked-phone .sync-result { margin: 6px 0 0; }
-  .linked-phone .sync-result:empty { display: none; }
-  .linked-phone img { display: block; margin-top: 8px; background: #fff; padding: 8px; border-radius: 8px; }
-  #linkedFilters { flex-wrap: wrap; }
-  #linkedPhoneFilter { flex: 1 1 100%; }
-  .linked-section { padding: 8px 12px 2px; font-size: 12px; font-weight: 600; color: var(--muted); background: #f8fafb; position: sticky; top: 0; }
+  #convList { overflow-y: auto; flex: 1; min-height: 0; }
   .tag.phone { background: #e0f2fe; color: #075985; }
   .tag.group { background: #ede9fe; color: #5b21b6; }
   .conv { padding: 10px 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
@@ -54,15 +38,15 @@
   .tag.human { background: #fef3c7; color: #92400e; }
   .tag.agent { background: #dbeafe; color: #1e40af; }
 
-  #thread, #linkedThread { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  #threadHead, #linkedThreadHead { padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); min-height: 52px; }
+  #thread { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #threadHeadHead { padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); min-height: 52px; }
   #replyForm { display: none; gap: 8px; padding: 10px; background: var(--panel); border-top: 1px solid var(--border); }
   #replyForm.open { display: flex; }
   #replyForm input { flex: 1; font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
   #replyForm button { font: inherit; padding: 8px 14px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; }
   #replyForm button:disabled { opacity: 0.6; cursor: default; }
-  #threadHead .sub, #linkedThreadHead .sub { color: var(--muted); font-size: 12px; }
-  #messages, #linkedMessages { flex: 1; overflow-y: auto; padding: 16px; background: #efeae2; }
+  #threadHead .subHead .sub { color: var(--muted); font-size: 12px; }
+  #messages { flex: 1; overflow-y: auto; padding: 16px; background: #efeae2; }
   .empty { color: var(--muted); text-align: center; margin-top: 60px; }
   .day { text-align: center; margin: 14px 0 8px; }
   .day span { background: #fff; color: var(--muted); font-size: 12px; padding: 2px 10px; border-radius: 8px; }
@@ -101,9 +85,9 @@
 
   .back { display: none; margin-right: 8px; }
   @media (max-width: 760px) {
-    #chats aside, #linked aside { width: 100%; }
-    #chats.open aside, #linked.open aside { display: none; }
-    #chats:not(.open) #thread, #linked:not(.open) #linkedThread { display: none; }
+    #chats aside { width: 100%; }
+    #chats.open aside { display: none; }
+    #chats:not(.open) #thread { display: none; }
     .back { display: inline; }
   }
 </style>
@@ -117,7 +101,6 @@
     <button data-view="runs">Agent runs</button>
     <button data-view="usage">Usage</button>
     <button data-view="models">Models</button>
-    <button data-view="linked">Linked device</button>
     <button data-view="google">Boss &amp; Google</button>
     <button data-view="demo">Demo cases</button>
   </nav>
@@ -197,38 +180,11 @@
     </div>
   </section>
 
-  <section class="view" id="linked">
-    <aside>
-      <div class="linked-status">
-        <div id="linkedPhones"><p class="sub">Loading…</p></div>
-        <button type="button" id="linkedAdd">Add phone</button>
-        <p class="sub" id="linkedHint">Up to 5 phones. Each phone scans its own QR. Disconnect logs out that phone only. Sync chat history does not.</p>
-        <details id="linkedHelp">
-          <summary>About this link</summary>
-          <p class="sub">Read-only. These sessions cannot send, reply, react, or mark chats read. They do not use the Cloud API agent number (+852 5361 5061), and nothing captured here is answered.</p>
-          <p class="sub">On the phone, open WhatsApp Business, then Settings → Linked devices → Link a device, and scan that phone's code. The phone's chats, groups, and contacts keep working.</p>
-          <p class="sub">Unofficial linked-device clients can be disconnected, or the number restricted, by WhatsApp.</p>
-        </details>
-      </div>
-      <div class="filters" id="linkedFilters">
-        <select id="linkedPhoneFilter" aria-label="Filter by phone">
-          <option value="">All phones</option>
-        </select>
-        <input id="linkedSearch" type="search" placeholder="Search name or text…">
-      </div>
-      <div id="linkedList"></div>
-    </aside>
-    <div id="linkedThread">
-      <div id="linkedThreadHead"><span class="sub">Select a chat</span></div>
-      <div id="linkedMessages"><div class="empty">No chat selected</div></div>
-    </div>
-  </section>
-
   <section class="view" id="google">
     <div class="tablewrap">
       <div class="card" style="margin-top:0">
         <h2>Boss numbers</h2>
-        <p class="sub">Only these WhatsApp numbers can use Google Drive, Calendar, Gmail drafts, to-dos, meeting notes, and the chats on the linked phones when they message the agent number. Customers never get them. The agent never sends email, and it never sends on a linked phone.</p>
+        <p class="sub">Only these WhatsApp numbers can use Google Drive, Calendar, Gmail drafts, to-dos and meeting notes when they message the agent number. Customers never get them. The agent can draft emails.</p>
         <form id="bossForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
           <input id="bossNumber" required placeholder="+852 5123 4567" style="width:200px">
           <input id="bossLabel" placeholder="Name (optional)" style="width:200px">
@@ -324,7 +280,7 @@
 </main>
 
 <script>
-const state = { view: "chats", conversationId: null, conversations: [], linkedChatId: null, linkedChats: [], linkedSignature: "", linkedListSignature: "" };
+const state = { view: "chats", conversationId: null, conversations: [] };
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -1059,7 +1015,6 @@ async function refresh() {
     if (state.view === "runs") await loadRuns();
     if (state.view === "usage") await loadUsage();
     if (state.view === "models") { await loadModels(); await loadTranscribe(); }
-    if (state.view === "linked") await loadLinked();
     if (state.view === "google") { await loadBoss(); await loadBriefs(); await loadGoogle(); }
     if (state.view === "demo") await handleDemo(() => loadDemo());
   } catch (err) {
@@ -1070,12 +1025,6 @@ async function refresh() {
 for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => switchView(b.dataset.view));
 let searchTimer;
 document.getElementById("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadConversations, 250); });
-let linkedSearchTimer;
-document.getElementById("linkedSearch").addEventListener("input", () => {
-  clearTimeout(linkedSearchTimer);
-  linkedSearchTimer = setTimeout(() => loadLinked().catch(console.error), 250);
-});
-document.getElementById("linkedPhoneFilter").addEventListener("change", () => loadLinked().catch(console.error));
 document.getElementById("channel").addEventListener("change", loadConversations);
 document.getElementById("failedOnly").addEventListener("change", loadEvents);
 document.getElementById("replyForm").addEventListener("submit", async (e) => {
@@ -1157,287 +1106,6 @@ document.getElementById("bossForm").addEventListener("submit", async (e) => {
     alert(err.message);
   }
 });
-let linkedJob = null;
-let linkedRerun = false;
-let linkedQrPhones = "";
-function linkedPhoneStatus(phone) {
-  if (phone.phase === "open") return "Connected";
-  if (phone.phase === "qr") return "Waiting for scan";
-  if (phone.phase === "close") return phone.lastError || "Not linked";
-  return phone.phone ? "Reconnecting. No new scan needed." : "Connecting…";
-}
-function renderLinkedPhones(phones) {
-  const box = document.getElementById("linkedPhones");
-  if (!phones.length) {
-    delete box.dataset.ids;
-    box.replaceChildren(el("p", { class: "sub" }, "No phones linked yet."));
-    return;
-  }
-  const wanted = phones.map((phone) => phone.id).join(",");
-  if (box.dataset.ids !== wanted) {
-    box.dataset.ids = wanted;
-    box.replaceChildren(...phones.map((phone) => el("div", { class: "linked-phone", "data-id": phone.id })));
-  }
-  for (const phone of phones) {
-    const node = box.querySelector('.linked-phone[data-id="' + phone.id + '"]');
-    if (!node) continue;
-    let row = node.querySelector(".row");
-    if (!row) {
-      row = el("div", { class: "row" },
-        el("div", {}, el("b", {}), el("div", { class: "sub" })),
-        el("div", { class: "actions" },
-          el("button", { type: "button", class: "sync" }, "Sync chat history"),
-          el("button", { type: "button", class: "disconnect" }, "Disconnect"),
-        ),
-      );
-      node.prepend(row);
-    }
-    if (!node.querySelector(".sync-result")) {
-      row.insertAdjacentElement("afterend", el("p", { class: "sync-result sub" }));
-    }
-    const label = row.querySelector("b");
-    label.className = phone.phase === "close" ? "fail" : phone.phase === "open" ? "ok" : "";
-    label.textContent = phone.label;
-    row.querySelector(".sub").textContent = linkedPhoneStatus(phone);
-    const syncButton = row.querySelector("button.sync");
-    const disconnectButton = row.querySelector("button.disconnect");
-    if (syncButton) syncButton.onclick = () => syncLinkedHistory(phone.id);
-    if (disconnectButton) disconnectButton.onclick = () => disconnectLinkedPhone(phone.id, phone.label);
-    paintLinkedSync(node, phone.id);
-    const showQr = phone.phase === "qr" && typeof phone.qrDataUrl === "string" && phone.qrDataUrl.startsWith("data:image/");
-    let img = node.querySelector("img");
-    if (showQr) {
-      if (!img) {
-        img = el("img", { alt: "QR code to link this phone", width: "280", height: "280" });
-        node.append(img);
-      }
-      if (img.getAttribute("src") !== phone.qrDataUrl) img.src = phone.qrDataUrl;
-      img.alt = "QR code to link " + phone.label;
-    } else if (img) {
-      img.remove();
-    }
-  }
-}
-function linkedChatRow(c) {
-  const prefix = c.from_me ? "You: " : (c.is_group && c.sender && c.sender !== "Unknown" ? c.sender + ": " : "");
-  return el("div", {
-    class: "conv" + (c.id === state.linkedChatId ? " active" : ""),
-    "data-id": String(c.id),
-    onclick: () => openLinkedChat(c.id),
-  },
-    el("div", { class: "top" },
-      el("span", { class: "name" }, c.title),
-      el("span", { class: "time" }, fmtShort(c.last_at)),
-    ),
-    el("div", { class: "preview" },
-      el("span", { class: "tag phone" }, c.phone_label || "Phone"),
-      el("span", { class: "tag" + (c.is_group ? " group" : "") }, c.is_group ? "group" : "1:1"),
-      c.not_saved ? el("span", { class: "tag", title: "No name saved on the phone. This is the person's own WhatsApp name." }, "not saved") : "",
-      prefix,
-      c.preview || "",
-    ),
-  );
-}
-function linkedChatNodes(chats) {
-  const filter = document.getElementById("linkedPhoneFilter").value;
-  const phones = new Set(chats.map((c) => c.session_id));
-  if (filter || phones.size < 2) return chats.map(linkedChatRow);
-  const groups = new Map();
-  for (const c of chats) {
-    if (!groups.has(c.session_id)) groups.set(c.session_id, []);
-    groups.get(c.session_id).push(c);
-  }
-  const nodes = [];
-  for (const rows of groups.values()) {
-    nodes.push(el("div", { class: "linked-section" }, rows[0].phone_label || "Phone"));
-    for (const c of rows) nodes.push(linkedChatRow(c));
-  }
-  return nodes;
-}
-function loadLinked() {
-  if (linkedJob) {
-    linkedRerun = true;
-    return linkedJob;
-  }
-  const job = (async () => {
-    try {
-      do {
-        linkedRerun = false;
-        await loadLinkedOnce();
-      } while (linkedRerun && !document.hidden && state.view === "linked");
-    } finally {
-      if (linkedJob === job) linkedJob = null;
-    }
-  })();
-  linkedJob = job;
-  return job;
-}
-async function loadLinkedOnce() {
-  const params = new URLSearchParams();
-  const q = document.getElementById("linkedSearch").value.trim();
-  const session = document.getElementById("linkedPhoneFilter").value;
-  if (q) params.set("q", q);
-  if (session) params.set("session", session);
-  const data = await api("linked" + (params.toString() ? "?" + params : ""));
-  if (document.getElementById("linkedSearch").value.trim() !== q) return;
-  if (document.getElementById("linkedPhoneFilter").value !== session) return;
-  const phones = data.phones || [];
-  renderLinkedPhones(phones);
-  const add = document.getElementById("linkedAdd");
-  add.disabled = phones.length >= (data.maxPhones || 5);
-  add.title = add.disabled ? "At most 5 phones. Disconnect one before adding another." : "";
-  document.getElementById("linkedHint").textContent =
-    "Up to 5 phones. Each phone scans its own QR. Disconnect logs out that phone only. Sync chat history does not. " +
-    (data.chats || 0) + " chats, " + (data.messages || 0) + " messages stored.";
-  const waiting = phones.filter((phone) => phone.phase === "qr").map((phone) => phone.id).join(",");
-  if (waiting && waiting !== linkedQrPhones) document.getElementById("linkedHelp").open = true;
-  linkedQrPhones = waiting;
-  const select = document.getElementById("linkedPhoneFilter");
-  const filterSig = JSON.stringify((data.filters || []).map((phone) => [phone.id, phone.label]));
-  if (select.dataset.sig !== filterSig) {
-    select.dataset.sig = filterSig;
-    select.replaceChildren(
-      el("option", { value: "" }, "All phones"),
-      ...(data.filters || []).map((phone) => el("option", { value: phone.id }, phone.label)),
-    );
-    if ([...select.options].some((option) => option.value === session)) select.value = session;
-  }
-  state.linkedChats = data.chatList || [];
-  const listSig = JSON.stringify(state.linkedChats.map((c) => [c.id, c.title, c.is_group, c.last_at, c.preview, c.from_me, c.sender, c.session_id, c.phone_label, c.not_saved]));
-  if (listSig !== state.linkedListSignature) {
-    state.linkedListSignature = listSig;
-    const list = document.getElementById("linkedList");
-    const scroll = list.scrollTop;
-    if (!state.linkedChats.length) {
-      list.replaceChildren(el("div", { class: "empty" }, q ? "No matching chats" : "No linked chats yet"));
-    } else {
-      list.replaceChildren(...linkedChatNodes(state.linkedChats));
-    }
-    list.scrollTop = scroll;
-  }
-  if (state.linkedChatId != null) await loadLinkedMessages(false);
-}
-
-async function openLinkedChat(id) {
-  state.linkedChatId = id;
-  state.linkedSignature = "";
-  document.getElementById("linked").classList.add("open");
-  for (const node of document.querySelectorAll("#linkedList .conv")) {
-    node.classList.toggle("active", Number(node.dataset.id) === id);
-  }
-  await loadLinkedMessages(true);
-}
-
-async function loadLinkedMessages(scrollToEnd) {
-  const id = state.linkedChatId;
-  if (id == null) return;
-  const box = document.getElementById("linkedMessages");
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  const view = await api("linked/chats/" + id + "/messages");
-  if (id !== state.linkedChatId) return;
-  const rows = view.messages || [];
-  const signature = id + ":" + (view.title || "") + ":" + (view.phone_label || "") + ":" + (view.is_group ? "1" : "0") + ":" + (view.older_omitted ? "1" : "0") + ":" +
-    JSON.stringify(rows.map((m) => [m.sent_at, m.sender, m.from_me, m.text, m.note, m.transcript, m.transcript_error]));
-  if (!scrollToEnd && signature === state.linkedSignature) return;
-  state.linkedSignature = signature;
-  document.getElementById("linkedThreadHead").replaceChildren(
-    el("button", { class: "back link", onclick: () => document.getElementById("linked").classList.remove("open") }, "← Back"),
-    el("b", {}, view.title || "Chat"), " ",
-    el("span", { class: "tag phone" }, view.phone_label || "Phone"),
-    el("span", { class: "tag" + (view.is_group ? " group" : "") }, view.is_group ? "group" : "1:1"),
-    el("div", { class: "sub" }, view.older_omitted ? "Latest messages" : rows.length + " messages"),
-  );
-  if (!rows.length) {
-    box.replaceChildren(el("div", { class: "empty" }, "No messages"));
-    return;
-  }
-  const nodes = [];
-  let lastDay = null;
-  for (const m of rows) {
-    const day = fmtDate(m.sent_at);
-    if (day !== lastDay) {
-      nodes.push(el("div", { class: "day" }, el("span", {}, day)));
-      lastDay = day;
-    }
-    nodes.push(el("div", { class: "msg " + (m.from_me ? "outbound" : "inbound") },
-      el("div", { class: "bubble" },
-        el("div", { class: "who" }, m.sender || "Unknown"),
-        m.note ? el("div", { class: "note" }, m.note) : null,
-        m.text ? el("div", {}, m.text) : null,
-        m.transcript ? el("div", {}, m.transcript) : null,
-        m.transcript ? el("div", { class: "transcript" }, "🎙 transcript") : null,
-        m.transcript_error && !m.transcript ? el("div", { class: "err" }, m.transcript_error) : null,
-        el("div", { class: "meta", title: fmtFull(m.sent_at) }, fmtTime(m.sent_at)),
-      ),
-    ));
-  }
-  box.replaceChildren(...nodes);
-  if (scrollToEnd || nearBottom) box.scrollTop = box.scrollHeight;
-}
-
-const linkedBusy = new Set();
-const linkedSync = new Map();
-function syncResultText(chats, messages) {
-  const c = Number(chats) || 0;
-  const m = Number(messages) || 0;
-  const chatWord = c === 1 ? "chat" : "chats";
-  const messageWord = m === 1 ? "message" : "messages";
-  return c + " " + chatWord + ", " + m + " " + messageWord + " updated.";
-}
-function paintLinkedSync(node, id) {
-  const button = node.querySelector("button.sync");
-  const result = node.querySelector(".sync-result");
-  const state = linkedSync.get(id);
-  const busy = Boolean(state && state.busy);
-  if (button) {
-    button.disabled = busy;
-    button.textContent = busy ? "Syncing…" : "Sync chat history";
-  }
-  if (result) {
-    result.textContent = !busy && state && state.text ? state.text : "";
-    result.classList.toggle("fail", Boolean(!busy && state && state.error));
-  }
-}
-async function syncLinkedHistory(id) {
-  if (linkedSync.get(id)?.busy) return;
-  linkedSync.set(id, { busy: true, text: "", error: false });
-  const node = document.querySelector('#linkedPhones .linked-phone[data-id="' + id + '"]');
-  if (node) paintLinkedSync(node, id);
-  try {
-    const result = await post("linked/" + encodeURIComponent(id) + "/sync");
-    linkedSync.set(id, { busy: false, text: syncResultText(result.chats, result.messages), error: false });
-    await loadLinked().catch(console.error);
-  } catch (err) {
-    linkedSync.set(id, { busy: false, text: err.message || "Could not sync chat history", error: true });
-  }
-  const again = document.querySelector('#linkedPhones .linked-phone[data-id="' + id + '"]');
-  if (again) paintLinkedSync(again, id);
-}
-async function disconnectLinkedPhone(id, label) {
-  if (linkedBusy.has(id)) return;
-  if (!confirm("Log out " + label + " only? Other linked phones stay connected. This phone keeps its WhatsApp chats.")) return;
-  linkedBusy.add(id);
-  try {
-    await post("linked/phones/" + encodeURIComponent(id) + "/disconnect");
-    await loadLinked();
-  } catch (err) {
-    alert(err.message);
-  } finally {
-    linkedBusy.delete(id);
-  }
-}
-document.getElementById("linkedAdd").addEventListener("click", async () => {
-  const button = document.getElementById("linkedAdd");
-  button.disabled = true;
-  try {
-    await post("linked/phones");
-    await loadLinked();
-  } catch (err) {
-    alert(err.message);
-    button.disabled = false;
-  }
-});
-
 document.getElementById("googleForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
@@ -1474,14 +1142,6 @@ setInterval(() => {
   if (document.hidden) return;
   if (state.view === "chats") refresh();
 }, 10000);
-setInterval(() => {
-  if (document.hidden || state.view !== "linked") return;
-  loadLinked().catch(console.error);
-}, 2000);
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden || state.view !== "linked") return;
-  loadLinked().catch(console.error);
-});
 </script>
 </body>
 </html>

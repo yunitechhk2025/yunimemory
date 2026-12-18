@@ -7,7 +7,7 @@ import { buildConversationPrompt, type HistoryRow } from "./conversation-history
 import { pool } from "./db.ts";
 import { demoCommand } from "./demo-cases.ts";
 import { bossRuleContext, bossRuleTools, explicitBossRule, listBossRules, loadBossRuleTurn, saveBossRule, type RuleTurn } from "./boss-rules.ts";
-import { BOSS_EXTRA_INSTRUCTIONS, CLARIFY_INSTRUCTIONS, LINKED_CHAT_INSTRUCTIONS, bossTimeLine, bossToolSet } from "./boss-tools.ts";
+import { BOSS_EXTRA_INSTRUCTIONS, CLARIFY_INSTRUCTIONS, bossTimeLine, bossToolSet } from "./boss-tools.ts";
 import { googleConnected } from "./google.ts";
 import { completeChat, type ChatMessage, type ImagePart, type Tools } from "./llm.ts";
 import { plainWhatsApp } from "./plain-whatsapp.ts";
@@ -157,8 +157,7 @@ const BOSS_NOT_CONNECTED =
 
 /**
  * Tools when this WhatsApp number is listed in boss_numbers.
- * Customers are not, so they never receive linked-phone chats or Google tools.
- * Linked-phone reads are offered to every boss. Google tools need a connected account.
+ * Standing rules are available to every boss. Google tools need a connected account.
  */
 async function bossAccess(run: {
   waId: string; conversationId: string; afterId: string; triggerMessageId: string;
@@ -171,8 +170,8 @@ async function bossAccess(run: {
     loadBossRuleTurn(run.conversationId, run.afterId, run.triggerMessageId),
   ]);
   const instructions = google
-    ? `${BOSS_INSTRUCTIONS}\n${CLARIFY_INSTRUCTIONS}${BOSS_EXTRA_INSTRUCTIONS}\n${LINKED_CHAT_INSTRUCTIONS}\n${bossTimeLine()}`
-    : `${BOSS_NOT_CONNECTED}\n${CLARIFY_INSTRUCTIONS}${LINKED_CHAT_INSTRUCTIONS}`;
+    ? `${BOSS_INSTRUCTIONS}\n${CLARIFY_INSTRUCTIONS}${BOSS_EXTRA_INSTRUCTIONS}\n${bossTimeLine()}`
+    : `${BOSS_NOT_CONNECTED}\n${CLARIFY_INSTRUCTIONS}`;
   return {
     instructions: instructions + "\n" + bossRuleContext(rules),
     tools: bossRuleTools(run.waId, ruleTurn, bossToolSet(google)),

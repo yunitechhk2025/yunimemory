@@ -2,6 +2,8 @@
 
 [AGENTS.md](AGENTS.md) contains the short working instructions for coding agents. This guide maps the current implementation from entry points to stored data and external services.
 
+The business-only archive was verified locally on 18 December 2026 with disposable PostgreSQL and mock providers. The two-number simulation checked signed batches, unconfigured phone IDs, replay, both business number receipts, and blocked linked-history access for bosses and admins. The deployment workflow verifies both runtime channel configurations and checks the retired archive route when admin is enabled.
+
 The **Demo cases** workspace provides case-owned sources, drafts, quotes and follow-ups. See [Demo implementation and verification](YUNI_AI_DEMO_IMPLEMENTATION.md).
 
 ## How the pieces fit together
@@ -29,14 +31,8 @@ flowchart LR
     LLM -->|"Boss turns"| Tools["Boss tools"]
     Tools --> Google
     Tools --> Todos
-    Phones["Linked WhatsApp phones"] --> Baileys["Read-only Baileys sessions"]
-    Baileys --> Linked[("Linked sessions, chats, aliases and messages")]
-    Baileys --> Media
-    Baileys -->|"Fixed-recipient logout alert"| Google
-    Tools -->|"Stored chat reads"| Linked
     Admin["Admin dashboard and API"] --> Cloud
     Admin --> Events
-    Admin --> Linked
     Admin --> Graph
     Admin --> Settings[("Model, boss, OAuth and brief settings")]
     Settings --> LLM
@@ -44,16 +40,15 @@ flowchart LR
     Settings --> Briefs
     LLM --> Usage[("llm_usage")]
     Worker --> Usage
-    Baileys --> Usage
     Admin --> Usage
 ```
 
-The deployment runs Express, the webhook worker, and the Baileys sessions in one Node.js process. [db.ts](src/db.ts) owns the shared PostgreSQL pool and startup schema application. PostgreSQL stores Cloud API and linked-phone records in separate tables. Baileys credentials and Cloud voice and picture files sit on disk. PDF text is screened in memory. PostgreSQL queries and the `ai_messages` view supply the model's conversation context.
+The deployment runs Express and the webhook worker in one Node.js process. [db.ts](src/db.ts) owns the shared PostgreSQL pool and startup schema application. PostgreSQL stores Cloud API and linked-phone records in separate tables. Cloud voice and picture files sit on disk. PDF text is screened in memory. PostgreSQL queries and the `ai_messages` view supply the model's conversation context.
 
 ## Cloud API lifecycle
 
-1. [server.ts](src/server.ts) applies [schema.sql](db/schema.sql), starts Express, then starts the linked-phone manager and worker. `GET /health` runs `SELECT 1`. `GET /webhook/:channel` handles Meta verification. The POST verifies the HMAC against the raw bytes, parses JSON, screens and allowlists fields, inserts the sanitized payload with its URL channel, returns HTTP 200, and wakes the worker.
-2. [ingest.ts](src/ingest.ts) processes up to 100 queued events per pass, in ID order. Each event is normalized in a transaction. The business phone number ID takes priority over the webhook URL for routing. The URL can serve as a fallback when its channel has no configured phone ID. Inbound customer messages, staff echoes, and delivery receipts have distinct processing paths. Failed transactions leave the event available for operator retry after its error is cleared.
+1. [server.ts](src/server.ts) applies [schema.sql](db/schema.sql), starts Express, then starts the worker. `GET /health` runs `SELECT 1`. `GET /webhook/:channel` handles Meta verification. The POST verifies the HMAC against the raw bytes, checks for a WhatsApp Business Account payload, and screens and stores only changes whose phone ID matches a configured business channel. Signed deliveries with no eligible change receive HTTP 200 without an inbox row. The URL channel identifies which app secret verified the delivery.
+2. [ingest.ts](src/ingest.ts) processes up to 100 queued events per pass, in ID order. Each event is normalized in a transaction. The business phone number ID determines routing. The worker ignores any other ID, including when processing old inbox records. Inbound customer messages, staff echoes, and delivery receipts have distinct processing paths. Failed transactions leave the event available for operator retry after its error is cleared.
 3. Once the transaction commits, [agent.ts](src/agent.ts) uses [whatsapp.ts](src/whatsapp.ts) to send the combined read-and-typing request and a separate 👌 reaction in parallel. Only newly inserted inbound messages on the configured agent number qualify. An in-memory per-recipient timer refreshes typing roughly every 20 seconds.
 4. [worker.ts](src/worker.ts) refreshes typing, downloads Cloud voice notes and images for both numbers, screens PDF text locally, answers agent batches, then checks due briefs. The loop wakes on demand or polls after five seconds. Graph download retries use a growing delay and stop at five attempts.
 5. The agent groups inbound messages after the latest claimed trigger for each qualifying conversation. It waits for pending attachment screening in that batch, then claims the latest inbound row via the unique `agent_runs.trigger_message_id`. Every claimed run advances the conversation watermark, including skipped and failed runs. A run outside the 24-hour window records a skip.
@@ -67,9 +62,9 @@ Summaries in `conversation_summaries` cover one conversation and audience throug
 
 Verified locally on 15 December 2026 with disposable PostgreSQL and mock providers. The checks covered 65 verbatim messages below budget, the exact 60% boundary, partial compaction and resume, pending PDFs, history isolation, WhatsApp redelivery, dashboard diagnostics and large tool results. The two-number media simulation also passed.
 
-Both Cloud API numbers and linked phones apply local text redaction. The human number archives screened content for staff. The agent number supplies screened text to the model. A staff reply typed in the dashboard is rejected if it contains detected card or ID details. Staff replies sent independently from WhatsApp are screened when their echoes reach Yuni Memory.
+Both Cloud API numbers apply local text redaction. The human number archives screened content for staff. The agent number supplies screened text to the model. A staff reply typed in the dashboard is rejected if it contains detected card or ID details. Staff replies sent independently from WhatsApp are screened when their echoes reach Yuni Memory.
 
-Cloud voice notes and images are archived for both numbers. Configured transcription sends audio to Gemini or a Whisper-compatible API. The agent can send up to three recent JPEG, PNG, or WebP pictures up to 5 MiB each to a vision-capable chat route. The code screens captions and returned transcripts as text. Linked-phone voice transcription also uses the configured route. [local-media.ts](src/local-media.ts) continues to screen PDF text through Poppler, up to 20 pages. PDFs with no readable text, unsupported files, failed scans, and files above 8 MiB get a placeholder.
+Cloud voice notes and images are archived for both numbers. Configured transcription sends audio to Gemini or a Whisper-compatible API. The agent can send up to three recent JPEG, PNG, or WebP pictures up to 5 MiB each to a vision-capable chat route. The code screens captions and returned transcripts as text. [local-media.ts](src/local-media.ts) continues to screen PDF text through Poppler, up to 20 pages. PDFs with no readable text, unsupported files, failed scans, and files above 8 MiB get a placeholder.
 
 ## What the system stores and what the model sees
 
@@ -84,10 +79,6 @@ flowchart LR
     Msg --> View["ai_messages"]
     CloudText --> View
     View -->|"Recent agent history and same-contact human history"| Prompt["Customer or boss prompt"]
-    Session[("linked_sessions")] --> Chat[("linked_chats")]
-    Chat --> LinkedMsg[("linked_messages")]
-    Alias[("linked_jid_aliases")] --> Chat
-    LinkedMsg -->|"Explicit boss tool read"| Prompt
     Boss[("boss_numbers")] -->|"Sender authorization"| Prompt
     Boss --> Rules[("boss_rules")]
     Rules -->|"Standing preferences for this boss"| Prompt
@@ -100,8 +91,8 @@ flowchart LR
 | `message_status_events` | Delivery history dedupes by WhatsApp message ID, status, and occurrence time. Receipts may arrive independently of the stored message. |
 | `media`, `transcripts`, `ai_messages` | One Cloud media row per message and one transcript per media/model. The view selects the latest transcript and falls back to body, caption, or button text. Screened PDFs add text or a placeholder to the message body. Cloud voice and picture originals are retained in the media archive. |
 | `agent_runs` | One run per batch trigger with prompt, reply, status, error, latency, usage, and optional reply-message link. |
-| `linked_sessions`, `linked_chats`, `linked_messages`, `linked_jid_aliases` | Chats are keyed by session and JID. Linked messages dedupe by session and WhatsApp message ID. The numeric chat ID is used by admin and boss tools. JID aliases are session-scoped. Screened attachment text lives on linked message rows. |
-| `linked_logout_alerts` | Durable pending/sent tracking, with one pending alert per linked session. The sending path reconciles pending rows with saved registration state at startup. |
+| `linked_sessions`, `linked_chats`, `linked_messages`, `linked_jid_aliases` | Chats are keyed by session and JID. Linked messages dedupe by session and WhatsApp message ID. These legacy tables are retained separately from Cloud conversations. |
+| `linked_logout_alerts` | Historical companion logout tracking. The alert scheduler is inactive. |
 | `boss_numbers`, `boss_rules`, `google_account`, `todos` | Allowlisted senders, per-boss standing rules, a shared Google OAuth account, and a shared to-do list. |
 | `brief_settings`, `brief_deliveries` | Schedule toggles and one delivery record per brief kind, boss WhatsApp ID, and Hong Kong date. |
 | `llm_routes`, `app_settings`, `transcribe_config`, `llm_usage` | Model routing, environment-route priority, legacy transcription configuration, and provider usage observations. |
@@ -112,34 +103,29 @@ The sanitized webhook inbox supports re-normalizing inbound and echo data. Outbo
 
 - [llm.ts](src/llm.ts) tries enabled routes by ascending priority. The `LLM_*` environment route joins the order when a URL and key are configured. Its default priority is `1000`, adjustable in the dashboard. Both provider types use OpenAI-compatible chat completions. A tool-enabled turn can run up to six tool rounds, then request final text. A valid `ask_clarifying_question` call ends the turn with the question. The next inbound uses normal conversation history to continue.
 - [sensitive.ts](src/sensitive.ts) screens card number patterns, labelled security codes and expiry dates, HKID formats, and labelled passport numbers. The chat client screens text again before provider requests. Detection can miss atypical or incomplete values. Use a separate channel for legitimate payment or ID collection.
-- [boss-tools.ts](src/boss-tools.ts) controls tool descriptions and dispatch. Allowlisted senders get linked chat reads. When Google is connected, the offered tools include Calendar, Gmail drafts, Drive, to-dos, and meeting notes. Ordinary customer turns use the customer system prompt with conversation context. Boss instructions add Hong Kong date context and ambiguity handling to the prompt.
+- [boss-tools.ts](src/boss-tools.ts) controls tool descriptions and dispatch. When Google is connected, the offered tools include Calendar, Gmail drafts, Drive, to-dos, and meeting notes. Ordinary customer turns use the customer system prompt with conversation context. Boss instructions add Hong Kong date context and ambiguity handling to the prompt.
 - [google.ts](src/google.ts) owns OAuth and provider calls. Calendar creates events without inviting guests. Updating or cancelling an event with attendees can notify them. Gmail supports reads and recipient-free drafts, including threaded replies. Drive lists and reads files and converts supported PDFs and Office files through temporary Google-native copies. Meeting notes create one Google Doc and add action items through [todos.ts](src/todos.ts). [todo-match.ts](src/todo-match.ts) resolves completion phrases and lets the tool ask when several items fit.
 - [briefs.ts](src/briefs.ts) runs inside the worker. The daily 08:30 Hong Kong brief defaults on and includes the day's calendar, recent unread mail, and open to-dos. The optional Friday 18:00 wrap defaults off and covers Monday's calendar and open to-dos. [hk-time.ts](src/hk-time.ts) supplies Hong Kong date logic. [brief-text.ts](src/brief-text.ts) builds structured facts, including overlapping appointments and possible travel time between different locations. A model can rephrase the facts into Cantonese. If phrasing fails validation, the worker uses the original facts. An expired or missing agent-number service window records a skip for the day.
 - [usage.ts](src/usage.ts) collects tokens and audio duration where providers report them. The admin totals combine per-call rows with older run and transcript rows only when those rows lack captured usage. It shows Hong Kong month and lifetime totals with model list-price estimates where known.
 
 ### Standing boss rules
 
-[boss-rules.ts](src/boss-rules.ts) recognizes English and Chinese memory signals such as “remember,” “going forward,” “記住,” and “以後” on the agent number. Clear standalone rules can be saved without asking the model. An ambiguous “remember the rules” can refer to one recent directive or prompt a short clarification. The model has tools to save, list, update, and forget a rule. Mutations require a matching current boss message, and rule text must come from the boss's original words. Linked chats, staff history, and model tool output may inform an answer but cannot authorize a write.
+[boss-rules.ts](src/boss-rules.ts) recognizes English and Chinese memory signals such as “remember,” “going forward,” “記住,” and “以後” on the agent number. Clear standalone rules can be saved without asking the model. An ambiguous “remember the rules” can refer to one recent directive or prompt a short clarification. The model has tools to save, list, update, and forget a rule. Mutations require a matching current boss message, and rule text must come from the boss's original words. Only the current authorized boss message can authorize a standing rule change.
 
 Rules are persisted in PostgreSQL per boss WhatsApp number, loaded for subsequent boss turns, and available independently of Google. Each boss can save up to 20 rules of up to 400 characters. Recurring preferences remain subject to the app's system instructions and permissions. Recognized sensitive values and temporary instructions are excluded. Ordinary customer prompts never receive the rules or memory tools.
 
-## Linked phones
+## Legacy linked-phone archive
 
-[linked-device.ts](src/linked-device.ts) manages up to five Baileys companions. The original phone uses the root of `LINKED_AUTH_DIR` under session ID `legacy`. Added phones persist independently under `phones/<id>/`. The app exposes pairing, session status, history sync and disconnect from the Linked device tab.
-
-- A session wires connection, credential, chat, contact, and message events. Live messages and backlog use separate queues. Supported media is read into bounded memory and the screened result is written back to the linked record. The socket wrapper blocks chat sends, read receipts, presence, and other listed mutations.
-- WhatsApp private LIDs and phone-number JIDs can represent the same chat. The alias and folding code merges stored data within a session, and rescanning an already known phone can absorb its old session. Contact sync records saved names and WhatsApp profile names. Stored chat search matches name tokens and phone-number suffixes. Multiple matches prompt the boss for a choice.
-- The admin's history sync asks an open phone for contact names and recent history using already stored messages as anchors. The boss's linked tools query the stored archive. The boss chat read caps output at 40 messages and about 12,000 characters.
-- Logout or disconnect can create a persistent alert and send a Gmail message to the fixed address in `sendLinkedPhoneLogoutMail`, with a replacement QR if available. This path is independent of the assistant's draft tools.
+The running application archives the two configured WhatsApp Business Cloud API numbers. The companion process, pairing and sync routes, dashboard tab, and boss chat tools have been disconnected from the app. Deployment retains the old database tables and the unmounted auth volume. The dashboard omits old diagnostic inputs that include tool turns and linked-chat instructions. Replies already sent to business chats and summaries may contain earlier excerpts. Database records and backups are subject to a separate retention decision.
 
 ## Administration and deployment
 
 | Entry point | Purpose |
 | --- | --- |
-| [admin.ts](src/admin.ts) and [admin.html](src/admin.html) | Basic-auth router and the plain HTML dashboard. Tabs cover chats, webhook errors and replay, agent runs, usage, models, linked devices, and Boss & Google. Mutations use the dashboard request header. Cloud media downloads also require admin auth. |
+| [admin.ts](src/admin.ts) and [admin.html](src/admin.html) | Basic-auth router and the plain HTML dashboard. Tabs cover chats, webhook errors and replay, agent runs, usage, models, and Boss & Google. Mutations use the dashboard request header. Cloud media downloads also require admin auth. |
 | `/admin/google/connect` and `/admin/google/callback` | OAuth flow with a 10-minute, in-memory, one-use state. The exact registered callback must match the host, using HTTP on localhost and HTTPS otherwise. A Node restart clears outstanding state. |
-| [config.ts](src/config.ts) and [.env.example](.env.example) | Environment config. `DATABASE_URL` is mandatory. A channel needs both verify token and app secret to accept webhooks. Phone IDs and access tokens control routing and outbound work. Empty `ADMIN_PASSWORD` disables the admin router. |
-| [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), and [production Compose](deploy/docker-compose.prod.yml) | Node 22 runtime with `ffmpeg` in the app image. Local Compose starts PostgreSQL 17. Production persists `pgdata`, `media`, and `linked_auth`; its app port binds to loopback, default 3920. |
+| [config.ts](src/config.ts) and [.env.example](.env.example) | Environment config. `DATABASE_URL` is mandatory. A business channel needs its phone ID, webhook verify token, and app secret to archive messages. Phone IDs and access tokens control routing and outbound work. Empty `ADMIN_PASSWORD` disables the admin router. |
+| [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), and [production Compose](deploy/docker-compose.prod.yml) | Node 22 runtime with `ffmpeg` in the app image. Local Compose starts PostgreSQL 17. Production mounts the database and media volumes. Its app port binds to loopback, default 3920. |
 | [deploy.sh](deploy/deploy.sh), [host Nginx templates](deploy/nginx/host/), and [Deploy workflow](.github/workflows/deploy.yml) | GitHub Actions can deploy on pushes to `main` or on manual dispatch over SSH. Host Nginx terminates TLS and proxies to the app, with Certbot webroot provisioning as needed. The deployment checks local and origin HTTPS health, then the workflow checks public health. The active host-Nginx script requires `MTLS=off`. |
 | [Diagnose Nginx](.github/workflows/diagnose-nginx.yml) and [Report deploy host](.github/workflows/report-deploy-host.yml) | Manual operations workflows for inspecting the host and app routing. |
 
@@ -154,7 +140,7 @@ docker compose up -d db
 npm run dev
 ```
 
-For the mock flow, use disposable data, dummy credentials for both channels, and a fresh PostgreSQL database. Set `GRAPH_BASE_URL` and `LLM_BASE_URL` to `http://localhost:4010`, clear `GRAPH_API_VERSION`, and use an empty `LINKED_AUTH_DIR`. Run `npm run simulate` after starting the app. The simulator checks both channels, attachment screening, redelivery, and the text sent to a fake model. With a local admin password and dummy transcription settings, it also verifies that a staff reply containing a card number is rejected.
+For the mock flow, use disposable data, dummy credentials for both channels, and a fresh PostgreSQL database. Set `GRAPH_BASE_URL` and `LLM_BASE_URL` to `http://localhost:4010`, and clear `GRAPH_API_VERSION`. Run `npm run simulate` after starting the app. The simulator checks both channels, phone IDs and replay, access to historical linked data, media screening, redelivery, and model requests. With a local admin password and dummy transcription settings, it also verifies that a staff reply containing a card number is rejected.
 
 Before rolling this out to existing data, review historical webhooks, media, transcripts, logs, and backups under the applicable retention policy. This change leaves those records in place. WhatsApp and linked phones can retain the original messages in their own systems.
 

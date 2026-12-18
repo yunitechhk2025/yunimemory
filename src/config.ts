@@ -82,3 +82,15 @@ export const config = {
     fallbackReply: process.env.AGENT_FALLBACK_REPLY || "抱歉，我暂时无法回答，请稍后再试。",
   },
 };
+
+/** One Meta webhook can deliver changes for either configured business number. */
+export function businessChannel(phoneNumberId: string | undefined): ChannelName | null {
+  if (!phoneNumberId) return null;
+  if (phoneNumberId === config.channels.human?.phoneNumberId) return "human";
+  if (phoneNumberId === config.channels.agent?.phoneNumberId) return "agent";
+  return null;
+}
+
+export function isBusinessPhoneNumberId(phoneNumberId: string | undefined): boolean {
+  return businessChannel(phoneNumberId) !== null;
+}

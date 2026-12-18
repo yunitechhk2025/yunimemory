@@ -1,7 +1,7 @@
 // Turns a sanitized webhook payload into contacts / conversations / messages / media rows.
 import type pg from "pg";
 import { acknowledgeInbound } from "./agent.ts";
-import { config, type ChannelConfig, type ChannelName } from "./config.ts";
+import { businessChannel, config, isBusinessPhoneNumberId, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 import { sanitizeWebhook } from "./sensitive.ts";
 
@@ -40,7 +40,7 @@ function toDate(unixSeconds: string): Date {
 }
 
 interface Origin {
-  channel: ChannelName | null;
+  channel: ChannelName;
   direction: "inbound" | "outbound";
   senderType: "customer" | "staff" | "agent";
   source: "webhook" | "echo" | "api";
@@ -151,34 +151,14 @@ async function saveStatus(db: pg.PoolClient, status: WaStatus): Promise<void> {
   );
 }
 
-/**
- * The channel a business number belongs to. One Meta app (= one webhook URL)
- * can deliver events for several numbers, so the URL's channel is only a
- * fallback when that channel has no phone number ID configured.
- */
-export function resolveChannel(
-  phoneNumberId: string | undefined,
-  webhookChannel: ChannelName | null,
-  channels: Record<ChannelName, ChannelConfig | undefined> = config.channels,
-): ChannelName | null {
-  if (phoneNumberId) {
-    if (phoneNumberId === channels.human?.phoneNumberId) return "human";
-    if (phoneNumberId === channels.agent?.phoneNumberId) return "agent";
-  }
-  if (!phoneNumberId || !(webhookChannel && channels[webhookChannel]?.phoneNumberId)) return webhookChannel;
-  throw new Error(
-    `Event for unassigned phone_number_id ${phoneNumberId} arrived on the ${webhookChannel} webhook; ` +
-      `set WA_HUMAN_PHONE_NUMBER_ID or WA_AGENT_PHONE_NUMBER_ID to ${phoneNumberId} to assign it to a channel`,
-  );
-}
-
-async function ingestPayload(db: pg.PoolClient, payload: any, webhookChannel: ChannelName | null): Promise<AgentInbound[]> {
+async function ingestPayload(db: pg.PoolClient, payload: any): Promise<AgentInbound[]> {
   const inbound: AgentInbound[] = [];
   for (const entry of payload?.entry ?? []) {
     for (const change of entry.changes ?? []) {
       const value = change.value ?? {};
       const metadata: Metadata = value.metadata ?? {};
-      const channel = resolveChannel(metadata.phone_number_id, webhookChannel);
+      const channel = businessChannel(metadata.phone_number_id);
+      if (!channel) continue;
       const names = new Map<string, string | undefined>(
         (value.contacts ?? []).map((c: any) => [c.wa_id, c.profile?.name]),
       );
@@ -206,7 +186,7 @@ async function ingestPayload(db: pg.PoolClient, payload: any, webhookChannel: Ch
 /** Normalizes every stored webhook event that has not been processed yet. */
 export async function ingestPendingEvents(): Promise<void> {
   const { rows } = await pool.query(
-    `SELECT id, channel, payload FROM webhook_events
+    `SELECT id, payload FROM webhook_events
      WHERE processed_at IS NULL AND error IS NULL
      ORDER BY id LIMIT 100`,
   );
@@ -215,7 +195,7 @@ export async function ingestPendingEvents(): Promise<void> {
     let inbound: AgentInbound[] = [];
     try {
       await db.query("BEGIN");
-      inbound = await ingestPayload(db, sanitizeWebhook(event.payload), event.channel);
+      inbound = await ingestPayload(db, sanitizeWebhook(event.payload, isBusinessPhoneNumberId));
       await db.query("UPDATE webhook_events SET processed_at = now() WHERE id = $1", [event.id]);
       await db.query("COMMIT");
     } catch (err) {

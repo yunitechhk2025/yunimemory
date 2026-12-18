@@ -77,15 +77,20 @@ function sanitizeMessage(raw: RecordValue): RecordValue {
   return msg;
 }
 
-export function sanitizeWebhook(payload: unknown): RecordValue {
+export function sanitizeWebhook(
+  payload: unknown,
+  acceptsPhone: (phoneNumberId: string | undefined) => boolean,
+): { entry: { changes: RecordValue[] }[] } {
   return {
     entry: objects(object(payload).entry).map((entry) => ({
-      changes: objects(entry.changes).map((change) => {
+      changes: objects(entry.changes).flatMap((change) => {
         const value = object(change.value);
         const metadata = object(value.metadata);
-        return { value: {
+        const phoneNumberId = plain(metadata.phone_number_id);
+        if (!acceptsPhone(phoneNumberId)) return [];
+        return [{ value: {
           metadata: {
-            phone_number_id: plain(metadata.phone_number_id),
+            phone_number_id: phoneNumberId,
             display_phone_number: plain(metadata.display_phone_number),
           },
           contacts: objects(value.contacts).map((contact) => ({
@@ -100,8 +105,8 @@ export function sanitizeWebhook(payload: unknown): RecordValue {
             timestamp: plain(status.timestamp),
             recipient_id: plain(status.recipient_id),
           })),
-        } };
+        } }];
       }),
-    })),
+    })).filter((entry) => entry.changes.length > 0),
   };
 }

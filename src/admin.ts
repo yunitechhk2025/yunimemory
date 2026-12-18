@@ -18,7 +18,6 @@ import {
 } from "./google.ts";
 import { GEMINI_OPENAI_BASE, checkAllRoutes, listRoutes, setEnvLlmPriority, testRoute } from "./llm.ts";
 import { usageReport } from "./usage.ts";
-import { addLinkedPhone, disconnectLinkedDevice, LinkedSyncError, linkedDeviceView, readLinkedChat, syncLinkedPhone } from "./linked-device.ts";
 import { kick } from "./worker.ts";
 import { clearTranscribeConfig, saveTranscribeConfig, transcribeView } from "./transcribe.ts";
 import { sendText } from "./whatsapp.ts";
@@ -453,95 +452,12 @@ admin.delete("/api/transcribe", async (req, res) => {
   res.json(await transcribeView());
 });
 
-admin.get("/api/linked", async (req, res) => {
-  const q = typeof req.query.q === "string" ? req.query.q : null;
-  const session = typeof req.query.session === "string" ? req.query.session : null;
-  res.json(await linkedDeviceView(q, session));
-});
-
-admin.get("/api/linked/chats/:id/messages", async (req, res) => {
-  const id = Number(req.params.id);
-  if (!Number.isInteger(id) || id <= 0) {
-    res.sendStatus(400);
-    return;
-  }
-  const chat = await readLinkedChat(id, 500, true);
-  if (!chat) {
-    res.sendStatus(404);
-    return;
-  }
-  res.json({
-    id: chat.id,
-    title: chat.title,
-    is_group: chat.isGroup,
-    phone_label: chat.phoneLabel,
-    older_omitted: chat.olderOmitted,
-    messages: chat.messages.map((message) => ({
-      sender: message.sender,
-      sent_at: message.sentAt,
-      text: message.text,
-      transcript: message.transcript,
-      note: message.note,
-      from_me: message.fromMe,
-      transcript_error: message.transcriptError,
-    })),
-  });
-});
-
-admin.post("/api/linked/phones", async (req, res) => {
-  if (!requireXhr(req, res)) return;
-  try {
-    const phone = await addLinkedPhone();
-    res.json({ ok: true, id: phone.id });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Could not add a phone";
-    res.status(400).json({ error: message });
-  }
-});
-
-admin.post("/api/linked/phones/:id/disconnect", async (req, res) => {
-  if (!requireXhr(req, res)) return;
-  const raw = req.params.id;
-  const id = typeof raw === "string" ? raw : Array.isArray(raw) ? raw[0] ?? "" : "";
-  if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) {
-    res.sendStatus(400);
-    return;
-  }
-  const removed = await disconnectLinkedDevice(id);
-  if (!removed) {
-    res.sendStatus(404);
-    return;
-  }
-  res.json({ ok: true });
-});
-
-admin.post("/api/linked/:id/sync", async (req, res) => {
-  if (!requireXhr(req, res)) return;
-  const raw = req.params.id;
-  const id = typeof raw === "string" ? raw : Array.isArray(raw) ? raw[0] ?? "" : "";
-  if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(id)) {
-    res.sendStatus(400);
-    return;
-  }
-  try {
-    const result = await syncLinkedPhone(id);
-    res.json({ ok: true, chats: result.chats, messages: result.messages });
-  } catch (err) {
-    if (err instanceof LinkedSyncError) {
-      res.status(err.status).json({ error: err.message });
-      return;
-    }
-    const message = err instanceof Error ? err.message : "Could not sync chat history";
-    res.status(500).json({ error: message.replace(/https?:\/\/\S+/gi, "[url]").replace(/\s+/g, " ").slice(0, 200) });
-  }
-});
-
 admin.get("/api/usage", async (_req, res) => {
   res.json(await usageReport());
 });
 
 admin.get("/api/agent-runs", async (req, res) => {
-  const { rows } = await pool.query(
+  const { rows } = await pool.query<{ input: unknown }>(
     `SELECT r.id, r.conversation_id, r.status, r.model, r.input, r.output, r.error, r.latency_ms,
             r.created_at, r.finished_at, c.wa_id, c.profile_name, r.context_usage,
             r.input_tokens, r.output_tokens
@@ -552,6 +468,17 @@ admin.get("/api/agent-runs", async (req, res) => {
      LIMIT $1`,
     [limit(req.query.limit, 100, 500)],
   );
+  // Older diagnostics recorded the full tool transcript without reliable tool names.
+  for (const row of rows) {
+    if (
+      Array.isArray(row.input) &&
+      row.input.some((message) => message?.role === "tool") &&
+      row.input.some((message) => message?.role === "system" &&
+        typeof message.content === "string" && message.content.includes("linked_read_chat"))
+    ) {
+      row.input = null;
+    }
+  }
   res.json(rows);
 });
 

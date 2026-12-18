@@ -1,10 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import express from "express";
 import { admin } from "./admin.ts";
-import { config, type ChannelConfig } from "./config.ts";
+import { config, isBusinessPhoneNumberId, type ChannelConfig } from "./config.ts";
 import { applySchema, pool } from "./db.ts";
 import { sanitizeWebhook } from "./sensitive.ts";
-import { startLinkedDevice } from "./linked-device.ts";
 import { kick, runWorker } from "./worker.ts";
 
 function isValidSignature(appSecret: string, body: Buffer, header: string | undefined): boolean {
@@ -61,9 +60,19 @@ app.post("/webhook/:channel", express.raw({ type: () => true, limit: "5mb" }), a
     res.sendStatus(400);
     return;
   }
+  if (!payload || typeof payload !== "object" || !("object" in payload) ||
+      payload.object !== "whatsapp_business_account") {
+    res.sendStatus(200);
+    return;
+  }
+  const businessPayload = sanitizeWebhook(payload, isBusinessPhoneNumberId);
+  if (businessPayload.entry.length === 0) {
+    res.sendStatus(200);
+    return;
+  }
   await pool.query("INSERT INTO webhook_events (channel, payload) VALUES ($1, $2)", [
     channel.name,
-    JSON.stringify(sanitizeWebhook(payload)),
+    JSON.stringify(businessPayload),
   ]);
   res.sendStatus(200);
   kick();
@@ -74,5 +83,4 @@ const enabled = Object.values(config.channels).filter(Boolean).map((c) => c!.nam
 app.listen(config.port, () => {
   console.log(`Yuni memory listening on port ${config.port}; channels: ${enabled.join(", ") || "none"}`);
 });
-startLinkedDevice();
 void runWorker();
