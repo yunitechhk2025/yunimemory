@@ -1,3 +1,4 @@
+import { feedback } from "./feedback-styles.ts";
 import { pool } from "./db.ts";
 import type { Tools } from "./llm.ts";
 import { redactSensitive } from "./sensitive.ts";
@@ -76,6 +77,8 @@ export function explicitBossRule(turn: RuleTurn): { text: string | null; chinese
     const clarified = forward.exec(current)?.[1] ?? (directive.test(current) ? current : null);
     if (clarified) return { text: clarified, chinese };
   }
+  const reminder = /^(?:我)?(?:刚刚|剛剛|刚才|剛才|頭先)有?(?:说过|說過|講過)[，,：: ]*((?:回复要|回覆要|以后|以後).+)$/u.exec(current)?.[1];
+  if (reminder && feedback(reminder)) return { text: reminder, chinese };
   if (identify(current) !== "save") return null;
   if (reference.test(current)) {
     const previous = turn.preceding && !separateTask.test(turn.preceding) && !temporary.test(turn.preceding)

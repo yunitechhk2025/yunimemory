@@ -24,6 +24,14 @@ export async function replyPreferences(run: Run, boss: boolean) {
       `SELECT preferences, paused, last_trigger >= $3 AS stale FROM reply_preferences
        WHERE conversation_id=$1 AND boss=$2`, args);
     const prefs: Preferences = row?.preferences ?? {};
+    const standing: Preferences = {};
+    if (boss) {
+      const rules = await db.query("SELECT rule FROM boss_rules WHERE boss_wa_id=$1 ORDER BY id", [run.waId]);
+      for (const {rule} of rules.rows) {
+        const style = feedback(rule)?.style;
+        if (style) standing[styles[style][0]] = {active: style};
+      }
+    }
     let paused: boolean = row?.paused ?? false;
     const { rows } = await db.query(
       `SELECT type, content,
@@ -61,6 +69,8 @@ export async function replyPreferences(run: Run, boss: boolean) {
           (zh ? "已恢復學習及使用回覆偏好。" : "Reply preferences enabled.");
       } else if (["/style","我的回覆偏好","我的回复偏好"].includes(command)) {
         const items = keys.flatMap(key => {
+          const rule = standing[key]?.active;
+          if (rule) return [styles[rule][zh ? 2 : 1] + (zh ? "（長期規則）" : " (standing rule)")];
           const entry = prefs[key];
           return [entry?.active, entry?.pending].flatMap((name,i) => name ?
             [styles[name][zh ? 2 : 1] + (i ? (zh ? "（待確認）" : " (pending)") : "")] : []);
@@ -101,7 +111,7 @@ export async function replyPreferences(run: Run, boss: boolean) {
       [config.channels.agent?.phoneNumberId,boss]);
     await db.query("COMMIT");
     const active = keys.flatMap(key => {
-      const name = prefs[key]?.active;
+      const name = standing[key] ? undefined : prefs[key]?.active;
       return name && !paused ? [styles[name][1]] : [];
     });
     const instructions = "For ordinary replies, a saved language overrides the default of matching the sender’s language. Only these reply style defaults are active: " + (active.join(", ") || "none") +

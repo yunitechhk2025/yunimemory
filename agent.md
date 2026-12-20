@@ -150,6 +150,8 @@ On 20 December 2026 the original disconnected-tool simulation produced a false s
 
 ### Standing boss rules
 
+On Number B, a boss can restate a recognized reply instruction such as “刚刚有说过，回复要直接，少长句。” Yuni saves the instruction without the reminder prefix. For recognized styles, `/style` and its Chinese aliases show the standing rule ahead of learned preferences in that category. Removing the rule reveals the underlying preference. Pausing or resetting learning leaves standing rules intact.
+
 [boss-rules.ts](src/boss-rules.ts) recognizes English and Chinese memory signals such as “remember,” “going forward,” “記住,” and “以後” on the agent number. Clear standalone rules can be saved without asking the model. An ambiguous “remember the rules” can refer to one recent directive or prompt a short clarification. The model has tools to save, list, update, and forget a rule. Mutations require a matching current boss message, and rule text must come from the boss's original words. Only the current authorized boss message can authorize a standing rule change.
 
 Rules are persisted in PostgreSQL per boss WhatsApp number, loaded for subsequent boss turns, and available independently of Google. Each boss can save up to 20 rules of up to 400 characters. Recurring preferences remain subject to the app's system instructions and permissions. Recognized sensitive values and temporary instructions are excluded. Ordinary customer prompts never receive the rules or memory tools.

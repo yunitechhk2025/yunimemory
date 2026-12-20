@@ -1,7 +1,7 @@
 export const styles = {
   urgent_first: ["tasks", "urgent tasks first with deadlines when known", "緊急事項優先並列出已知期限", /^(?:urgent tasks first|急事優先)$/u],
   chronological: ["tasks", "tasks sorted by deadline", "按期限排列", /^(?:sort tasks by deadline|按期限排列)$/u],
-  short: ["length", "concise", "簡短", /^(?:shorter|too long|keep it short|be brief|short replies|reply briefly|太長[啦了]?(?:，下次直接講重點就得)?|太长了?|簡短啲|简短点|直接講重點就得)$/u],
+  short: ["length", "concise", "簡短", /^(?:回复要直接[，,、 ]*少[长長]句|回覆要直接[，,、 ]*少[长長]句|shorter|too long|keep it short|be brief|short replies|reply briefly|太長[啦了]?(?:，下次直接講重點就得)?|太长了?|簡短啲|简短点|直接講重點就得)$/u],
   detailed: ["length", "detailed", "詳細", /^(?:more detail(?:s)?|be detailed|too short|detailed replies|詳細啲|详细点|講詳細啲|太短了?)$/u],
   cantonese: ["language", "Cantonese", "廣東話", /^(?:(?:reply in |use )?cantonese|用廣東話(?:答我|回覆)?|用广东话(?:回答我)?)$/u],
   english: ["language", "English", "英文", /^(?:(?:reply in |use )?english|用英文(?:答我|回答我|回覆)?)$/u],

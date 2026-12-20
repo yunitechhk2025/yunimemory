@@ -1,3 +1,4 @@
+import { explicitBossRule } from "../src/boss-rules.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { applySchema, pool } from "../src/db.ts";
@@ -16,6 +17,9 @@ for (const text of ["today only, shorter", "今次簡短啲", "👍", "he said: 
 assert.equal(feedback("太長啦，下次直接講重點就得。")?.explicit, true);
 assert.equal(feedback("以后用广东话回答我")?.style,"cantonese");
 
+const other = "99999999";
+await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1) ON CONFLICT DO NOTHING",[other]);
+await pool.query("INSERT INTO boss_rules(boss_wa_id,rule) VALUES ($1,'use english') ON CONFLICT DO NOTHING",[other]);
 for (const boss of [false,true]) {
   const waId = String(Date.now()) + Number(boss);
   if (boss) await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1) ON CONFLICT DO NOTHING", [waId]);
@@ -40,6 +44,17 @@ for (const boss of [false,true]) {
   await replyPreferences(first,boss);
   await replyPreferences(first,boss);
   assert.match((await turn("/style")).reply!,/concise \(pending\)/);
+  if (boss) {
+    await pool.query("INSERT INTO boss_rules(boss_wa_id,rule) VALUES ($1,'回复要直接,少长句。')", [waId]);
+    assert.equal((await turn("/style")).reply, "Enabled · concise (standing rule)");
+    assert.match((await turn("我的回复偏好")).reply!,/簡短（長期規則）/);
+    await turn("I prefer detailed replies");
+    assert.doesNotMatch((await turn("hello")).instructions,/active: detailed/);
+    await pool.query("DELETE FROM boss_rules WHERE boss_wa_id=$1",[waId]);
+    assert.equal((await turn("/style")).reply,"Enabled · detailed");
+    await turn("/style reset");
+    await turn("too long");
+  }
   assert.match((await turn("簡短啲")).instructions,/active: concise/);
   await turn("I prefer detailed replies");
   for (const text of ["too long", "簡短啲", "more details", "詳細啲", "too long"]) await turn(text);
@@ -69,5 +84,8 @@ for (const boss of [false,true]) {
   await turn("/style on");
   assert.equal((await turn("/style")).reply,"Enabled · No preferences");
 }
+const parse = (message:string) => explicitBossRule({messages:[message], preceding:null, awaitingRule:false});
+assert.equal(parse("刚刚有说过，回复要直接，少长句。")?.text,"回复要直接，少长句。");
+for (const text of ["刚刚有说过，回复要直接吗？","刚刚有说过，今次簡短啲","他刚刚有说过，回复要直接，少长句。"]) assert.equal(parse(text),null);
 await pool.end();
 console.log("Reply preference checks passed");
