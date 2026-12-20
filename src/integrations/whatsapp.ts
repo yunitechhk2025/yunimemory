@@ -102,6 +102,10 @@ async function send(channel: ChannelConfig, request: object): Promise<{ waMessag
 }
 
 async function post(channel: ChannelConfig, request: object, signal?: AbortSignal): Promise<unknown> {
+  if (channel.name !== "agent" || channel.phoneNumberId !== config.channels.agent?.phoneNumberId ||
+      channel.phoneNumberId === config.channels.human?.phoneNumberId) {
+    throw new Error("WhatsApp outbound operations are limited to the configured agent number");
+  }
   if (!channel.accessToken || !channel.phoneNumberId) {
     throw new Error(`Channel ${channel.name} needs an access token and phone number ID to send`);
   }
