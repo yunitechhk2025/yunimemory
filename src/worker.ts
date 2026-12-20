@@ -43,7 +43,8 @@ const MAX_STORED_MEDIA_BYTES = 25 * 1024 * 1024;
 
 async function screenPendingMedia(): Promise<void> {
   const { rows } = await pool.query(
-    `SELECT md.id, md.wa_media_id, md.kind, md.mime_type, md.created_at, cv.channel
+    `SELECT md.id, md.wa_media_id, md.kind, md.mime_type, md.created_at, cv.channel,
+            cv.business_phone_number_id, m.direction
      FROM media md
      JOIN messages m ON m.id = md.message_id
      JOIN conversations cv ON cv.id = m.conversation_id
@@ -52,7 +53,10 @@ async function screenPendingMedia(): Promise<void> {
      ORDER BY md.id LIMIT 10`,
   );
   for (const row of rows) {
-    let screened = unavailableMediaMessage(row.kind);
+    // The claimed agent turn handles these clips in memory. Preserve the caption in history.
+    const directVideo = row.kind === "video" && row.direction === "inbound" && row.channel === "agent" &&
+      row.business_phone_number_id === config.channels.agent?.phoneNumberId && Boolean(config.geminiVideoApiKey);
+    let screened = directVideo ? null : unavailableMediaMessage(row.kind);
     let retry = false;
     const channel = config.channels[row.channel as ChannelName];
     const restoreOriginal = row.kind === "audio" || row.kind === "image";
@@ -94,7 +98,7 @@ async function screenPendingMedia(): Promise<void> {
        )
        UPDATE messages m
        SET text_body = concat_ws(chr(10), NULLIF(m.text_body, ''), $4::text)
-       FROM handled WHERE m.id = handled.message_id AND handled.status = 'screened'`,
+       FROM handled WHERE m.id = handled.message_id AND handled.status = 'screened' AND $4::text IS NOT NULL`,
       [row.id, retry, MAX_DOWNLOAD_ATTEMPTS, screened],
     );
   }

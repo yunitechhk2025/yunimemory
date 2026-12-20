@@ -17,6 +17,10 @@ const card = "4111 1111 1111 1111";
 const hkid = "A123456(3)";
 const modelRequests: string[] = [];
 const downloads: string[] = [];
+const videoRequests: string[] = [];
+const videoBytes = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom-video-fixture")]);
+const videoAnswer = "At 00:01 the fixture shows a blue box.";
+
 const textOnlyCaption = "请根据说明回复：这是示例商品。";
 
 const linkedCanary = "PRIVATE_LINKED_CANARY";
@@ -40,7 +44,20 @@ function readBody(req: import("node:http").IncomingMessage): Promise<string> {
 const mock = createServer(async (req, res) => {
   const url = req.url ?? "";
   res.setHeader("content-type", "application/json");
-  if (url.endsWith("/audio/transcriptions")) {
+  if (url === "/v1beta/interactions") {
+    const json = await readBody(req);
+    videoRequests.push(json);
+    assert.equal(req.headers["x-goog-api-key"], "fixture-video");
+    const body = JSON.parse(json);
+    if (body.input[1]?.text.includes("PROVIDER FAILURE")) {
+      res.writeHead(503).end(JSON.stringify({ error: "NONPUBLIC_PROVIDER_ERROR" }));
+      return;
+    }
+    res.end(JSON.stringify({ status: "completed", steps: [
+      { type: "thought", summary: [{ type: "text", text: "must not be sent" }] },
+      { type: "model_output", content: [{ type: "text", text: videoAnswer }] },
+    ] }));
+  } else if (url.endsWith("/audio/transcriptions")) {
     voiceRequests.push(await readBody(req));
     res.end(JSON.stringify({ text: `Voice test CVV is 123` }));
   } else if (url.endsWith("/chat/completions")) {
@@ -81,10 +98,12 @@ const mock = createServer(async (req, res) => {
   } else {
     downloads.push(url);
     const image = url.includes("MEDIA_PICTURE");
-    const mime = image ? "image/png" : "audio/ogg";
+    const video = url.includes("MEDIA_VIDEO");
+    const mime = video ? "video/mp4" : image ? "image/png" : "audio/ogg";
     if (url.startsWith("/download/")) {
       res.setHeader("content-type", mime);
-      res.end(image ? pictureBytes : Buffer.from("OggS-local-test"));
+      if (url.includes("MEDIA_VIDEO_OVERSIZE")) res.setHeader("content-length", 16 * 1024 * 1024 + 1);
+      res.end(video ? videoBytes : image ? pictureBytes : Buffer.from("OggS-local-test"));
     } else {
       res.end(JSON.stringify({ url: `${mockOrigin}/download/${url.split("/").at(-1)}`, mime_type: mime }));
     }
@@ -218,6 +237,7 @@ try {
       ...process.env,
       GRAPH_BASE_URL: mockOrigin, GRAPH_API_VERSION: "",
       LLM_BASE_URL: mockOrigin, TRANSCRIBE_BASE_URL: mockOrigin,
+      NODE_ENV: "test", GEMINI_VIDEO_TEST_ORIGIN: mockOrigin,
     });
     base = app.origin;
   } else {
@@ -387,6 +407,76 @@ try {
   assert.equal((await db.query("SELECT rule FROM boss_rules WHERE id = $1", [memoryRuleId])).rows[0].rule, "Reply in English");
   await sendMemoryText(bossNumber, "Forget my reply rule");
   assert.equal((await db.query("SELECT 1 FROM boss_rules WHERE id = $1", [memoryRuleId])).rowCount, 0);
+  if (isolated && process.env.GEMINI_VIDEO_API_KEY) {
+    const videoUser = "85290006000";
+    const makeVideo = (channel: "agent" | "human", label: string, caption: string, mime = "video/mp4") => ({
+      channel,
+      payload: envelope(channel === "agent" ? agentPhone : humanPhone, "85230000001", "messages", {
+        messages: [{ from: videoUser, id: `wamid.video.${run}.${label}`,
+          timestamp: String(Math.floor(Date.now() / 1000)), type: "video",
+          video: { id: `MEDIA_VIDEO_${label}`, mime_type: mime, caption } }],
+      }),
+    });
+    async function expectVideoReply(event: ReturnType<typeof makeVideo>, replay = false) {
+      const start = sent.length;
+      await postWebhook(event);
+      if (replay) await postWebhook(event);
+      for (let i = 0; i < 80; i++) {
+        const reply = sent.slice(start).find(entry => entry.body.type === "text" && entry.body.to === videoUser);
+        if (reply) {
+          assert.equal(reply.phoneId, agentPhone);
+          return reply.body.text.body;
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      throw new Error("Video fixture did not receive a reply");
+    }
+
+    await postWebhook(makeVideo("human", "HUMAN", "DO_NOT_SEND_HUMAN_VIDEO"));
+    await postWebhook({
+      channel: "agent",
+      payload: envelope(agentPhone, "85230000001", "smb_message_echoes", {
+        message_echoes: [{ from: "85230000001", to: videoUser, id: `wamid.video.echo.${run}`,
+          timestamp: String(Math.floor(Date.now() / 1000)), type: "video",
+          video: { id: "MEDIA_VIDEO_ECHO", mime_type: "video/mp4", caption: "DO_NOT_SEND_ECHO_VIDEO" } }],
+      }),
+    });
+    assert.equal(await expectVideoReply(makeVideo("agent", "AGENT", `What happens here? card number: ${card}`), true), videoAnswer);
+    assert.equal(videoRequests.length, 1);
+    const videoRequest = JSON.parse(videoRequests[0]);
+    assert.equal(videoRequest.model, "gemini-4-hydrogen");
+    assert.equal(videoRequest.store, false);
+    assert.equal(videoRequest.tools, undefined);
+    assert.equal(videoRequest.previous_interaction_id, undefined);
+    assert.deepEqual(videoRequest.input[0], {
+      type: "video", mime_type: "video/mp4", data: videoBytes.toString("base64"), processing: "static",
+    });
+    assert.match(videoRequest.input[1].text, /What happens here/);
+    assert.ok(!videoRequests[0].includes(card));
+    assert.doesNotMatch(videoRequests[0], /DO_NOT_SEND|MEDIA_VIDEO/);
+
+    await sendMemoryText(videoUser, "Regular message after video");
+    assert.equal(videoRequests.length, 1, "A later text message must not send an earlier video again");
+    assert.equal(sent.filter(entry => entry.body.text?.body === videoAnswer).length, 1);
+    assert.match(await expectVideoReply(makeVideo("agent", "INVALID_TYPE", "unsupported", "video/quicktime")), /couldn’t analyze/);
+    assert.match(await expectVideoReply(makeVideo("agent", "OVERSIZE", "too large")), /couldn’t analyze/);
+    assert.equal(videoRequests.length, 1, "Invalid and oversized files must not be sent");
+    assert.match(await expectVideoReply(makeVideo("agent", "FAILURE", "PROVIDER FAILURE")), /couldn’t analyze/);
+    assert.equal(videoRequests.length, 2);
+    assert.ok(!downloads.some(url => /MEDIA_VIDEO_(HUMAN|ECHO|INVALID_TYPE)/.test(url)));
+
+    const archived = await db.query("SELECT storage_path FROM media WHERE kind = 'video'");
+    assert.equal(archived.rows.length, 6);
+    assert.ok(archived.rows.every(row => row.storage_path === null));
+    const caption = await db.query("SELECT text_body, raw->'video'->>'caption' AS caption FROM messages WHERE wa_message_id = $1",
+      [`wamid.video.${run}.AGENT`]);
+    assert.equal(caption.rows[0].text_body, caption.rows[0].caption, "The agent video caption should stay intact");
+    const diagnostics = await db.query("SELECT input, error FROM agent_runs WHERE model = 'gemini-4-hydrogen'");
+    assert.ok(!JSON.stringify(diagnostics.rows).includes(videoBytes.toString("base64")));
+    assert.ok(!JSON.stringify(diagnostics.rows).includes("NONPUBLIC_PROVIDER_ERROR"));
+    assert.ok(!modelRequests.some(request => request.includes(videoBytes.toString("base64"))));
+    console.log("Video simulation passed for agent-only scope, redelivery, unsupported inputs, and provider failure.");
+  }
   console.log("Boss rule simulation passed for save, clarification, persistence, authorization, recall, update, and deletion. Verified that linked history is unavailable to bosses and admins.");
   console.log("Privacy simulation passed for webhook storage, screened media, duplicate delivery, and model requests.");
 } finally {
