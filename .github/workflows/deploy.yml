@@ -18,6 +18,7 @@
 #   MTLS                 on|off (default off on first bootstrap)
 #   ADMIN_PASSWORD       Password for the /admin viewer (empty = viewer disabled)
 #   WA_HUMAN_* / WA_AGENT_* / LLM_* / TRANSCRIBE_API_KEY / GEMINI_VIDEO_API_KEY / GRAPH_API_VERSION
+#   GEMINI_VIDEO_REUSE_KEY is a production environment variable (true or false).
 #
 # First deploy clones the repo into DEPLOY_PATH if it is missing.
 # DEPLOY_USER must be root, or have passwordless sudo (for deploy.sh / docker).
@@ -60,6 +61,7 @@ jobs:
           GRAPH_API_VERSION: ${{ secrets.GRAPH_API_VERSION }}
           TRANSCRIBE_API_KEY: ${{ secrets.TRANSCRIBE_API_KEY }}
           GEMINI_VIDEO_API_KEY: ${{ secrets.GEMINI_VIDEO_API_KEY }}
+          GEMINI_VIDEO_REUSE_KEY: ${{ vars.GEMINI_VIDEO_REUSE_KEY == 'true' && 'true' || 'false' }}
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
@@ -69,7 +71,7 @@ jobs:
           password: ${{ secrets.DEPLOY_SSH_PASSWORD }}
           port: ${{ secrets.DEPLOY_PORT != '' && secrets.DEPLOY_PORT || 22 }}
           command_timeout: 25m
-          envs: DOMAIN,LETSENCRYPT_EMAIL,MTLS,ADMIN_PASSWORD,WA_HUMAN_VERIFY_TOKEN,WA_HUMAN_APP_SECRET,WA_HUMAN_ACCESS_TOKEN,WA_HUMAN_PHONE_NUMBER_ID,WA_AGENT_VERIFY_TOKEN,WA_AGENT_APP_SECRET,WA_AGENT_ACCESS_TOKEN,WA_AGENT_PHONE_NUMBER_ID,GRAPH_API_VERSION,TRANSCRIBE_API_KEY,GEMINI_VIDEO_API_KEY,LLM_BASE_URL,LLM_API_KEY,LLM_MODEL
+          envs: DOMAIN,LETSENCRYPT_EMAIL,MTLS,ADMIN_PASSWORD,WA_HUMAN_VERIFY_TOKEN,WA_HUMAN_APP_SECRET,WA_HUMAN_ACCESS_TOKEN,WA_HUMAN_PHONE_NUMBER_ID,WA_AGENT_VERIFY_TOKEN,WA_AGENT_APP_SECRET,WA_AGENT_ACCESS_TOKEN,WA_AGENT_PHONE_NUMBER_ID,GRAPH_API_VERSION,TRANSCRIBE_API_KEY,GEMINI_VIDEO_API_KEY,GEMINI_VIDEO_REUSE_KEY,LLM_BASE_URL,LLM_API_KEY,LLM_MODEL
           script: |
             set -euo pipefail
             DEPLOY_PATH="${{ secrets.DEPLOY_PATH }}"
@@ -138,6 +140,11 @@ jobs:
             set_kv GRAPH_API_VERSION "${GRAPH_API_VERSION:-}"
             set_kv TRANSCRIBE_API_KEY "${TRANSCRIBE_API_KEY:-}"
             set_kv GEMINI_VIDEO_API_KEY "${GEMINI_VIDEO_API_KEY:-}"
+            if [[ "${GEMINI_VIDEO_REUSE_KEY:-}" == true ]]; then
+              set_kv GEMINI_VIDEO_REUSE_KEY true
+            else
+              set_kv GEMINI_VIDEO_REUSE_KEY false
+            fi
             set_kv LLM_BASE_URL "${LLM_BASE_URL:-}"
             set_kv LLM_API_KEY "${LLM_API_KEY:-}"
             set_kv LLM_MODEL "${LLM_MODEL:-}"
@@ -177,6 +184,7 @@ jobs:
             run_root docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec -T app node --input-type=module <<'NODE'
             import { config } from "./src/config.ts";
             import { pool } from "./src/db.ts";
+            import { VIDEO_MODEL, videoApiKey } from "./src/integrations/gemini-video.ts";
             import { transcriptionEnabled } from "./src/transcribe.ts";
             try {
               const { human, agent } = config.channels;
@@ -206,7 +214,19 @@ jobs:
                 console.log("Number A dashboard send endpoint is unavailable.");
               }
               console.log("Voice transcription route configured: " + await transcriptionEnabled());
-              console.log("Gemini video analysis configured: " + Boolean(config.geminiVideoApiKey));
+              const videoKey = await videoApiKey();
+              console.log("Gemini video analysis configured: " + Boolean(videoKey));
+              if (videoKey && config.geminiVideoReuseKey && !config.geminiVideoApiKey) {
+                try {
+                  const model = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${VIDEO_MODEL}`, {
+                    headers: { "x-goog-api-key": videoKey }, redirect: "error", signal: AbortSignal.timeout(8000),
+                  });
+                  await model.body?.cancel();
+                  console.log("Existing Gemini key Hydrogen access: HTTP " + model.status);
+                } catch {
+                  console.log("Existing Gemini key Hydrogen access: network check unavailable.");
+                }
+              }
             } finally {
               await pool.end();
             }
