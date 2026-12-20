@@ -6,6 +6,13 @@ The business-only archive was verified locally on 18 December 2026 with disposab
 
 The **Demo cases** workspace provides case-owned sources, drafts, quotes and follow-ups. See [Demo implementation and verification](YUNI_AI_DEMO_IMPLEMENTATION.md).
 
+## Number A and Number B
+
+- **Number A · +852 6307 6218.** Yuni Memory reads and archives customer and staff conversations. Staff reply directly in WhatsApp, and the worker archives their echoes.
+- **Number B · +852 5361 5061.** Users chat with Yuni and authorized users teach it standing rules, workflows, and preferences. Yuni Memory sends replies, typing indicators, and reactions through Number B.
+
+The read-only release removes the dashboard composer and reply endpoint for Number A. Number B can use recent Number A records for the same WhatsApp sender. A boss using a different account has no cross-customer Number A search tool. This was reproduced on 21 December 2026 against `d8fb446` with a synthetic archived staff reply and two different senders. The two-number integration simulation covers this boundary. See the [LLM Wiki](llm-wiki.md) for the code map and the [deployment history](https://github.com/yunitechhk2025/yunimemory/actions/workflows/deploy.yml) for live revisions.
+
 ## Find the code for a task
 
 | Task | Entry point | Implementation and records | Check |

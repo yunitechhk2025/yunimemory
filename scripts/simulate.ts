@@ -407,6 +407,21 @@ try {
   assert.equal((await db.query("SELECT rule FROM boss_rules WHERE id = $1", [memoryRuleId])).rows[0].rule, "Reply in English");
   await sendMemoryText(bossNumber, "Forget my reply rule");
   assert.equal((await db.query("SELECT 1 FROM boss_rules WHERE id = $1", [memoryRuleId])).rowCount, 0);
+  const previousStaffReply = "明天送到";
+  const promptFor = (question: string) => {
+    const request = modelRequests.map(json => JSON.parse(json)).find(body =>
+      body.messages.length > 2 && body.messages.at(-1)?.role === "user" &&
+      body.messages.at(-1)?.content === question);
+    assert.ok(request, "Expected an ordinary agent model request");
+    return JSON.stringify(request);
+  };
+  const sameSenderQuestion = "What delivery update did your staff give me?";
+  await sendMemoryText(humanCustomer, sameSenderQuestion);
+  assert.ok(promptFor(sameSenderQuestion).includes(previousStaffReply));
+  const differentBossQuestion = "What delivery update did your staff give another customer?";
+  await sendMemoryText(bossNumber, differentBossQuestion);
+  assert.ok(!promptFor(differentBossQuestion).includes(previousStaffReply));
+
   if (isolated && process.env.GEMINI_VIDEO_API_KEY) {
     const videoUser = "85290006000";
     const makeVideo = (channel: "agent" | "human", label: string, caption: string, mime = "video/mp4") => ({

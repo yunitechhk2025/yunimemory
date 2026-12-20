@@ -198,6 +198,12 @@ jobs:
                 });
                 if (linked.status !== 404) throw new Error(`Linked archive endpoint returned HTTP ${linked.status}.`);
                 console.log("Linked archive endpoint is unavailable.");
+                const formerReply = await fetch(`http://127.0.0.1:${config.port}/admin/api/conversations/0/reply`, {
+                  method: "POST",
+                  headers: { Authorization: `Basic ${credentials}`, "X-Requested-With": "yunimemory" },
+                });
+                if (formerReply.status !== 404) throw new Error(`Retired staff reply endpoint returned HTTP ${formerReply.status}.`);
+                console.log("Number A dashboard send endpoint is unavailable.");
               }
               console.log("Voice transcription route configured: " + await transcriptionEnabled());
               console.log("Gemini video analysis configured: " + Boolean(config.geminiVideoApiKey));
