@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { basename, extname } from "node:path";
-import { inspectOffice, officeMime } from "./demo-formats.ts";
-import { DemoError } from "./demo-workflows.ts";
-import { screenMedia } from "./local-media.ts";
-import { redactSensitive } from "./sensitive.ts";
+import { inspectOffice, officeMime } from "./formats.ts";
+import { DemoError } from "./workflows.ts";
+import { screenMedia } from "../local-media.ts";
+import { redactSensitive } from "../sensitive.ts";
 
 // Keep raw case uploads within the production proxy's request-body limit.
 export const SOURCE_LIMIT = 6 * 1024 * 1024;

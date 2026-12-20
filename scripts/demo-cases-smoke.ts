@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { exportXlsx, inspectOffice, officeMime } from "../src/demo-formats.ts";
+import { exportXlsx, inspectOffice, officeMime } from "../src/cases/formats.ts";
 import { startTestServer } from "./start-test-server.ts";
 
 const databaseUrl = new URL(process.env.YUNI_DEMO_TEST_DATABASE_URL ?? "postgres://127.0.0.1/no-test-database");
@@ -13,7 +13,8 @@ assert.equal(databaseUrl.hostname, "127.0.0.1");
 assert.match(databaseUrl.pathname, /^\/yuni_demo_test_[a-z0-9_]+$/, "Use a newly created disposable PostgreSQL database.");
 process.env.DATABASE_URL = databaseUrl.toString();
 const { pool, applySchema } = await import("../src/db.ts");
-const { caseView, getFile, getSource, editCase } = await import("../src/demo-cases.ts");
+const { caseView, editCase } = await import("../src/cases/service.ts");
+const { getFile, getSource } = await import("../src/cases/store.ts");
 
 const runDir = await mkdtemp(path.join(tmpdir(), "yuni-demo-smoke-"));
 const boss = "85291112222";
@@ -121,6 +122,8 @@ async function wa(sender: string, id: string, text: string, quoted?: string) {
 try {
   await poll(() => fetch(origin + "/health").then(res => res.ok).catch(() => false), "app startup");
   await applySchema();
+  assert.deepEqual(await post(origin + "/admin/api/briefs", { morning: false, friday: false }),
+    { ok: true, morning: false, friday: false });
   await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1), ($2)", [boss, secondBoss]);
   assert.equal((await fetch(api(""))).status, 401);
   assert.equal((await fetch(api(""), { method: "POST", headers: { Authorization: auth } })).status, 403);

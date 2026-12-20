@@ -5,7 +5,7 @@ import { config, type ChannelConfig } from "./config.ts";
 import { estimateTextTokens } from "./context-budget.ts";
 import { buildConversationPrompt, type HistoryRow } from "./conversation-history.ts";
 import { pool } from "./db.ts";
-import { demoCommand } from "./demo-cases.ts";
+import { demoCommand } from "./cases/whatsapp-command.ts";
 import { bossRuleContext, bossRuleTools, explicitBossRule, listBossRules, loadBossRuleTurn, saveBossRule, type RuleTurn } from "./boss-rules.ts";
 import { BOSS_EXTRA_INSTRUCTIONS, CLARIFY_INSTRUCTIONS, bossTimeLine, bossToolSet } from "./boss-tools.ts";
 import { googleConnected } from "./google.ts";
