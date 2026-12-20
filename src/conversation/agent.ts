@@ -14,8 +14,10 @@ import { completeChat, type ChatMessage, type ImagePart, type Tools } from "../l
 import { plainWhatsApp } from "../plain-whatsapp.ts";
 import { redactSensitive } from "../sensitive.ts";
 import { transcriptionEnabled } from "../transcribe.ts";
+import { VIDEO_MODEL } from "../integrations/gemini-video.ts";
 import { deliverPrepared, resumePrepared } from "./delivery.ts";
 import { beginTyping, endTyping, keepTyping } from "./typing.ts";
+import { findVideoInput, replyToVideo, VIDEO_UNAVAILABLE } from "./video.ts";
 
 const WHATSAPP_TEXT_LIMIT = 4096;
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -206,17 +208,19 @@ async function answer(run: {
     const boss = await bossAccess(run);
     const directDemo = boss ? await demoCommand(run) : null;
     const directRule = boss && !directDemo ? explicitBossRule(boss.ruleTurn) : null;
-    const style = directRule || directDemo ? null : await replyPreferences(run, Boolean(boss));
+    const video = directRule || directDemo ? null : await findVideoInput(run, channel);
+    const style = directRule || directDemo || video ? null : await replyPreferences(run, Boolean(boss));
     const instructions: ChatMessage[] = [{ role: "system", content: config.agent.systemPrompt }];
     if (boss) instructions.push({ role: "system", content: boss.instructions });
     if (style) instructions.push({ role: "system", content: style.instructions });
-    const staffChat = directRule || directDemo || style?.reply ? null : await humanChannelContext(run.conversationId, run.triggerMessageId);
+    const useChatModel = !directRule && !directDemo && !style?.reply && !video;
+    const staffChat = useChatModel ? await humanChannelContext(run.conversationId, run.triggerMessageId) : null;
     if (staffChat) instructions.push({ role: "system", content: staffChat });
-    const context = directRule || directDemo || style?.reply ? null : await buildConversationPrompt({
+    const context = useChatModel ? await buildConversationPrompt({
       conversationId: run.conversationId, triggerMessageId: run.triggerMessageId, instructions,
       boss: Boolean(boss), tools: boss?.tools, transcribing: run.transcribing,
       canUseImage, formatText: formatHistoryText, render: renderHistory,
-    });
+    }) : null;
     let prompt = context?.prompt ?? [];
     const contextUsage = context ? JSON.stringify(context.usage) : null;
     // The model and its tool rounds often outlast the 25s indicator.
@@ -240,6 +244,9 @@ async function answer(run: {
         } else {
           reply = directRule.chinese ? "你想我記住邊條規則？" : "Which rule should I remember?";
         }
+      } else if (video) {
+        usedModel = VIDEO_MODEL;
+        reply = await replyToVideo(video, channel);
       } else {
         const fallbackPrompt = prompt.some((message) => Array.isArray(message.content))
           ? textPrompt(prompt, IMAGE_UNAVAILABLE)
@@ -255,13 +262,14 @@ async function answer(run: {
         usageCaptured = true;
       }
     } catch (err) {
-      llmError = String(err);
-      reply = directRule
+      // Media and provider errors must not echo video data or provider responses into diagnostics.
+      llmError = video ? "Video analysis failed" : String(err);
+      reply = video ? VIDEO_UNAVAILABLE : directRule
         ? directRule.chinese
           ? "未能儲存。請用一句話講清楚長期規則，並移除敏感資料。"
           : "I couldn't save that rule. Please send one clear ongoing instruction without sensitive details."
         : config.agent.fallbackReply;
-      console.error(`agent run ${runId} LLM call failed:`, err);
+      console.error(`agent run ${runId} LLM call failed:`, video ? llmError : err);
     }
     // * and # look like raw markdown on WhatsApp. A # inside a URL stays.
     reply = redactSensitive(plainWhatsApp(reply)).slice(0, WHATSAPP_TEXT_LIMIT);

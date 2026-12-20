@@ -6,6 +6,13 @@ The business-only archive was verified locally on 18 December 2026 with disposab
 
 The **Demo cases** workspace provides case-owned sources, drafts, quotes and follow-ups. See [Demo implementation and verification](YUNI_AI_DEMO_IMPLEMENTATION.md).
 
+## Number A and Number B
+
+- **Number A · +852 6307 6218.** Yuni Memory reads and archives customer and staff conversations. Staff reply directly in WhatsApp, and the worker archives their echoes.
+- **Number B · +852 5361 5061.** Users chat with Yuni and authorized users teach it standing rules, workflows, and preferences. Yuni Memory sends replies, typing indicators, and reactions through Number B.
+
+The read-only release removes the dashboard composer and reply endpoint for Number A. Number B can use recent Number A records for the same WhatsApp sender. A boss using a different account has no cross-customer Number A search tool. This was reproduced on 21 December 2026 against `d8fb446` with a synthetic archived staff reply and two different senders. The two-number integration simulation covers this boundary. See the [LLM Wiki](llm-wiki.md) for the code map and the [deployment history](https://github.com/yunitechhk2025/yunimemory/actions/workflows/deploy.yml) for live revisions.
+
 ## Find the code for a task
 
 | Task | Entry point | Implementation and records | Check |
@@ -14,7 +21,7 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 | Change the Demo Cases screen | [Dashboard markup](src/admin.html), [case browser module](src/admin/cases.js) | [Case routes](src/cases/admin-routes.ts) and [case service](src/cases/service.ts) | `npm run test:unit` and `npm run test:integration` |
 | Change webhook routing or the business-number filter | [HTTP app](src/app.ts) | [Ingest](src/ingest.ts), [sanitization](src/sensitive.ts), [worker](src/worker.ts), `webhook_events` and `messages` | `npm run test:integration` |
 | Change how an agent reply is assembled | [Conversation agent](src/conversation/agent.ts) | [History](src/conversation/history.ts), [typing and acknowledgement](src/conversation/typing.ts), [model adapter](src/llm.ts), [customer prompt](prompts/agent-system.md), `agent_runs` | `npm run test:integration` |
-| Change the staff conversation viewer or reply form | [Dashboard](src/admin.html), [admin router](src/admin.ts) | [Conversation routes](src/admin/conversations.ts) and [Meta client](src/integrations/whatsapp.ts) | `npm run test:unit` and `npm run test:integration` |
+| Change the staff conversation viewer | [Dashboard](src/admin.html), [admin router](src/admin.ts) | [Conversation routes](src/admin/conversations.ts) and [Meta client](src/integrations/whatsapp.ts) | `npm run test:unit` and `npm run test:integration` |
 | Change a Google integration | [Boss tools](src/boss-tools.ts), [admin settings](src/admin/settings.ts) | [Public interface](src/google.ts), [client and OAuth](src/integrations/google/client.ts), [Drive](src/integrations/google/drive.ts), [Calendar](src/integrations/google/calendar.ts), [Gmail](src/integrations/google/gmail.ts) or [tool dispatch](src/integrations/google/tools.ts) | `npm run check` with mocked providers. It does not exercise a live Google account. |
 | Change startup, schema or deployment | [Server startup](src/server.ts), [HTTP app](src/app.ts) | [Schema](db/schema.sql), [Dockerfile](Dockerfile), [deploy workflow](.github/workflows/deploy.yml) | `npm run check`. See the [deployment notes](#administration-and-deployment) for release verification. |
 
@@ -76,9 +83,14 @@ Summaries in `conversation_summaries` cover one conversation and audience throug
 
 Verified locally on 15 December 2026 with disposable PostgreSQL and mock providers. The checks covered 65 verbatim messages below budget, the exact 60% boundary, partial compaction and resume, pending PDFs, history isolation, WhatsApp redelivery, dashboard diagnostics and large tool results. The two-number media simulation also passed.
 
-Both Cloud API numbers apply local text redaction. The human number archives screened content for staff. The agent number supplies screened text to the model. A staff reply typed in the dashboard is rejected if it contains detected card or ID details. Staff replies sent independently from WhatsApp are screened when their echoes reach Yuni Memory.
+Both Cloud API numbers apply local text redaction. The human number archives screened content for staff. The agent number supplies screened text to the model. Number A is read-only in Yuni Memory. Staff reply directly through WhatsApp, and the worker screens and archives their message echoes. Number B is the only channel allowed to issue Graph message, reaction, or typing calls.
 
 Cloud voice notes and images are archived for both numbers. Configured transcription sends audio to Gemini or a Whisper-compatible API. The agent can send up to three recent JPEG, PNG, or WebP pictures up to 5 MiB each to a vision-capable chat route. The code screens captions and returned transcripts as text. [local-media.ts](src/local-media.ts) continues to screen PDF text through Poppler, up to 20 pages. PDFs with no readable text, unsupported files, failed scans, and files above 8 MiB get a placeholder.
+
+### WhatsApp video input
+
+Set `GEMINI_VIDEO_API_KEY` to enable inbound MP4 analysis on the agent business number. For GitHub deployment, use the optional `GEMINI_VIDEO_API_KEY` secret in the production environment. The [video turn handler](src/conversation/video.ts) chooses the latest clip in a claimed batch, downloads up to 16 MiB from Meta, and sends it with its screened caption and an immediately following text question if present in the batch. [The dedicated Gemini client](src/integrations/gemini-video.ts) uses Gemini Hydrogen's native Interactions API with `store: false`. Audio and visuals in the original clip are sent to Google. Raw clip bytes stay in memory on Yuni Memory and are excluded from general chat providers, run diagnostics, and the media archive. The reply and sanitized message metadata use the normal business conversation archive. Human-number and outbound clips are excluded from analysis. Unsupported inputs and provider failures receive a single fallback reply. [Gemini video input documentation](https://aistudio.google.com/docs/video-understanding)
+
 
 ## What the system stores and what the model sees
 
@@ -150,7 +162,7 @@ The running application archives the two configured WhatsApp Business Cloud API 
 
 | Entry point | Purpose |
 | --- | --- |
-| [admin.ts](src/admin.ts) and [admin.html](src/admin.html) | Basic-auth router and the plain HTML dashboard. Tabs cover chats, webhook errors and replay, agent runs, usage, models, and Boss & Google. Mutations use the dashboard request header. Cloud media downloads also require admin auth. |
+| [admin.ts](src/admin.ts) and [admin.html](src/admin.html) | Basic-auth router and the plain HTML dashboard. Tabs cover chats, webhook errors and replay, agent runs, usage, models, and Boss & Google. Mutations use the dashboard request header. The chat viewer is read-only. Cloud media downloads also require admin auth. |
 | `/admin/google/connect` and `/admin/google/callback` | OAuth flow with a 10-minute, in-memory, one-use state. The exact registered callback must match the host, using HTTP on localhost and HTTPS otherwise. A Node restart clears outstanding state. |
 | [config.ts](src/config.ts) and [.env.example](.env.example) | Environment config. `DATABASE_URL` is mandatory. A business channel needs its phone ID, webhook verify token, and app secret to archive messages. Phone IDs and access tokens control routing and outbound work. Empty `ADMIN_PASSWORD` disables the admin router. |
 | [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), and [production Compose](deploy/docker-compose.prod.yml) | Node 22 runtime with `ffmpeg` in the app image. Local Compose starts PostgreSQL 17. Production mounts the database and media volumes. Its app port binds to loopback, default 3920. |
@@ -175,7 +187,7 @@ For manual app development, use [.env.example](.env.example) to configure a loca
 ## Current gaps and failure boundaries
 
 - The company facts section in [agent-system.md](prompts/agent-system.md) is a placeholder.
-- Text PDFs contribute screened text. The human number archives pictures, and the agent number can read them through a vision model. Video understanding is outside the current scope. Drive PDF text uses the Google tool path.
+- Text PDFs contribute screened text. The human number archives pictures, and the agent number can read them through a vision model. Drive PDF text uses the Google tool path.
 - Batch claims prevent automatic re-sends for an already claimed trigger. A process exit after a run claim can leave it in `running`. Briefs also claim before Graph sends and remove the claim on a caught send error. A process exit between claim and send can leave a brief recorded as sent. These are separate database and provider operations.
 - The boss tool registry selects the definitions offered to the model. The dispatcher uses a shared runner. Once a tool has been invoked, the route runner stops on failure to avoid repeating writes.
 

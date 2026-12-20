@@ -25,13 +25,21 @@ test("HTTP routes can run without a worker or database and protect admin assets"
     assert.equal((await fetch(origin + "/admin/")).status, 401);
     assert.equal((await fetch(origin + scriptPath)).status, 401);
     assert.equal((await fetch(origin + "/admin/api/models", { method: "POST", headers: auth })).status, 403);
-    assert.equal((await fetch(origin + "/admin/api/conversations/1/reply", { method: "POST", headers: auth })).status, 403);
+    const replyPath = origin + "/admin/api/conversations/1/reply";
+    assert.equal((await fetch(replyPath, { method: "POST" })).status, 401);
+    assert.equal((await fetch(replyPath, {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json", "X-Requested-With": "yunimemory" },
+      body: JSON.stringify({ text: "Ordinary staff reply." }),
+    })).status, 404);
     assert.equal((await fetch(origin + "/admin/api/demo/cases", { method: "POST", headers: auth })).status, 403);
 
     const page = await fetch(origin + "/admin/", { headers: auth });
     assert.equal(page.status, 200);
     assert.match(page.headers.get("content-security-policy") ?? "", /script-src 'self'/);
-    const inline = /<script type="module">([\s\S]*?)<\/script>/.exec(await page.text())?.[1];
+    const html = await page.text();
+    assert.doesNotMatch(html, /id="reply(?:Form|Text)"|Reply as the human number/);
+    const inline = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1];
     assert(inline?.includes(`from "${scriptPath}"`));
 
     const script = await fetch(origin + scriptPath, { headers: auth });
