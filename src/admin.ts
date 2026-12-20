@@ -1,4 +1,5 @@
 // Viewer for the stored conversations, served at /admin.
+import { learningReport, setDefault } from "./learning.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import express from "express";
@@ -103,6 +104,20 @@ export function createAdminRouter(wakeWorker: () => void) {
     );
     wakeWorker();
     res.json({ retried: rowCount ?? 0 });
+  });
+
+  admin.get("/api/learning", async (_req, res) => {
+    res.json(await learningReport());
+  });
+
+  admin.post("/api/learning", express.json({limit:"2kb"}), async (req, res) => {
+    if (!requireXhr(req,res)) return;
+    const {boss,issue,enabled} = req.body ?? {};
+    if (!(await setDefault(boss,issue,enabled))) {
+      res.status(400).json({error:"Invalid setting or insufficient recent feedback."});
+      return;
+    }
+    res.json({ok:true});
   });
 
   admin.get("/api/usage", async (_req, res) => {

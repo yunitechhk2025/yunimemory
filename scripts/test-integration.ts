@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 
 const id = randomBytes(6).toString("hex");
-const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`] as const;
+const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`, `yuni_learning_test_${id}`] as const;
 const databases: string[] = [];
 const work = await mkdtemp(join(tmpdir(), "yuni-integration-"));
 const localDatabase = process.env.YUNI_TEST_DATABASE_URL;
@@ -66,6 +66,10 @@ try {
   }
   const urlFor = (name: string) => new URL("/" + name, database).toString();
 
+  const learning = { DATABASE_URL:urlFor(databaseNames[2]), WA_AGENT_PHONE_NUMBER_ID:"learning-test",
+    WA_AGENT_VERIFY_TOKEN:"fixture", WA_AGENT_APP_SECRET:"fixture" };
+  await run("scripts/reply-preferences-check.ts", learning);
+  await run("scripts/learning-check.ts", learning);
   await run("scripts/demo-cases-smoke.ts", { YUNI_DEMO_TEST_DATABASE_URL: urlFor(databaseNames[0]) });
   await run("scripts/simulate.ts", {
     DATABASE_URL: urlFor(databaseNames[1]), YUNI_SIM_START_APP: "1",

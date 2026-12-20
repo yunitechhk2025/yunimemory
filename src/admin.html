@@ -99,6 +99,7 @@
     <button data-view="chats" class="active">Chats</button>
     <button data-view="events">Webhook events</button>
     <button data-view="runs">Agent runs</button>
+    <button data-view="learning">Learning</button>
     <button data-view="usage">Usage</button>
     <button data-view="models">Models</button>
     <button data-view="google">Boss &amp; Google</button>
@@ -225,6 +226,14 @@
           </form>
         </details>
       </div>
+    </div>
+  </section>
+
+  <section class="view" id="learning">
+    <div class="tablewrap">
+      <h2>Reply feedback · last 30 days</h2>
+      <p class="sub">Estimated from follow-up messages. Unrated messages are excluded from the positive share. Differences between groups do not prove a change caused an improvement.</p>
+      <div id="learningBody">Loading…</div>
     </div>
   </section>
 
@@ -730,6 +739,34 @@ function usageTable(title, block) {
     el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)),
   );
 }
+async function loadLearning() {
+  const {metrics, comparison, suggestions} = await api("learning");
+  const role = row => row.boss ? "Boss" : "Customer";
+  const section = document.getElementById("learningBody");
+  section.replaceChildren(
+    ...(metrics.length ? metrics.map(m => el("p", {}, role(m) + " · " + m.positive + " positive · " +
+      m.negative + " negative · " + m.unrated + " unrated · " + m.failed + " analysis failures")) : [el("p", {}, "No feedback yet.")]),
+    ...comparison.map(m => el("p", {class:"sub"}, role(m) + " · Personal defaults " + (m.personal ? "on" : "off") +
+      " · Team defaults " + (m.team ? "on" : "off") + " · " + Math.round(100*m.positive/(m.positive+m.negative)) +
+      "% positive from " + (m.positive+m.negative) + " ratings")),
+    el("h2", {}, "Team defaults"),
+    el("p", {class:"sub"}, "Suggestions require three distinct people in one role. Approval affects future replies for that role only."),
+    ...(suggestions.length ? suggestions.map(s => el("p", {},
+      el("strong", {}, role(s) + " · " + s.issue + " · " + (s.people ? s.people + " people" : "Below threshold")),
+      el("br"), s.description, " ",
+      ...s.effects.map(e => el("span", {class:"sub"}, el("br"), e.applied ? "With default" : "Without default",
+        " · " + e.complaints + " reports of this issue in " + e.rated + " rated replies ")),
+      el("br"),
+      el("button", {onclick: async event => {
+        event.currentTarget.disabled = true;
+        try { await post("learning", {boss:s.boss,issue:s.issue,enabled:!s.enabled}); }
+        catch (error) { alert(error.message); }
+        await loadLearning();
+      }}, s.enabled ? "Withdraw default" : "Approve default")
+    )) : [el("p", {}, "No recurring issues meet the threshold.")])
+  );
+}
+
 async function loadUsage() {
   const report = await api("usage");
   document.getElementById("usageExcluded").textContent = report.excluded || "";
@@ -856,6 +893,7 @@ async function refresh() {
     if (state.view === "chats") { await loadConversations(); await loadMessages(false); }
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
+    if (state.view === "learning") await loadLearning();
     if (state.view === "usage") await loadUsage();
     if (state.view === "models") { await loadModels(); await loadTranscribe(); }
     if (state.view === "google") { await loadBoss(); await loadBriefs(); await loadGoogle(); }

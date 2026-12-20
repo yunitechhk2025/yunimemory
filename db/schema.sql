@@ -498,3 +498,39 @@ CREATE TABLE IF NOT EXISTS demo_files (
   PRIMARY KEY (case_id, revision, filename),
   FOREIGN KEY (case_id, revision) REFERENCES demo_versions(case_id, revision)
 );
+
+-- Only normalized style choices and pending evidence, never free-form directives.
+CREATE TABLE IF NOT EXISTS reply_preferences (
+  conversation_id bigint NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  boss boolean NOT NULL,
+  last_trigger bigint NOT NULL,
+  preferences jsonb NOT NULL DEFAULT '{}',
+  paused boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (conversation_id, boss)
+);
+
+-- One classification job per claimed turn. Content stays in the message archive.
+CREATE TABLE IF NOT EXISTS feedback_jobs (
+  run_id bigint PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE,
+  boss boolean NOT NULL,
+  previous_trigger bigint NOT NULL,
+  state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','done','failed')),
+  outcome text CHECK(outcome IN ('positive','negative','neutral')),
+  issue text,
+  attempts int NOT NULL DEFAULT 0,
+  available_at timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS feedback_queue ON feedback_jobs(available_at) WHERE state='pending';
+CREATE INDEX IF NOT EXISTS feedback_recent ON feedback_jobs(created_at);
+CREATE TABLE IF NOT EXISTS learning_defaults (
+  phone_id text NOT NULL,
+  boss boolean NOT NULL,
+  issue text NOT NULL,
+  enabled boolean NOT NULL,
+  changed_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(phone_id,boss,issue)
+);
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS reply_personalized boolean;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS team_defaults text[];
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS feedback_route text;

@@ -1,4 +1,5 @@
 // Answers users on the agent WhatsApp number with an LLM.
+import { replyPreferences } from "../reply-preferences.ts";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "../config.ts";
@@ -228,11 +229,13 @@ async function answer(run: {
     const boss = await bossAccess(run);
     const directDemo = boss ? await demoCommand(run) : null;
     const directRule = boss && !directDemo ? explicitBossRule(boss.ruleTurn) : null;
+    const style = directRule || directDemo ? null : await replyPreferences(run, Boolean(boss));
     const instructions: ChatMessage[] = [{ role: "system", content: config.agent.systemPrompt }];
     if (boss) instructions.push({ role: "system", content: boss.instructions });
+    if (style) instructions.push({ role: "system", content: style.instructions });
     const staffChat = await humanChannelContext(run.conversationId, run.triggerMessageId);
     if (staffChat) instructions.push({ role: "system", content: staffChat });
-    const context = directRule || directDemo ? null : await buildConversationPrompt({
+    const context = directRule || directDemo || style?.reply ? null : await buildConversationPrompt({
       conversationId: run.conversationId, triggerMessageId: run.triggerMessageId, instructions,
       boss: Boolean(boss), tools: boss?.tools, transcribing: run.transcribing,
       canUseImage, formatText: formatHistoryText, render: renderHistory,
@@ -242,6 +245,7 @@ async function answer(run: {
     // The model and its tool rounds often outlast the 25s indicator.
     keepTyping(run.waId, run.waMessageId, true);
     let reply: string;
+    let route: string | null = null;
     let usedModel: string | null = null;
     let llmError: string | null = null;
     let inputTokens: number | null = null;
@@ -250,6 +254,8 @@ async function answer(run: {
     try {
       if (directDemo) {
         reply = directDemo;
+      } else if (style?.reply) {
+        reply = style.reply;
       } else if (directRule) {
         if (directRule.text != null) {
           const saved = await saveBossRule(run.waId, directRule.text);
@@ -263,6 +269,7 @@ async function answer(run: {
           : undefined;
         const result = await completeChat(prompt, boss?.tools, fallbackPrompt, context?.usage.context_window_tokens);
         reply = result.text;
+        route = result.feedbackRoute;
         usedModel = result.model;
         prompt = result.messages;
         inputTokens = result.usage.inputTokens;
@@ -311,10 +318,12 @@ async function answer(run: {
       await pool.query(
         `UPDATE agent_runs
          SET status = $2, model = $3, input = $4, output = $5, reply_message_id = $6, error = $7,
-             latency_ms = $8, input_tokens = $9, output_tokens = $10, usage_captured = $11, context_usage = $12, finished_at = now()
+             latency_ms = $8, input_tokens = $9, output_tokens = $10, usage_captured = $11, context_usage = $12,
+             reply_personalized = $13, team_defaults = $14, feedback_route = $15, finished_at = now()
          WHERE id = $1`,
         [runId, llmError ? "failed" : "replied", usedModel, loggedPrompt, reply,
-         saved.rows[0]?.id ?? null, llmError, Date.now() - started, inputTokens, outputTokens, usageCaptured, contextUsage],
+         saved.rows[0]?.id ?? null, llmError, Date.now() - started, inputTokens, outputTokens, usageCaptured, contextUsage,
+         style?.personalized ?? null, style?.team ?? null, route],
       );
     } catch (err) {
       await pool.query(

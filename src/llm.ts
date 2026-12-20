@@ -1,5 +1,6 @@
 // Tries configured models in priority order. The env LLM_* model joins that order
 // via app_settings.llm_env_priority (default 1000, so it stays last until dragged).
+import { createHash } from "node:crypto";
 import { config } from "./config.ts";
 import { estimatePromptTokens, estimateTextTokens, fitTextTokens } from "./context-budget.ts";
 import { pool } from "./db.ts";
@@ -148,7 +149,7 @@ export async function completeChat(
   tools?: Tools,
   textFallback?: ChatMessage[],
   contextWindowTokens?: number,
-): Promise<{ text: string; model: string; messages: ChatMessage[]; usage: ModelUsage }> {
+): Promise<{ text: string; model: string; feedbackRoute: string; messages: ChatMessage[]; usage: ModelUsage }> {
   const routes = await enabledRoutes();
   if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
   const errors: string[] = [];
@@ -167,11 +168,11 @@ export async function completeChat(
     try {
       if (!activeTools) {
         const one = await callOne(route, input);
-        return { text: one.text, model: route.model, messages: input, usage: one.usage };
+        return { text: one.text, feedbackRoute: routeKey(route), model: route.model, messages: input, usage: one.usage };
       }
       const exchange = [...input];
       const ran = await runWithTools(route, exchange, activeTools, contextWindowTokens);
-      return { text: ran.text, model: route.model, messages: exchange, usage: ran.usage };
+      return { text: ran.text, feedbackRoute: routeKey(route), model: route.model, messages: exchange, usage: ran.usage };
     } catch (err) {
       errors.push(`${route.model}: ${err instanceof Error ? err.message : String(err)}`);
       console.error(`LLM ${route.model} failed:`, err);
@@ -184,6 +185,20 @@ export async function completeChat(
 
 export function estimateChatInput(messages: ChatMessage[], tools?: Tools): number {
   return estimatePromptTokens(messages, tools ? [...tools.definitions, ASK_TOOL] : undefined);
+}
+
+export function routeKey(route: Route) {
+  return createHash("sha256").update(JSON.stringify([route.baseUrl,route.model,route.apiKey])).digest("hex");
+}
+
+export async function classifyOnRoute(key: string, messages: ChatMessage[], signal: AbortSignal) {
+  const route = (await enabledRoutes()).find(r => routeKey(r) === key);
+  if (!route) throw new Error("Original chat route unavailable");
+  const { message, finishReason } = await request(route, messages, undefined, undefined, signal);
+  if (message.tool_calls?.length || finishReason === "length" || finishReason === "max_tokens") {
+    throw new Error("Incomplete feedback analysis");
+  }
+  return messageText(message.content).trim();
 }
 
 export async function compactChatHistory(messages: ChatMessage[], signal: AbortSignal): Promise<string> {

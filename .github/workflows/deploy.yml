@@ -184,6 +184,13 @@ jobs:
               console.log("Business archive configuration verified for both WhatsApp channels.");
               if (config.adminPassword) {
                 const credentials = Buffer.from(`verification:${config.adminPassword}`).toString("base64");
+                const learning = await fetch(`http://127.0.0.1:${config.port}/admin/api/learning`, {
+                  headers: { Authorization: `Basic ${credentials}` },
+                });
+                if (!learning.ok || !Array.isArray((await learning.json()).suggestions)) {
+                  throw new Error("Learning dashboard check failed");
+                }
+                console.log("Learning dashboard verified.");
                 const linked = await fetch(`http://127.0.0.1:${config.port}/admin/api/linked`, {
                   headers: { Authorization: `Basic ${credentials}` },
                 });

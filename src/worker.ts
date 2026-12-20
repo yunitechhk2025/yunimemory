@@ -2,6 +2,7 @@
 // acked as soon as they are stored), keep the typing indicator up, handle
 // media, reply, then send a due boss brief. Briefs stay in
 // this loop; there is no second process.
+import { scheduleFeedback } from "./learning.ts";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -158,6 +159,7 @@ export async function runWorker(): Promise<never> {
       await keepPendingAgentTyping();
       await transcribePendingAudio();
       await replyToAgentConversations();
+      scheduleFeedback();
       await sendDueBriefs();
     } catch (err) {
       console.error("worker tick failed:", err);
