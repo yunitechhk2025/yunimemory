@@ -42,6 +42,13 @@ for (const boss of [false,true]) {
   assert.match((await turn("/style")).reply!,/concise \(pending\)/);
   assert.match((await turn("簡短啲")).instructions,/active: concise/);
   await turn("I prefer detailed replies");
+  for (const text of ["too long", "簡短啲", "more details", "詳細啲", "too long"]) await turn(text);
+  assert.match((await turn("簡短啲")).instructions, /active: detailed/);
+  assert.match((await turn("/style")).reply!, /concise \(pending\)/);
+  assert.match((await turn("Always keep it short")).instructions, /active: concise/);
+  await turn("/style reset length");
+  await turn("too short");
+  assert.match((await turn("詳細啲")).instructions, /active: detailed/);
   await turn("Always reply in English");
   assert.match((await turn("Hello")).instructions,/active: detailed, English/);
   await turn("/style off");

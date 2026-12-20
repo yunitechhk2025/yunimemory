@@ -129,6 +129,7 @@ export async function createDraft(args: Record<string, unknown>): Promise<string
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ message: { raw: rawMessage({ subject, body, threadHeaders }), ...(threadId ? { threadId } : {}) } }),
   })) as { id: string };
+  if (!created?.id) throw new Error("Missing created draft ID");
   return `Draft saved (no recipient, not sent). The boss fills in the recipient in Gmail and clicks Send. draft_id=${created.id} subject=${subject || "(no subject)"}`;
 }
 
@@ -145,14 +146,15 @@ export async function updateDraft(args: Record<string, unknown>): Promise<string
   const references = oneLine(gmailHeader(message.payload, "References"));
   if (inReply) threadHeaders.push(["In-Reply-To", inReply]);
   if (references) threadHeaders.push(["References", references]);
-  await google(`${GMAIL}/drafts/${id}`, {
+  const updated = await google(`${GMAIL}/drafts/${id}`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       id,
       message: { raw: rawMessage({ subject, body, threadHeaders }), threadId: message.threadId },
     }),
-  });
+  }) as { id?: string };
+  if (updated?.id !== id) throw new Error("Unexpected updated draft ID");
   return `Draft updated (still not sent). draft_id=${id} subject=${subject || "(no subject)"}`;
 }
 

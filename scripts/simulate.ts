@@ -60,12 +60,11 @@ const mock = createServer(async (req, res) => {
       : lastUser?.content;
     const last = body.messages.at(-1);
     let message: object = { content: `模拟回答：${text}` };
-    if (text === "Read my linked chat" && last?.role !== "tool") {
+    if (text === "Try disconnected tool") {
+      message = last?.role === "tool" ? { content: "Successfully added" } : toolCall("todo_add", { text: "DISCONNECTED_CANARY" });
+    } else if (text === "Read my linked chat" && last?.role !== "tool") {
       assert.ok(body.tools?.every((tool: any) => !tool.function.name.startsWith("linked_")));
       message = toolCall("linked_read_chat", { id: linkedChatId });
-    } else if (text === "Read my linked chat" && last?.tool_call_id === "fixture-linked_read_chat") {
-      assert.match(last.content, /Unknown tool linked_read_chat/);
-      message = { content: "Linked chat unavailable." };
     } else if (text === "Keep in mind that I prefer brief answers" && last?.role !== "tool") {
       message = toolCall("save_boss_rule", { source: text, rule: "I prefer brief answers" });
     } else if (typeof text === "string" && text.startsWith("Change my reply rule") && last?.role !== "tool") {
@@ -317,6 +316,8 @@ try {
   }
   await db.query("UPDATE brief_settings SET morning_enabled = false, friday_enabled = false WHERE id = 1");
   await db.query("INSERT INTO boss_numbers (wa_id) VALUES ($1), ($2) ON CONFLICT DO NOTHING", [bossNumber, otherBoss]);
+  assert.match(await sendMemoryText(bossNumber, "Try disconnected tool"), /authorize or validate/);
+  assert.equal((await db.query("SELECT 1 FROM todos WHERE text = 'DISCONNECTED_CANARY'")).rowCount, 0);
   assert.match(await sendMemoryText(bossNumber, "Remember the rules"), /Which rule should I remember/);
   assert.match(await sendMemoryText(bossNumber, "Always reply in Cantonese"), /Saved as a standing rule/);
   assert.match(await sendMemoryText(bossNumber, "記住，以後冇講行程就唔好查 Calendar。"), /已記住/);
@@ -349,7 +350,7 @@ try {
     "INSERT INTO linked_messages (wa_message_id, chat_jid, sent_at, text_body, raw_type) VALUES ($1,$2,now(),$3,'conversation')",
     [`linked-rules-${run}`, "85298880000@s.whatsapp.net", linkedCanary],
   );
-  assert.match(await sendMemoryText(bossNumber, "Read my linked chat"), /Linked chat unavailable/);
+  assert.match(await sendMemoryText(bossNumber, "Read my linked chat"), /authorize or validate/);
   assert.equal(modelRequests.some((body) => body.includes(linkedCanary)), false);
   if (process.env.ADMIN_PASSWORD) {
     const auth = "Basic " + Buffer.from(`fixture:${process.env.ADMIN_PASSWORD}`).toString("base64");
@@ -373,7 +374,10 @@ try {
     const diagnostics = await fetch(`${base}/admin/api/agent-runs`, { headers: { Authorization: auth } });
     assert.equal(diagnostics.status, 200);
     const runList = await diagnostics.json();
-    assert.equal(runList.find((item: any) => item.id === previousRun.rows[0].id)?.input, null);
+    const blockedRun = runList.find((item: any) => item.id === previousRun.rows[0].id);
+    assert.equal(blockedRun.input, null);
+    assert.equal(blockedRun.delivery_state, "sent");
+    assert.equal(blockedRun.status, "failed");
     assert.ok(runList.some((item: any) => Array.isArray(item.input)), "Business diagnostics stay available");
     assert.doesNotMatch(JSON.stringify(runList), new RegExp(linkedCanary));
   }

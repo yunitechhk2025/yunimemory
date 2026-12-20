@@ -1,5 +1,6 @@
 // Tries configured models in priority order. The env LLM_* model joins that order
 // via app_settings.llm_env_priority (default 1000, so it stays last until dragged).
+import { ToolTurn } from "./tool-turn.ts";
 import { createHash } from "node:crypto";
 import { config } from "./config.ts";
 import { estimatePromptTokens, estimateTextTokens, fitTextTokens } from "./context-budget.ts";
@@ -57,7 +58,6 @@ const ASK_TOOL = {
     },
   },
 };
-const MAX_TOOL_RESULT = 50_000;
 
 interface Route {
   model: string;
@@ -149,12 +149,13 @@ export async function completeChat(
   tools?: Tools,
   textFallback?: ChatMessage[],
   contextWindowTokens?: number,
-): Promise<{ text: string; model: string; feedbackRoute: string; messages: ChatMessage[]; usage: ModelUsage }> {
+): Promise<{ text: string; model: string; feedbackRoute: string; messages: ChatMessage[]; usage: ModelUsage; executionError?: string }> {
   const routes = await enabledRoutes();
   if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
   const errors: string[] = [];
   // Give every route a chance to read the picture before replying from text alone.
   const inputs = textFallback ? [messages, textFallback] : [messages];
+  const deadline = Date.now() + 120_000;
   let toolInvoked = false;
   const activeTools = tools ? {
     definitions: tools.definitions,
@@ -171,8 +172,8 @@ export async function completeChat(
         return { text: one.text, feedbackRoute: routeKey(route), model: route.model, messages: input, usage: one.usage };
       }
       const exchange = [...input];
-      const ran = await runWithTools(route, exchange, activeTools, contextWindowTokens);
-      return { text: ran.text, feedbackRoute: routeKey(route), model: route.model, messages: exchange, usage: ran.usage };
+      const ran = await runWithTools(route, exchange, activeTools, deadline, contextWindowTokens);
+      return { ...ran, feedbackRoute: routeKey(route), model: route.model, messages: exchange };
     } catch (err) {
       errors.push(`${route.model}: ${err instanceof Error ? err.message : String(err)}`);
       console.error(`LLM ${route.model} failed:`, err);
@@ -403,39 +404,51 @@ function budgetToolResults(messages: ChatMessage[], definitions: object[], windo
 }
 
 async function runWithTools(
-  route: Route, exchange: ChatMessage[], tools: Tools, contextWindowTokens?: number,
-): Promise<{ text: string; usage: ModelUsage }> {
+  route: Route, exchange: ChatMessage[], tools: Tools, deadline: number, contextWindowTokens?: number,
+): Promise<{ text: string; usage: ModelUsage; executionError?: string }> {
   let usage: ModelUsage | null = null;
-  const definitions = [...tools.definitions, ASK_TOOL];
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const turn = await request(route, budgetToolResults(exchange, definitions, contextWindowTokens), definitions);
+  let outputBudget = 8192;
+  const execution = new ToolTurn(tools, deadline);
+  for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    const final = round === MAX_TOOL_ROUNDS;
+    const definitions = final ? tools.definitions : [...tools.definitions, ASK_TOOL];
+    const messages = budgetToolResults(exchange, definitions, contextWindowTokens);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0 || outputBudget <= 0) {
+      if (!usage) throw new Error("Tool turn expired");
+      return { text: execution.reply("Execution budget reached. Remaining steps were stopped."), usage, executionError: "Execution budget reached" };
+    }
+    let turn;
+    try {
+      turn = await request(route, messages, definitions, final ? "none" : undefined,
+        AbortSignal.timeout(Math.min(remaining, TIMEOUT_MS)), outputBudget);
+    } catch (error) {
+      if (!usage) throw error;
+      return { text: execution.reply("I couldn't finish the remaining steps."), usage, executionError: "Model unavailable after tool execution" };
+    }
     usage = addUsage(usage, turn.usage);
+    outputBudget -= turn.usage.outputTokens ?? estimateTextTokens(JSON.stringify(turn.message));
     const calls = turn.message.tool_calls ?? [];
-    if (calls.length === 0) {
-      const content = messageText(turn.message.content);
-      if (!content) throw new Error("response had no content");
-      return { text: content, usage };
+    if (turn.finishReason === "length" || turn.finishReason === "max_tokens" ||
+        outputBudget < 0 || (final && calls.length)) {
+      return { text: execution.reply("Execution budget reached. Remaining steps were stopped."), usage, executionError: "Execution budget reached" };
     }
-    const question = askedQuestion(calls);
-    if (question) {
-      exchange.push(turn.message);
-      return { text: question, usage };
+    if (!calls.length) {
+      const text = execution.finish(messageText(turn.message.content));
+      if (!text) throw new Error("response had no content");
+      return { text, usage };
     }
-    // Pushed as returned: Gemini needs its thought signatures echoed back.
     exchange.push(turn.message);
-    for (const call of calls) {
-      exchange.push({ role: "tool", tool_call_id: call.id, content: await runTool(tools, call) });
-    }
+    const question = askedQuestion(calls);
+    if (question) return { text: execution.reply(question), usage };
+    const stopped = await execution.execute(calls, exchange);
+    if (stopped) return { text: stopped, usage, executionError: "Tool execution stopped before completion" };
   }
-  const last = await request(route, budgetToolResults(exchange, tools.definitions, contextWindowTokens), tools.definitions, "none");
-  usage = addUsage(usage, last.usage);
-  const content = messageText(last.message.content);
-  if (!content) throw new Error("response had no content after tool calls");
-  return { text: content, usage };
+  throw new Error("Tool round limit reached");
 }
 
 function askedQuestion(calls: ToolCall[]): string | null {
-  const call = calls.find((item) => item.function.name === ASK_TOOL_NAME);
+  const call = calls.find((item) => item?.function?.name === ASK_TOOL_NAME);
   if (!call) return null;
   try {
     const args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
@@ -446,28 +459,13 @@ function askedQuestion(calls: ToolCall[]): string | null {
   }
 }
 
-async function runTool(tools: Tools, call: ToolCall): Promise<string> {
-  let args: Record<string, unknown> = {};
-  try {
-    args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
-  } catch {
-    return "Error: tool arguments were not valid JSON.";
-  }
-  const serialized = JSON.stringify(args);
-  if (redactSensitive(serialized) !== serialized) return "Sensitive tool input blocked.";
-  try {
-    return redactSensitive(await tools.run(call.function.name, args)).slice(0, MAX_TOOL_RESULT);
-  } catch (err) {
-    return redactSensitive(`Error: ${err instanceof Error ? err.message : String(err)}`).slice(0, 500);
-  }
-}
-
 async function request(
   route: Route,
   messages: ChatMessage[],
   tools?: object[],
   toolChoice?: "none",
   signal?: AbortSignal,
+  maxTokens?: number,
 ): Promise<{ message: ChatMessage; usage: ModelUsage; finishReason?: string }> {
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
     method: "POST",
@@ -488,6 +486,7 @@ async function request(
           },
         })) } : {}),
       })),
+      ...(maxTokens ? { max_tokens: maxTokens } : {}),
       ...(tools?.length ? { tools } : {}),
       ...(tools?.length && toolChoice ? { tool_choice: toolChoice } : {}),
     }),

@@ -11,7 +11,13 @@ export const styles = {
 } as const;
 type Style = keyof typeof styles;
 type Key = typeof styles[Style][0];
-type Entry = { active?: Style; pending?: Style; until?: number };
+type Entry = {
+  active?: Style;
+  pending?: Style;
+  until?: number;
+  trial?: { candidate: Style; incumbent: Style; until: number };
+  scores?: { at: number; reversal: boolean }[];
+};
 export type Preferences = Partial<Record<Key, Entry>>;
 export const keys: Key[] = ["length", "language", "tone", "tasks"];
 export const styleNames = Object.keys(styles) as Style[];
@@ -25,13 +31,40 @@ export function feedback(input: string) {
 }
 
 
-export function inferredPreference(prefs: Preferences, style: Style) {
-  const key = styles[style][0];
-  const previous = prefs[key];
-  if (previous?.active === style || (previous?.pending === style && (previous.until ?? 0) > Date.now())) {
-    prefs[key] = {active: style};
-  } else {
-    prefs[key] = {active: previous?.active, pending: style, until: Date.now()+30*86400000};
+const windowMs = 30 * 86400000;
+
+export function expireEvidence(entry: Entry, now: number) {
+  if ((entry.until ?? Infinity) <= now) {
+    delete entry.pending;
+    delete entry.until;
   }
+  if (entry.trial && entry.trial.until <= now) delete entry.trial;
+  if (entry.scores) entry.scores = entry.scores.filter(score => score.at + windowMs > now);
+}
+
+export function inferredPreference(prefs: Preferences, style: Style, now = Date.now()) {
+  const key = styles[style][0];
+  const entry = prefs[key] ??= {};
+  expireEvidence(entry, now);
+  const trial = entry.trial;
+  if (trial) {
+    if (style === trial.candidate || style === trial.incumbent) {
+      entry.scores = [...(entry.scores ?? []), {at: now, reversal: style === trial.incumbent}].slice(-6);
+    }
+    delete entry.trial;
+  }
+  if (entry.active !== style && entry.pending !== style) {
+    entry.pending = style;
+    entry.until = now + windowMs;
+    return prefs;
+  }
+  if (entry.active && entry.active !== style && !trial) {
+    entry.trial = { candidate: style, incumbent: entry.active, until: entry.until! };
+    const margin = entry.scores?.reduce((sum, score) => sum + (score.reversal ? 1 : -1), 0) ?? 0;
+    if (margin >= 2) return prefs;
+  }
+  entry.active = style;
+  delete entry.pending;
+  delete entry.until;
   return prefs;
 }

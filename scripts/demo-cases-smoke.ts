@@ -63,6 +63,7 @@ function port(server: ReturnType<typeof createServer>): number {
   return address.port;
 }
 const mockUrl = `http://127.0.0.1:${port(mock)}`;
+await applySchema();
 const app = await startTestServer({
   DATABASE_URL: databaseUrl.toString(), ADMIN_PASSWORD: "demo-test",
   MEDIA_DIR: path.join(runDir, "media"),
@@ -121,7 +122,6 @@ async function wa(sender: string, id: string, text: string, quoted?: string) {
 
 try {
   await poll(() => fetch(origin + "/health").then(res => res.ok).catch(() => false), "app startup");
-  await applySchema();
   assert.deepEqual(await post(origin + "/admin/api/briefs", { morning: false, friday: false }),
     { ok: true, morning: false, friday: false });
   await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1), ($2)", [boss, secondBoss]);
