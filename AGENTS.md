@@ -1,10 +1,10 @@
 # Working in Yuni Memory
 
-Yuni Memory records WhatsApp conversations and runs Yuni's customer and boss assistant on the agent number. Read [agent.md](agent.md) for the architecture and knowledge diagrams, data model, operations, and implementation gaps.
+Yuni Memory records WhatsApp conversations and runs Yuni's customer and boss assistant on the agent number. Start with the [task-to-code map](agent.md#find-the-code-for-a-task) in [agent.md](agent.md).
 
 ## Start here
 
-- Run from the repository root. Use Node.js 22.18+ and npm. Node runs the TypeScript entry point directly, so keep ESM `.ts` imports and erasable TypeScript syntax. Use `npm run typecheck` after code changes.
+- Run from the repository root. Use Node.js 22.18+ and npm. Node runs the TypeScript entry point directly, so keep ESM `.ts` imports and erasable TypeScript syntax. Use `npm run check` to type-check and run the standalone and isolated integration tests.
 - Use `npm ci` to install dependencies and `docker compose up -d db` for the local PostgreSQL instance. Set `DATABASE_URL` using [.env.example](.env.example), then run `npm run dev`. For webhook testing, use an isolated database and the local mock endpoints in [scripts/simulate.ts](scripts/simulate.ts).
 - Put schema changes in [db/schema.sql](db/schema.sql). Startup applies this file to both fresh and existing databases. Keep schema statements repeatable and preserve older rows, including the linked-phone `legacy` session.
 - Keep secret values out of source control, logs, and admin responses. Use key hints in the UI. Treat raw payloads, message history, model inputs, QR codes, and linked auth files as private data.

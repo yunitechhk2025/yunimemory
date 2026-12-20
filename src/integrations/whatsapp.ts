@@ -1,5 +1,5 @@
 // Calls to the WhatsApp Cloud API (Graph API).
-import { config, type ChannelConfig } from "./config.ts";
+import { config, type ChannelConfig } from "../config.ts";
 
 export async function downloadMedia(
   accessToken: string,

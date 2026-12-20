@@ -17,7 +17,7 @@ import {
 import { completeChat } from "./llm.ts";
 import { plainWhatsApp } from "./plain-whatsapp.ts";
 import { listOpenTodos } from "./todos.ts";
-import { sendText } from "./whatsapp.ts";
+import { sendText } from "./integrations/whatsapp.ts";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const TEXT_LIMIT = 4096;

@@ -5,14 +5,15 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { keepPendingAgentTyping, replyToAgentConversations } from "./agent.ts";
+import { replyToAgentConversations } from "./conversation/agent.ts";
+import { keepPendingAgentTyping } from "./conversation/typing.ts";
 import { sendDueBriefs } from "./briefs.ts";
 import { config, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 import { ingestPendingEvents } from "./ingest.ts";
 import { canScreenMedia, MAX_LOCAL_MEDIA_BYTES, screenMedia, unavailableMediaMessage } from "./local-media.ts";
 import { transcribeAudio, transcriptionEnabled } from "./transcribe.ts";
-import { downloadMedia } from "./whatsapp.ts";
+import { downloadMedia } from "./integrations/whatsapp.ts";
 
 const POLL_MS = 5000;
 const MAX_DOWNLOAD_ATTEMPTS = 5;

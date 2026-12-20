@@ -1,6 +1,6 @@
 // Turns a sanitized webhook payload into contacts / conversations / messages / media rows.
 import type pg from "pg";
-import { acknowledgeInbound } from "./agent.ts";
+import { acknowledgeInbound } from "./conversation/typing.ts";
 import { businessChannel, config, isBusinessPhoneNumberId, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 import { sanitizeWebhook } from "./sensitive.ts";

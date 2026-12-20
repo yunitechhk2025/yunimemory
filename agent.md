@@ -6,6 +6,20 @@ The business-only archive was verified locally on 18 December 2026 with disposab
 
 The **Demo cases** workspace provides case-owned sources, drafts, quotes and follow-ups. See [Demo implementation and verification](YUNI_AI_DEMO_IMPLEMENTATION.md).
 
+## Find the code for a task
+
+| Task | Entry point | Implementation and records | Check |
+| --- | --- | --- | --- |
+| Edit a case rule or change source validation | [Case routes](src/cases/admin-routes.ts), [WhatsApp commands](src/cases/whatsapp-command.ts) | [Case service](src/cases/service.ts), [sources](src/cases/sources.ts), [workflow rules](src/cases/workflows.ts), [case records and revisions](src/cases/store.ts) | `npm run test:unit` and `npm run test:integration` |
+| Change the Demo Cases screen | [Dashboard markup](src/admin.html), [case browser module](src/admin/cases.js) | [Case routes](src/cases/admin-routes.ts) and [case service](src/cases/service.ts) | `npm run test:unit` and `npm run test:integration` |
+| Change webhook routing or the business-number filter | [HTTP app](src/app.ts) | [Ingest](src/ingest.ts), [sanitization](src/sensitive.ts), [worker](src/worker.ts), `webhook_events` and `messages` | `npm run test:integration` |
+| Change how an agent reply is assembled | [Conversation agent](src/conversation/agent.ts) | [History](src/conversation/history.ts), [typing and acknowledgement](src/conversation/typing.ts), [model adapter](src/llm.ts), [customer prompt](prompts/agent-system.md), `agent_runs` | `npm run test:integration` |
+| Change the staff conversation viewer or reply form | [Dashboard](src/admin.html), [admin router](src/admin.ts) | [Conversation routes](src/admin/conversations.ts) and [Meta client](src/integrations/whatsapp.ts) | `npm run test:unit` and `npm run test:integration` |
+| Change a Google integration | [Boss tools](src/boss-tools.ts), [admin settings](src/admin/settings.ts) | [Public interface](src/google.ts), [client and OAuth](src/integrations/google/client.ts), [Drive](src/integrations/google/drive.ts), [Calendar](src/integrations/google/calendar.ts), [Gmail](src/integrations/google/gmail.ts) or [tool dispatch](src/integrations/google/tools.ts) | `npm run check` with mocked providers. It does not exercise a live Google account. |
+| Change startup, schema or deployment | [Server startup](src/server.ts), [HTTP app](src/app.ts) | [Schema](db/schema.sql), [Dockerfile](Dockerfile), [deploy workflow](.github/workflows/deploy.yml) | `npm run check`. See the [deployment notes](#administration-and-deployment) for release verification. |
+
+`server.ts` owns schema bootstrapping, listening and starting the worker. `createApp()` assembles the Express routes and takes a callback for notifications to the worker. The standalone HTTP test assembles the app without starting the worker. The case smoke test and the two-number simulation exercise the normal startup entry point.
+
 ## How the pieces fit together
 
 ```mermaid
@@ -49,7 +63,7 @@ The deployment runs Express and the webhook worker in one Node.js process. [db.t
 
 1. [server.ts](src/server.ts) applies [schema.sql](db/schema.sql), starts Express, then starts the worker. `GET /health` runs `SELECT 1`. `GET /webhook/:channel` handles Meta verification. The POST verifies the HMAC against the raw bytes, checks for a WhatsApp Business Account payload, and screens and stores only changes whose phone ID matches a configured business channel. Signed deliveries with no eligible change receive HTTP 200 without an inbox row. The URL channel identifies which app secret verified the delivery.
 2. [ingest.ts](src/ingest.ts) processes up to 100 queued events per pass, in ID order. Each event is normalized in a transaction. The business phone number ID determines routing. The worker ignores any other ID, including when processing old inbox records. Inbound customer messages, staff echoes, and delivery receipts have distinct processing paths. Failed transactions leave the event available for operator retry after its error is cleared.
-3. Once the transaction commits, [agent.ts](src/agent.ts) uses [whatsapp.ts](src/whatsapp.ts) to send the combined read-and-typing request and a separate 👌 reaction in parallel. Only newly inserted inbound messages on the configured agent number qualify. An in-memory per-recipient timer refreshes typing roughly every 20 seconds.
+3. Once the transaction commits, [typing.ts](src/conversation/typing.ts) uses [whatsapp.ts](src/integrations/whatsapp.ts) to send the combined read-and-typing request and a separate 👌 reaction in parallel. Only newly inserted inbound messages on the configured agent number qualify. An in-memory per-recipient timer refreshes typing roughly every 20 seconds.
 4. [worker.ts](src/worker.ts) refreshes typing, downloads Cloud voice notes and images for both numbers, screens PDF text locally, answers agent batches, then checks due briefs. The loop wakes on demand or polls after five seconds. Graph download retries use a growing delay and stop at five attempts.
 5. The agent groups inbound messages after the latest claimed trigger for each qualifying conversation. It waits for pending attachment screening in that batch, then claims the latest inbound row via the unique `agent_runs.trigger_message_id`. Every claimed run advances the conversation watermark, including skipped and failed runs. A run outside the 24-hour window records a skip.
 6. The model receives a token-budgeted conversation prompt through the trigger row and a bounded excerpt of the same contact's human-number conversation. [plain-whatsapp.ts](src/plain-whatsapp.ts) cleans up the reply, which is capped at 4,096 characters. A model failure uses the configured fallback text. Successful Graph sends are recorded as outbound messages, with run status and diagnostics in `agent_runs`. See [Conversation context and compaction](#conversation-context-and-compaction).
@@ -131,18 +145,18 @@ The running application archives the two configured WhatsApp Business Cloud API 
 
 ## Local verification
 
-From the repository root, create a local environment based on [.env.example](.env.example) with the local database URL. With Node.js 22.18+ and Docker available, run the following.
+With Node.js 22.18+ and Docker available, run the complete check from the repository root.
 
 ```sh
 npm ci
-npm run typecheck
-docker compose up -d db
-npm run dev
+npm run check
 ```
 
-For the mock flow, use disposable data, dummy credentials for both channels, and a fresh PostgreSQL database. Set `GRAPH_BASE_URL` and `LLM_BASE_URL` to `http://localhost:4010`, and clear `GRAPH_API_VERSION`. Run `npm run simulate` after starting the app. The simulator checks both channels, phone IDs and replay, access to historical linked data, media screening, redelivery, and model requests. With a local admin password and dummy transcription settings, it also verifies that a staff reply containing a card number is rejected.
+The command runs type checking, the standalone tests, the Demo Cases integration test, and the two-number WhatsApp simulation. Integration tests start a temporary PostgreSQL container with randomly assigned loopback ports, use mocked providers, and remove their databases, temporary media and container when finished. The command does not load the workspace `.env`.
 
-Before rolling this out to existing data, review historical webhooks, media, transcripts, logs, and backups under the applicable retention policy. This change leaves those records in place. WhatsApp and linked phones can retain the original messages in their own systems.
+If Docker is unavailable, set `YUNI_TEST_DATABASE_URL` to a dedicated local PostgreSQL server with database creation permission, using a `postgresql://` URL at `127.0.0.1`. The harness creates and drops its own uniquely named databases. For quick checks, run `npm run test:unit` or `npm run typecheck`. To run only the integration checks, use `npm run test:integration`.
+
+For manual app development, use [.env.example](.env.example) to configure a local `.env`, then run `docker compose up -d db` and `npm run dev`. The manual `npm run simulate` command targets the configured app and expects the Graph, model and speech routes to point to its mock at `http://localhost:4010`. Use a disposable database and dummy credentials with that command.
 
 ## Current gaps and failure boundaries
 

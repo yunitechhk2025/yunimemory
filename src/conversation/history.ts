@@ -1,8 +1,8 @@
-import { config } from "./config.ts";
-import { ESTIMATED_IMAGE_TOKENS, estimateMessageTokens, estimateTextTokens, fitTextTokens } from "./context-budget.ts";
-import { pool } from "./db.ts";
-import { compactChatHistory, estimateChatInput, type ChatMessage, type Tools } from "./llm.ts";
-import { redactSensitive } from "./sensitive.ts";
+import { config } from "../config.ts";
+import { ESTIMATED_IMAGE_TOKENS, estimateMessageTokens, estimateTextTokens, fitTextTokens } from "../context-budget.ts";
+import { pool } from "../db.ts";
+import { compactChatHistory, estimateChatInput, type ChatMessage, type Tools } from "../llm.ts";
+import { redactSensitive } from "../sensitive.ts";
 
 const PAGE_SIZE = 150;
 const COMPACT_AT = 0.60;
