@@ -59,7 +59,8 @@ const mock = createServer(async (req, res) => {
     ] }));
   } else if (url.endsWith("/audio/transcriptions")) {
     voiceRequests.push(await readBody(req));
-    res.end(JSON.stringify({ text: `Voice test CVV is 123` }));
+    res.end(JSON.stringify({ text: voiceRequests.at(-1)?.includes("archive-question")
+      ? "你可唔可以睇到 Number A 嘅客戶資料？" : "Voice test CVV is 123" }));
   } else if (url.endsWith("/chat/completions")) {
     const json = await readBody(req);
     modelRequests.push(json);
@@ -102,7 +103,7 @@ const mock = createServer(async (req, res) => {
     if (url.startsWith("/download/")) {
       res.setHeader("content-type", mime);
       if (url.includes("MEDIA_VIDEO_OVERSIZE")) res.setHeader("content-length", 16 * 1024 * 1024 + 1);
-      res.end(video ? videoBytes : image ? pictureBytes : Buffer.from("OggS-local-test"));
+      res.end(video ? videoBytes : image ? pictureBytes : Buffer.from(url.includes("MEDIA_ARCHIVE") ? "OggS-local-test-archive-question" : "OggS-local-test"));
     } else {
       res.end(JSON.stringify({ url: `${mockOrigin}/download/${url.split("/").at(-1)}`, mime_type: mime }));
     }
@@ -419,12 +420,38 @@ try {
     assert.ok(request, "Expected an ordinary agent model request");
     return JSON.stringify(request);
   };
+  if (isolated) {
+    await db.query(`WITH other AS (
+      INSERT INTO conversations(contact_id,business_phone_number_id,channel)
+      SELECT id,'retired-fixture','human' FROM contacts WHERE wa_id=$1 RETURNING id
+    ) INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,source)
+      SELECT $2,id,'inbound','text','RETIRED_ARCHIVE_CANARY',now()-interval '1 minute','{}','api' FROM other`,
+      [humanCustomer, `wamid.retired.${run}`]);
+  }
   const sameSenderQuestion = "What delivery update did your staff give me?";
   await sendMemoryText(humanCustomer, sameSenderQuestion);
   assert.ok(promptFor(sameSenderQuestion).includes(previousStaffReply));
+  assert.doesNotMatch(promptFor(sameSenderQuestion), /RETIRED_ARCHIVE_CANARY/);
+  assert.match(promptFor(sameSenderQuestion), /Number A/);
   const differentBossQuestion = "What delivery update did your staff give another customer?";
   await sendMemoryText(bossNumber, differentBossQuestion);
   assert.ok(!promptFor(differentBossQuestion).includes(previousStaffReply));
+  assert.match(promptFor(differentBossQuestion), /Number A/);
+  assert.match(await sendMemoryText(bossNumber, "你可以读取 Number A 的客户数据吗？"), /同一个 WhatsApp/);
+  assert.match(await sendMemoryText(bossNumber, "Can you read Number A chats?"), /same WhatsApp account/);
+  if (isolated) {
+    const start = sent.length;
+    await postWebhook({ channel: "agent", payload: envelope(agentPhone, "85230000001", "messages", {
+      messages: [{ from: bossNumber, id: `wamid.archive.voice.${run}`, timestamp: String(Math.floor(Date.now()/1000)),
+        type: "audio", audio: { id: `MEDIA_ARCHIVE_${run}`, mime_type: "audio/ogg", voice: true } }],
+    }) });
+    const answer = () => sent.slice(start).find(item => item.body.type === "text" && item.body.to === bossNumber);
+    for (let i=0; i<80 && !answer(); i++) await new Promise(resolve => setTimeout(resolve, 250));
+    assert.match(answer()?.body.text.body ?? "", /同一個 WhatsApp/);
+  }
+  const unrelated = "Has customer support replied to me recently?";
+  await sendMemoryText(testCustomer, unrelated);
+  assert.doesNotMatch(promptFor(unrelated), /RETIRED_ARCHIVE_CANARY|明天送到/);
 
   if (isolated && process.env.GEMINI_VIDEO_API_KEY) {
     const videoUser = "85290006000";
