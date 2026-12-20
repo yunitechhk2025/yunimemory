@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import pg from "pg";
+
+const id = randomBytes(6).toString("hex");
+const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`] as const;
+const databases: string[] = [];
+const work = await mkdtemp(join(tmpdir(), "yuni-integration-"));
+const localDatabase = process.env.YUNI_TEST_DATABASE_URL;
+const container = `yuni-integration-${id}`;
+let dockerStarted = false;
+let client: pg.Client | undefined;
+
+function docker(...args: string[]): string {
+  return execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+}
+
+async function connect(url: URL): Promise<pg.Client> {
+  for (let i = 0; ; i++) {
+    const candidate = new pg.Client({ connectionString: url.toString(), connectionTimeoutMillis: 1000 });
+    try {
+      await candidate.connect();
+      return candidate;
+    } catch (error) {
+      await candidate.end();
+      if (i >= 59) throw error;
+      await delay(500);
+    }
+  }
+}
+
+async function run(script: string, variables: NodeJS.ProcessEnv): Promise<void> {
+  const child = spawn(process.execPath, [script], {
+    env: { PATH: process.env.PATH, ...variables },
+    stdio: "inherit",
+  });
+  const [code, signal] = await once(child, "exit");
+  assert.equal(code, 0, `${script} exited with ${signal ?? code}`);
+}
+
+try {
+  let database: URL;
+  if (localDatabase) {
+    database = new URL(localDatabase);
+    assert.equal(database.protocol, "postgresql:", "Use a postgresql:// URL for a disposable local test server");
+    assert.equal(database.hostname, "127.0.0.1", "Only a loopback test database is supported");
+    assert.equal(database.search, "", "The test database URL cannot override connection parameters");
+  } else {
+    docker("run", "--detach", "--rm", "--name", container, "--publish", "127.0.0.1::5432",
+      "--env", "POSTGRES_USER=yuni_test", "--env", "POSTGRES_PASSWORD=yuni_test", "postgres:17");
+    dockerStarted = true;
+    const hostPort = docker("port", container, "5432/tcp");
+    database = new URL(`postgresql://yuni_test:yuni_test@${hostPort}/postgres`);
+  }
+
+  client = await connect(database);
+  for (const name of databaseNames) {
+    await client.query(`CREATE DATABASE "${name}"`);
+    databases.push(name);
+  }
+  const urlFor = (name: string) => new URL("/" + name, database).toString();
+
+  await run("scripts/demo-cases-smoke.ts", { YUNI_DEMO_TEST_DATABASE_URL: urlFor(databaseNames[0]) });
+  await run("scripts/simulate.ts", {
+    DATABASE_URL: urlFor(databaseNames[1]), YUNI_SIM_START_APP: "1",
+    MEDIA_DIR: join(work, "media"), ADMIN_PASSWORD: "fixture-admin",
+    LLM_API_KEY: "fixture-model", TRANSCRIBE_API_KEY: "fixture-speech",
+    WA_HUMAN_PHONE_NUMBER_ID: "fixture-human", WA_HUMAN_APP_SECRET: "fixture-human-secret",
+    WA_HUMAN_VERIFY_TOKEN: "fixture-human-verify", WA_HUMAN_ACCESS_TOKEN: "fixture-human-token",
+    WA_AGENT_PHONE_NUMBER_ID: "fixture-agent", WA_AGENT_APP_SECRET: "fixture-agent-secret",
+    WA_AGENT_VERIFY_TOKEN: "fixture-agent-verify", WA_AGENT_ACCESS_TOKEN: "fixture-agent-token",
+  });
+} finally {
+  try {
+    if (client) {
+      try {
+        for (const name of databases) await client.query(`DROP DATABASE "${name}" WITH (FORCE)`);
+      } finally {
+        await client.end();
+      }
+    }
+  } finally {
+    try {
+      if (dockerStarted) docker("rm", "--force", container);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  }
+}
