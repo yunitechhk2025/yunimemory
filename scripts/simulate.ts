@@ -301,19 +301,24 @@ try {
   const transcripts = (await db.query("SELECT text FROM transcripts")).rows;
   assert.ok(transcripts.length >= 2);
   assert.ok(transcripts.every((row) => row.text === "Voice test CVV is [CARD DETAIL REMOVED]"));
+  assert.ok(sent.every(entry => entry.phoneId === agentPhone), "Only Number B may call the Graph messages endpoint");
   if (process.env.ADMIN_PASSWORD) {
     const { rows } = await db.query("SELECT id FROM conversations WHERE channel = 'human' LIMIT 1");
-    const res = await fetch(`${base}/admin/api/conversations/${rows[0].id}/reply`, {
+    const auth = "Basic " + Buffer.from(`fixture:${process.env.ADMIN_PASSWORD}`).toString("base64");
+    const conversationPath = `${base}/admin/api/conversations/${rows[0].id}`;
+    const history = await fetch(conversationPath + "/messages", { headers: { Authorization: auth } });
+    assert.equal(history.status, 200);
+    const items: { wa_message_id: string; source: string; content: string }[] = await history.json();
+    const echo = items.find(item => item.wa_message_id === `wamid.human.echo.${run}`);
+    assert.equal(echo?.source, "echo");
+    assert.match(echo?.content ?? "", /CARD REMOVED/);
+    const res = await fetch(conversationPath + "/reply", {
       method: "POST",
-      headers: {
-        Authorization: "Basic " + Buffer.from(`fixture:${process.env.ADMIN_PASSWORD}`).toString("base64"),
-        "Content-Type": "application/json",
-        "X-Requested-With": "yunimemory",
-      },
-      body: JSON.stringify({ text: `Card number: ${card}` }),
+      headers: { Authorization: auth, "Content-Type": "application/json", "X-Requested-With": "yunimemory" },
+      body: JSON.stringify({ text: "Ordinary staff reply." }),
     });
-    assert.equal(res.status, 400, "The staff reply must be rejected");
-    assert.equal(sent.some((entry) => entry.phoneId === humanPhone && entry.body.type === "text"), false);
+    assert.equal(res.status, 404, "The former dashboard send route must be unavailable even to admins");
+    assert.ok(sent.every(entry => entry.phoneId === agentPhone));
   }
   await db.query("UPDATE brief_settings SET morning_enabled = false, friday_enabled = false WHERE id = 1");
   await db.query("INSERT INTO boss_numbers (wa_id) VALUES ($1), ($2) ON CONFLICT DO NOTHING", [bossNumber, otherBoss]);
