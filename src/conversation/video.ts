@@ -1,25 +1,27 @@
 import { config, type ChannelConfig } from "../config.ts";
 import { pool } from "../db.ts";
-import { analyzeVideo, MAX_VIDEO_BYTES } from "../integrations/gemini-video.ts";
+import { analyzeVideo, MAX_VIDEO_BYTES, videoApiKey } from "../integrations/gemini-video.ts";
 import { downloadMedia } from "../integrations/whatsapp.ts";
 import { redactSensitive } from "../sensitive.ts";
 
 export const VIDEO_UNAVAILABLE = "暫時未能分析這段影片。請傳送較小的 MP4 影片，或用文字描述你想查詢的內容。\n" +
   "I couldn’t analyze this video. Please send a smaller MP4 or describe what you’d like me to check.";
 
-interface VideoInput {
+interface VideoMessage {
   mediaId: string | null;
   mimeType: string | null;
   caption: string | null;
   question: string | null;
 }
 
+type VideoInput = VideoMessage & { apiKey: string };
+
 export async function findVideoInput(
   run: { conversationId: string; afterId: string; triggerMessageId: string },
   channel: ChannelConfig,
 ): Promise<VideoInput | null> {
-  if (!config.geminiVideoApiKey) return null;
-  const { rows } = await pool.query<VideoInput>(
+  if (!config.geminiVideoApiKey && !config.geminiVideoReuseKey) return null;
+  const { rows: [message] } = await pool.query<VideoMessage>(
     `SELECT md.wa_media_id AS "mediaId", md.mime_type AS "mimeType",
             left(m.raw->'video'->>'caption', 1500) AS caption,
             CASE WHEN trigger.id > m.id AND trigger.type = 'text' AND trigger.direction = 'inbound'
@@ -34,7 +36,9 @@ export async function findVideoInput(
      ORDER BY m.id DESC LIMIT 1`,
     [run.conversationId, run.afterId, run.triggerMessageId, channel.phoneNumberId],
   );
-  return rows[0] ?? null;
+  if (!message) return null;
+  const apiKey = await videoApiKey();
+  return apiKey ? { ...message, apiKey } : null;
 }
 
 function isMp4(mime: string): boolean {
@@ -49,7 +53,7 @@ export async function replyToVideo(video: VideoInput, channel: ChannelConfig): P
   }
   const question = [video.caption, video.question].filter(Boolean).join("\n");
   return await analyzeVideo(
-    config.geminiVideoApiKey, data,
+    video.apiKey, data,
     question ? redactSensitive(question) : "Summarize the visible and spoken content of this clip. Default to Traditional Chinese.",
   );
 }

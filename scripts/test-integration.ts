@@ -68,6 +68,7 @@ try {
 
   const learning = { DATABASE_URL:urlFor(databaseNames[2]), WA_AGENT_PHONE_NUMBER_ID:"learning-test",
     WA_AGENT_VERIFY_TOKEN:"fixture", WA_AGENT_APP_SECRET:"fixture" };
+  await run("scripts/gemini-video-key-check.ts", { ...learning, NODE_ENV: "test", GEMINI_VIDEO_REUSE_KEY: "true" });
   await run("scripts/reply-preferences-check.ts", learning);
   await run("scripts/learning-check.ts", learning);
   await run("scripts/delivery-check.ts", learning);

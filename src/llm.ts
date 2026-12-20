@@ -76,7 +76,7 @@ type ListedRoute = {
   source: "admin" | "env";
 };
 
-type OrderedRoute = Route & { priority: number; source: "admin" | "env" };
+type OrderedRoute = Route & { priority: number; source: "admin" | "env"; provider: string };
 
 const ENV_PRIORITY_KEY = "llm_env_priority";
 const ENV_PRIORITY_DEFAULT = 1000;
@@ -350,11 +350,11 @@ function messageText(content: unknown): string {
   }).join("").trim();
 }
 
-async function enabledRoutes(): Promise<Route[]> {
+async function enabledRoutes(): Promise<OrderedRoute[]> {
   const envOn = Boolean(config.agent.baseUrl && config.agent.apiKey);
   const [{ rows }, envPriority] = await Promise.all([
     pool.query(
-      `SELECT model, base_url, api_key, priority FROM llm_routes
+      `SELECT model, base_url, api_key, priority, provider FROM llm_routes
        WHERE enabled ORDER BY priority, id`,
     ),
     envOn ? envLlmPriority() : Promise.resolve(ENV_PRIORITY_DEFAULT),
@@ -365,6 +365,7 @@ async function enabledRoutes(): Promise<Route[]> {
     apiKey: row.api_key as string,
     priority: row.priority as number,
     source: "admin" as const,
+    provider: row.provider as string,
   }));
   if (envOn) {
     routes.push({
@@ -373,10 +374,18 @@ async function enabledRoutes(): Promise<Route[]> {
       apiKey: config.agent.apiKey,
       priority: envPriority,
       source: "env",
+      provider: "env",
     });
   }
   routes.sort(byRouteOrder);
   return routes;
+}
+
+export async function officialGeminiApiKey(preferredModel: string): Promise<string | null> {
+  const routes = (await enabledRoutes()).filter(({ baseUrl, apiKey, provider }) =>
+    baseUrl === GEMINI_OPENAI_BASE && apiKey.trim() && (provider === "gemini" || provider === "env"));
+  const route = routes.find(({ model }) => model === preferredModel) ?? routes[0];
+  return route?.apiKey.trim() ?? null;
 }
 
 async function callOne(route: Route, messages: ChatMessage[]): Promise<{ text: string; usage: ModelUsage }> {

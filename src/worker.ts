@@ -14,6 +14,7 @@ import { pool } from "./db.ts";
 import { ingestPendingEvents } from "./ingest.ts";
 import { canScreenMedia, MAX_LOCAL_MEDIA_BYTES, screenMedia, unavailableMediaMessage } from "./local-media.ts";
 import { transcribeAudio, transcriptionEnabled } from "./transcribe.ts";
+import { videoApiKey } from "./integrations/gemini-video.ts";
 import { downloadMedia } from "./integrations/whatsapp.ts";
 
 const POLL_MS = 5000;
@@ -55,7 +56,7 @@ async function screenPendingMedia(): Promise<void> {
   for (const row of rows) {
     // The claimed agent turn handles these clips in memory. Preserve the caption in history.
     const directVideo = row.kind === "video" && row.direction === "inbound" && row.channel === "agent" &&
-      row.business_phone_number_id === config.channels.agent?.phoneNumberId && Boolean(config.geminiVideoApiKey);
+      row.business_phone_number_id === config.channels.agent?.phoneNumberId && Boolean(await videoApiKey());
     let screened = directVideo ? null : unavailableMediaMessage(row.kind);
     let retry = false;
     const channel = config.channels[row.channel as ChannelName];

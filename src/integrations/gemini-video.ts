@@ -1,3 +1,6 @@
+import { config } from "../config.ts";
+import { officialGeminiApiKey } from "../llm.ts";
+
 const GEMINI_ORIGIN = "https://generativelanguage.googleapis.com";
 export const VIDEO_MODEL = "gemini-4-hydrogen";
 export const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
@@ -8,6 +11,11 @@ interface VideoInteraction {
     type?: string;
     content?: Array<{ type?: string; text?: string }>;
   }>;
+}
+
+export async function videoApiKey(): Promise<string | null> {
+  if (config.geminiVideoApiKey) return config.geminiVideoApiKey;
+  return config.geminiVideoReuseKey ? await officialGeminiApiKey(VIDEO_MODEL) : null;
 }
 
 export async function analyzeVideo(apiKey: string, data: Buffer, question: string): Promise<string> {
