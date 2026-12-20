@@ -1,15 +1,15 @@
 import express from "express";
-import { addSource, caseView, createCase, DEMO_ADMIN, editCase, getFile, getSource, linkWhatsAppSource, listCases } from "./demo-cases.ts";
-import { SOURCE_LIMIT } from "./demo-documents.ts";
-import { DemoError, record } from "./demo-workflows.ts";
+import { requireXhr } from "../admin/request.ts";
+import { caseView, createCase, editCase, listCases } from "./service.ts";
+import { addSource, linkWhatsAppSource } from "./sources.ts";
+import { DEMO_ADMIN, getFile, getSource } from "./store.ts";
+import { SOURCE_LIMIT } from "./documents.ts";
+import { DemoError, record } from "./workflows.ts";
 
 export const demoAdmin = express.Router();
 
 demoAdmin.use((req, res, next) => {
-  if (req.method === "POST" && req.get("x-requested-with") !== "yunimemory") {
-    res.sendStatus(403);
-    return;
-  }
+  if (req.method === "POST" && !requireXhr(req, res)) return;
   next();
 });
 

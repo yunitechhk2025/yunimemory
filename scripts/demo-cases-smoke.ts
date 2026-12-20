@@ -1,19 +1,20 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { exportXlsx, inspectOffice, officeMime } from "../src/demo-formats.ts";
+import { exportXlsx, inspectOffice, officeMime } from "../src/cases/formats.ts";
+import { startTestServer } from "./start-test-server.ts";
 
 const databaseUrl = new URL(process.env.YUNI_DEMO_TEST_DATABASE_URL ?? "postgres://127.0.0.1/no-test-database");
 assert.equal(databaseUrl.hostname, "127.0.0.1");
 assert.match(databaseUrl.pathname, /^\/yuni_demo_test_[a-z0-9_]+$/, "Use a newly created disposable PostgreSQL database.");
 process.env.DATABASE_URL = databaseUrl.toString();
 const { pool, applySchema } = await import("../src/db.ts");
-const { caseView, getFile, getSource, editCase } = await import("../src/demo-cases.ts");
+const { caseView, editCase } = await import("../src/cases/service.ts");
+const { getFile, getSource } = await import("../src/cases/store.ts");
 
 const runDir = await mkdtemp(path.join(tmpdir(), "yuni-demo-smoke-"));
 const boss = "85291112222";
@@ -62,24 +63,20 @@ function port(server: ReturnType<typeof createServer>): number {
   return address.port;
 }
 const mockUrl = `http://127.0.0.1:${port(mock)}`;
-const portProbe = createServer();
-await new Promise<void>(resolve => portProbe.listen(0, "127.0.0.1", resolve));
-const appPort = port(portProbe);
-await new Promise<void>(resolve => portProbe.close(() => resolve()));
-const loopback = "import {Server} from 'node:net';const listen=Server.prototype.listen;Server.prototype.listen=function(p,...a){return typeof p==='number'&&typeof a[0]!=='string'?listen.call(this,p,'127.0.0.1',...a):listen.call(this,p,...a)};";
-const app = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(loopback), "src/server.ts"], {
-  env: { PATH: process.env.PATH, DATABASE_URL: databaseUrl.toString(), PORT: String(appPort), ADMIN_PASSWORD: "demo-test",
-    MEDIA_DIR: path.join(runDir, "media"), LINKED_AUTH_DIR: path.join(runDir, "linked"),
-    GRAPH_BASE_URL: mockUrl, LLM_BASE_URL: mockUrl, LLM_API_KEY: "mock-chat",
-    TRANSCRIBE_BASE_URL: mockUrl, TRANSCRIBE_API_KEY: "mock-voice",
-    WA_AGENT_PHONE_NUMBER_ID: "fixture-agent", WA_AGENT_APP_SECRET: "fixture-signature",
-    WA_AGENT_VERIFY_TOKEN: "fixture-verify", WA_AGENT_ACCESS_TOKEN: "fixture-token" },
-  stdio: ["ignore", "pipe", "pipe"],
+const app = await startTestServer({
+  DATABASE_URL: databaseUrl.toString(), ADMIN_PASSWORD: "demo-test",
+  MEDIA_DIR: path.join(runDir, "media"),
+  GRAPH_BASE_URL: mockUrl, LLM_BASE_URL: mockUrl, LLM_API_KEY: "mock-chat",
+  TRANSCRIBE_BASE_URL: mockUrl, TRANSCRIBE_API_KEY: "mock-voice",
+  WA_AGENT_PHONE_NUMBER_ID: "fixture-agent", WA_AGENT_APP_SECRET: "fixture-signature",
+  WA_AGENT_VERIFY_TOKEN: "fixture-verify", WA_AGENT_ACCESS_TOKEN: "fixture-token",
+}).catch(async (error: unknown) => {
+  mock.close();
+  await pool.end();
+  await rm(runDir, { recursive: true, force: true });
+  throw error;
 });
-let logs = "";
-app.stderr.on("data", chunk => { logs += chunk; });
-app.stdout.on("data", chunk => { logs += chunk; });
-const origin = `http://127.0.0.1:${appPort}`;
+const origin = app.origin;
 const api = (tail: string) => origin + "/admin/api/demo/cases" + tail;
 
 async function response(res: Response, status = 200): Promise<any> {
@@ -125,6 +122,8 @@ async function wa(sender: string, id: string, text: string, quoted?: string) {
 try {
   await poll(() => fetch(origin + "/health").then(res => res.ok).catch(() => false), "app startup");
   await applySchema();
+  assert.deepEqual(await post(origin + "/admin/api/briefs", { morning: false, friday: false }),
+    { ok: true, morning: false, friday: false });
   await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1), ($2)", [boss, secondBoss]);
   assert.equal((await fetch(api(""))).status, 401);
   assert.equal((await fetch(api(""), { method: "POST", headers: { Authorization: auth } })).status, 403);
@@ -231,11 +230,9 @@ try {
   await pool.query("DELETE FROM boss_numbers WHERE wa_id = $1", [boss]);
   await assert.rejects(caseView(engineering.id, { role: "boss", waId: boss }), { status: 404 });
   console.log("Demo smoke passed: cases, uploads, authorization, media drafts, Excel provenance, report files, review, household privacy, meeting, delivery evidence, and WhatsApp case routing.");
-} catch (err) {
-  process.stderr.write(logs);
-  throw err;
 } finally {
-  app.kill();
+  await app.close();
   mock.close();
   await pool.end();
+  await rm(runDir, { recursive: true, force: true });
 }

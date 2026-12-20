@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { crc32, deflateRawSync } from "node:zlib";
-import { exportDocx, exportXlsx, inspectOffice, officeMime, type OfficeFormat } from "../src/demo-formats.ts";
+import { exportDocx, exportXlsx, inspectOffice, officeMime, type OfficeFormat } from "../src/cases/formats.ts";
 
 // Exercise Deflate and streamed ZIP data descriptors independently of the stored-entry exporters.
 function fixture(parts: Record<string, string>): Buffer {

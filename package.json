@@ -11,7 +11,10 @@
     "start": "node --env-file-if-exists=.env src/server.ts",
     "dev": "node --env-file-if-exists=.env --watch src/server.ts",
     "simulate": "node --env-file-if-exists=.env scripts/simulate.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:unit": "node --test scripts/*-test.ts",
+    "test:integration": "node scripts/test-integration.ts",
+    "check": "npm run typecheck && npm run test:unit && npm run test:integration"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.1.1",

@@ -1,4 +1,4 @@
-import { redactSensitive } from "./sensitive.ts";
+import { redactSensitive } from "../sensitive.ts";
 
 export class DemoError extends Error {
   status: number;

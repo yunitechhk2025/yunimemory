@@ -2,10 +2,13 @@
 import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import pg from "pg";
+import { startTestServer } from "./start-test-server.ts";
 
-const MOCK_PORT = 4010;
-const base = `http://localhost:${process.env.PORT || 3000}`;
+const isolated = process.env.YUNI_SIM_START_APP === "1";
+let mockOrigin = "http://localhost:4010";
+let base = `http://localhost:${process.env.PORT || 3000}`;
 const sent: { phoneId: string; body: any }[] = [];
 const pictureBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==", "base64");
 const voiceRequests: string[] = [];
@@ -76,10 +79,10 @@ const mock = createServer(async (req, res) => {
       res.setHeader("content-type", mime);
       res.end(image ? pictureBytes : Buffer.from("OggS-local-test"));
     } else {
-      res.end(JSON.stringify({ url: `http://localhost:${MOCK_PORT}/download/${url.split("/").at(-1)}`, mime_type: mime }));
+      res.end(JSON.stringify({ url: `${mockOrigin}/download/${url.split("/").at(-1)}`, mime_type: mime }));
     }
   }
-}).listen(MOCK_PORT);
+});
 
 const now = Math.floor(Date.now() / 1000);
 const run = Date.now();
@@ -160,8 +163,6 @@ async function postWebhook({ channel, payload }: typeof posts[number]): Promise<
   console.log(`POST /webhook/${channel} -> ${res.status}`);
 }
 
-for (const post of posts) await postWebhook(post);
-
 const unknownId = "unconfigured-phone";
 const unsupportedMarker = `UNAPPROVED-${run}`;
 const unauthorizedChange = (phoneId: string) => envelope(phoneId, "85200000000", "messages", {
@@ -174,23 +175,6 @@ delete (missingIdChange.value.metadata as { phone_number_id?: string }).phone_nu
 const receiptChange = (phoneId: string, channel: string) => envelope(phoneId, "85200000000", "messages", {
   statuses: [{ id: `business-receipt-${channel}-${run}`, status: "delivered", timestamp: String(now) }],
 }).entry[0].changes[0];
-for (const channel of ["agent", "human"] as const) {
-  // A signed batch for one Meta app may contain both business numbers.
-  await postWebhook({ channel, payload: {
-    object: "whatsapp_business_account",
-    entry: [{ changes: [rejectedChange, missingIdChange] }],
-  } });
-}
-await postWebhook({ channel: "agent", payload: {
-  object: "unrelated_product",
-  entry: [{ changes: [unauthorizedChange(agentPhone)] }],
-} });
-await postWebhook({ channel: "agent", payload: {
-  object: "whatsapp_business_account",
-  entry: [{ changes: [rejectedChange] }, { changes: [
-    receiptChange(agentPhone, "agent"), rejectedChange, receiptChange(humanPhone, "human"), missingIdChange,
-  ] }],
-} });
 
 const bossNumber = "85295550000";
 const otherBoss = "85296660000";
@@ -212,7 +196,47 @@ async function sendMemoryText(user: string, text: string): Promise<string> {
 }
 
 const db = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+let app: Awaited<ReturnType<typeof startTestServer>> | undefined;
 try {
+  if (isolated) {
+    const database = new URL(process.env.DATABASE_URL ?? "");
+    assert.equal(database.hostname, "127.0.0.1");
+    assert.match(database.pathname, /^\/yuni_simulate_test_[a-z0-9_]+$/);
+    mock.listen(0, "127.0.0.1");
+    await once(mock, "listening");
+    const address = mock.address();
+    assert(address && typeof address !== "string");
+    mockOrigin = `http://127.0.0.1:${address.port}`;
+    app = await startTestServer({
+      ...process.env,
+      GRAPH_BASE_URL: mockOrigin, GRAPH_API_VERSION: "",
+      LLM_BASE_URL: mockOrigin, TRANSCRIBE_BASE_URL: mockOrigin,
+    });
+    base = app.origin;
+  } else {
+    mock.listen(4010);
+    await once(mock, "listening");
+  }
+
+  for (const post of posts) await postWebhook(post);
+  for (const channel of ["agent", "human"] as const) {
+    // A signed batch for one Meta app may contain both business numbers.
+    await postWebhook({ channel, payload: {
+      object: "whatsapp_business_account",
+      entry: [{ changes: [rejectedChange, missingIdChange] }],
+    } });
+  }
+  await postWebhook({ channel: "agent", payload: {
+    object: "unrelated_product",
+    entry: [{ changes: [unauthorizedChange(agentPhone)] }],
+  } });
+  await postWebhook({ channel: "agent", payload: {
+    object: "whatsapp_business_account",
+    entry: [{ changes: [rejectedChange] }, { changes: [
+      receiptChange(agentPhone, "agent"), rejectedChange, receiptChange(humanPhone, "human"), missingIdChange,
+    ] }],
+  } });
+
   for (let attempt = 0; attempt < 80; attempt++) {
     if (sent.filter((entry) => entry.body.type === "text").length >= 3) break;
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -353,5 +377,6 @@ try {
   console.log("Privacy simulation passed for webhook storage, screened media, duplicate delivery, and model requests.");
 } finally {
   await db.end();
+  await app?.close();
   mock.close();
 }
