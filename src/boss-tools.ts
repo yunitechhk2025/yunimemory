@@ -1,6 +1,6 @@
 // Boss-only tools on top of Drive, Calendar and Gmail drafts.
 // Offered when an authorized boss has connected Google.
-import { GOOGLE_TOOLS, createGoogleDoc, runGoogleTool } from "./google.ts";
+import { GOOGLE_TOOLS, createGoogleDoc, googleConnected, runGoogleTool } from "./google.ts";
 import { addDays, hkDateLabel, hongKongNow } from "./hk-time.ts";
 import type { Tools } from "./llm.ts";
 import { addTodo, addTodos, completeTodo, listOpenTodoText } from "./todos.ts";
@@ -106,7 +106,10 @@ export const BOSS_TOOLS: object[] = [...GOOGLE_TOOLS, ...EXTRA_TOOLS];
 export function bossToolSet(google: boolean): Tools {
   return {
     definitions: google ? [...BOSS_TOOLS] : [],
-    run: runBossTool,
+    async run(name, args) {
+      if (!google || !await googleConnected()) throw new Error("Google access expired");
+      return runBossTool(name, args);
+    },
   };
 }
 
@@ -163,7 +166,7 @@ async function saveMeetingNotes(args: Record<string, unknown>): Promise<string> 
   return `Google Doc created: ${doc.name}\n${doc.link}\n${todos}\nThe document was not emailed.`;
 }
 
-export async function runBossTool(name: string, args: Record<string, unknown>): Promise<string> {
+async function runBossTool(name: string, args: Record<string, unknown>): Promise<string> {
   const text = (key: string) => (typeof args[key] === "string" ? args[key] as string : "");
   switch (name) {
     case "todo_add": return addTodo(text("text"));

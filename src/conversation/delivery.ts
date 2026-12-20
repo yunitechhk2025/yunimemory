@@ -1,0 +1,59 @@
+import { config } from "../config.ts";
+import { pool } from "../db.ts";
+import { sendText } from "../integrations/whatsapp.ts";
+
+export async function deliverPrepared(id: string, send = sendText): Promise<void> {
+  const channel = config.channels.agent;
+  if (!channel) return;
+  const { rows: [run] } = await pool.query(
+    `UPDATE agent_runs r SET delivery_state = 'sending'
+     FROM conversations cv JOIN contacts c ON c.id = cv.contact_id
+     JOIN messages m ON m.conversation_id = cv.id
+     WHERE r.id = $1 AND r.status = 'running' AND r.delivery_state = 'ready'
+       AND r.reply_message_id IS NULL AND length(r.output) BETWEEN 1 AND 4096
+       AND r.conversation_id = cv.id AND r.trigger_message_id = m.id AND m.direction = 'inbound'
+       AND r.delivery_phone = $2 AND cv.business_phone_number_id = $2 AND cv.channel = 'agent'
+       AND c.wa_id = r.delivery_recipient AND r.delivery_deadline > clock_timestamp()
+       AND (r.delivery_source IN ('boss-api', 'demo-api')) =
+           EXISTS (SELECT 1 FROM boss_numbers b WHERE b.wa_id = c.wa_id)
+     RETURNING r.conversation_id, r.output, r.delivery_source, r.delivery_recipient`,
+    [id, channel.phoneNumberId],
+  );
+  if (!run) {
+    await pool.query(
+      `UPDATE agent_runs SET status = 'skipped', delivery_state = 'skipped', finished_at = now(),
+         error = 'Reply authorization or service window expired'
+       WHERE id = $1 AND status = 'running' AND delivery_state = 'ready'`, [id]);
+    return;
+  }
+  try {
+    const sent = await send(channel, run.delivery_recipient, run.output);
+    if (!sent.waMessageId) throw new Error("Missing WhatsApp message ID");
+    await pool.query(
+      `WITH saved AS (
+         INSERT INTO messages (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
+         VALUES ($2, $3, 'outbound', 'text', $4, now(), $5, 'agent', $6) RETURNING id
+       ), touched AS (
+         UPDATE conversations SET last_message_at = now() WHERE id = $3
+       )
+       UPDATE agent_runs SET status = CASE WHEN error IS NULL THEN 'replied' ELSE 'failed' END,
+         delivery_state = 'sent', reply_message_id = saved.id, finished_at = now(),
+         latency_ms = (extract(epoch FROM now() - created_at) * 1000)::int
+       FROM saved WHERE agent_runs.id = $1`,
+      [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(sent.request), run.delivery_source],
+    );
+  } catch {
+    await pool.query(
+      `UPDATE agent_runs SET status = 'failed', delivery_state = 'unknown', finished_at = now(),
+         error = 'WhatsApp delivery unconfirmed. Check before retrying.'
+       WHERE id = $1 AND delivery_state = 'sending'`, [id]);
+    console.error(`Agent run ${id} delivery unconfirmed`);
+  }
+}
+
+export async function resumePrepared(send = sendText, activeConversations: string[] = []): Promise<void> {
+  const { rows } = await pool.query(
+    "SELECT id FROM agent_runs WHERE delivery_state = 'ready' AND status = 'running' AND conversation_id <> ALL($1::bigint[]) ORDER BY id LIMIT 10",
+    [activeConversations]);
+  for (const row of rows) await deliverPrepared(row.id, send);
+}

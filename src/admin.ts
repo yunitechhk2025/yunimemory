@@ -126,7 +126,7 @@ export function createAdminRouter(wakeWorker: () => void) {
 
   admin.get("/api/agent-runs", async (req, res) => {
     const { rows } = await pool.query<{ input: unknown }>(
-      `SELECT r.id, r.conversation_id, r.status, r.model, r.input, r.output, r.error, r.latency_ms,
+      `SELECT r.id, r.conversation_id, r.status, r.delivery_state, r.model, r.input, r.output, r.error, r.latency_ms,
               r.created_at, r.finished_at, c.wa_id, c.profile_name, r.context_usage,
               r.input_tokens, r.output_tokens
        FROM agent_runs r

@@ -15,7 +15,7 @@ import { plainWhatsApp } from "../plain-whatsapp.ts";
 import { redactSensitive } from "../sensitive.ts";
 import { transcriptionEnabled } from "../transcribe.ts";
 import { VIDEO_MODEL } from "../integrations/gemini-video.ts";
-import { sendText } from "../integrations/whatsapp.ts";
+import { deliverPrepared, resumePrepared } from "./delivery.ts";
 import { beginTyping, endTyping, keepTyping } from "./typing.ts";
 import { findVideoInput, replyToVideo, VIDEO_UNAVAILABLE } from "./video.ts";
 
@@ -32,26 +32,6 @@ const TYPE_LABELS: Record<string, string> = {
   sticker: "一个贴纸",
   location: "一个位置",
 };
-
-/** True while a picture or voice note in this batch is still being prepared. */
-async function mediaStillProcessing(run: {
-  conversationId: string;
-  afterId: string;
-  triggerMessageId: string;
-  transcribing: boolean;
-}): Promise<boolean> {
-  const { rowCount } = await pool.query(
-    `SELECT 1 FROM messages m JOIN media md ON md.message_id = m.id
-     WHERE m.conversation_id = $1 AND m.direction = 'inbound' AND m.id > $2 AND m.id <= $3
-       AND md.kind IN ('audio', 'image', 'document')
-       AND (md.status = 'pending'
-            OR (md.kind = 'audio' AND md.status = 'stored' AND $4 AND md.transcribe_attempts < $5
-                AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.media_id = md.id)))
-     LIMIT 1`,
-    [run.conversationId, run.afterId, run.triggerMessageId, run.transcribing, config.transcribe.maxAttempts],
-  );
-  return (rowCount ?? 0) > 0;
-}
 
 function imageMime(row: HistoryRow): string {
   return row.mime_type?.split(";")[0].trim().toLowerCase() ?? "";
@@ -170,9 +150,19 @@ async function bossAccess(run: {
   const instructions = google
     ? `${BOSS_INSTRUCTIONS}\n${CLARIFY_INSTRUCTIONS}${BOSS_EXTRA_INSTRUCTIONS}\n${bossTimeLine()}`
     : `${BOSS_NOT_CONNECTED}\n${CLARIFY_INSTRUCTIONS}`;
+  const tools = bossRuleTools(run.waId, ruleTurn, bossToolSet(google));
   return {
     instructions: instructions + "\n" + bossRuleContext(rules),
-    tools: bossRuleTools(run.waId, ruleTurn, bossToolSet(google)),
+    tools: {
+      definitions: tools.definitions,
+      async run(name, args) {
+        const authorized = await pool.query("SELECT 1 FROM boss_numbers WHERE wa_id = $1", [run.waId]);
+        if (!authorized.rowCount) {
+          throw new Error("Tool access expired");
+        }
+        return tools.run(name, args);
+      },
+    },
     ruleTurn,
   };
 }
@@ -190,19 +180,6 @@ async function answer(run: {
   // 👌 and the first typing indicator were sent when this message was stored.
   // Hold the refresher through download, transcription, the model, and tool rounds.
   beginTyping(run.waId, run.waMessageId);
-  // Keep typing while pictures or voice notes are being prepared.
-  let waitingOnMedia = false;
-  try {
-    waitingOnMedia = await mediaStillProcessing(run);
-  } catch (err) {
-    endTyping(run.waId);
-    throw err;
-  }
-  if (waitingOnMedia) {
-    keepTyping(run.waId, run.waMessageId, true);
-    return;
-  }
-
   // Claiming the trigger message guarantees at most one reply per batch,
   // even if Meta redelivers the webhook or the worker is restarted.
   const claim = await pool.query(
@@ -236,13 +213,14 @@ async function answer(run: {
     const instructions: ChatMessage[] = [{ role: "system", content: config.agent.systemPrompt }];
     if (boss) instructions.push({ role: "system", content: boss.instructions });
     if (style) instructions.push({ role: "system", content: style.instructions });
-    const staffChat = video ? null : await humanChannelContext(run.conversationId, run.triggerMessageId);
+    const useChatModel = !directRule && !directDemo && !style?.reply && !video;
+    const staffChat = useChatModel ? await humanChannelContext(run.conversationId, run.triggerMessageId) : null;
     if (staffChat) instructions.push({ role: "system", content: staffChat });
-    const context = directRule || directDemo || style?.reply || video ? null : await buildConversationPrompt({
+    const context = useChatModel ? await buildConversationPrompt({
       conversationId: run.conversationId, triggerMessageId: run.triggerMessageId, instructions,
       boss: Boolean(boss), tools: boss?.tools, transcribing: run.transcribing,
       canUseImage, formatText: formatHistoryText, render: renderHistory,
-    });
+    }) : null;
     let prompt = context?.prompt ?? [];
     const contextUsage = context ? JSON.stringify(context.usage) : null;
     // The model and its tool rounds often outlast the 25s indicator.
@@ -275,6 +253,7 @@ async function answer(run: {
           : undefined;
         const result = await completeChat(prompt, boss?.tools, fallbackPrompt, context?.usage.context_window_tokens);
         reply = result.text;
+        llmError = result.executionError ?? null;
         route = result.feedbackRoute;
         usedModel = result.model;
         prompt = result.messages;
@@ -299,80 +278,67 @@ async function answer(run: {
       content: typeof content === "string" ? redactSensitive(content) : null,
     })));
 
-    try {
-      if (Date.now() - run.lastInboundAt.getTime() > SERVICE_WINDOW_MS) {
-        await pool.query(
-          `UPDATE agent_runs SET status = 'skipped', error = $2, context_usage = $3, finished_at = now() WHERE id = $1`,
-          [runId, "Outside the 24-hour customer service window before send", contextUsage],
-        );
-        return;
-      }
-      // Clear the dots before the message so WhatsApp shows the reply in their place.
-      endTyping(run.waId);
-      const sent = await sendText(channel, run.waId, reply);
-      const saved = await pool.query(
-        `INSERT INTO messages
-           (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
-         VALUES ($1, $2, 'outbound', 'text', $3, now(), $4, 'agent', $5)
-         ON CONFLICT (wa_message_id) DO NOTHING RETURNING id`,
-        [sent.waMessageId, run.conversationId, reply, JSON.stringify(sent.request),
-         directDemo ? "demo-api" : boss ? "boss-api" : "api"],
-      );
-      await pool.query(
-        `UPDATE conversations SET last_message_at = now() WHERE id = $1`,
-        [run.conversationId],
-      );
-      await pool.query(
-        `UPDATE agent_runs
-         SET status = $2, model = $3, input = $4, output = $5, reply_message_id = $6, error = $7,
-             latency_ms = $8, input_tokens = $9, output_tokens = $10, usage_captured = $11, context_usage = $12,
-             reply_personalized = $13, team_defaults = $14, feedback_route = $15, finished_at = now()
-         WHERE id = $1`,
-        [runId, llmError ? "failed" : "replied", usedModel, loggedPrompt, reply,
-         saved.rows[0]?.id ?? null, llmError, Date.now() - started, inputTokens, outputTokens, usageCaptured, contextUsage,
-         style?.personalized ?? null, style?.team ?? null, route],
-      );
-    } catch (err) {
-      await pool.query(
-        `UPDATE agent_runs
-         SET status = 'failed', model = $2, input = $3, output = $4, error = $5, latency_ms = $6,
-             input_tokens = $7, output_tokens = $8, usage_captured = $9, context_usage = $10, finished_at = now()
-         WHERE id = $1`,
-        [runId, usedModel, loggedPrompt, reply, String(err), Date.now() - started,
-         inputTokens, outputTokens, usageCaptured, contextUsage],
-      );
-      console.error(`agent run ${runId} could not send reply:`, err);
-    }
+    await pool.query(
+      `UPDATE agent_runs SET model = $2, input = $3, output = $4, error = $5,
+         input_tokens = $6, output_tokens = $7, usage_captured = $8, context_usage = $9,
+         reply_personalized = $10, team_defaults = $11, feedback_route = $12,
+         delivery_state = 'ready', delivery_recipient = $13, delivery_phone = $14,
+         delivery_source = $15, delivery_deadline = $16
+       WHERE id = $1 AND status = 'running' AND delivery_state IS NULL`,
+      [runId, usedModel, loggedPrompt, reply, llmError, inputTokens, outputTokens, usageCaptured, contextUsage,
+       style?.personalized ?? null, style?.team ?? null, route, run.waId, channel.phoneNumberId,
+       directDemo ? "demo-api" : boss ? "boss-api" : "api", new Date(run.lastInboundAt.getTime() + SERVICE_WINDOW_MS)],
+    );
+    endTyping(run.waId);
+    await deliverPrepared(runId);
   } finally {
     endTyping(run.waId);
   }
 }
 
-/** Replies once to every agent-number conversation that has unanswered user messages. */
-export async function replyToAgentConversations(): Promise<void> {
+const active = new Map<string, boolean>();
+const maxReplies = 4;
+
+export async function replyToAgentConversations(onComplete?: () => void): Promise<void> {
   const phoneNumberId = config.channels.agent?.phoneNumberId;
-  if (!phoneNumberId) return;
+  if (!phoneNumberId || active.size >= maxReplies) return;
+  await resumePrepared(undefined, [...active.keys()]);
   const transcribing = await transcriptionEnabled();
-  // Matching the number too: never reply to customers of any other business number.
   const { rows } = await pool.query(
-    `SELECT cv.id AS conversation_id, c.wa_id, p.after_id,
-            max(m.id) AS trigger_message_id, max(m.sent_at) AS last_inbound_at,
-            (array_agg(m.wa_message_id ORDER BY m.id DESC))[1] AS wa_message_id
-     FROM conversations cv
-     JOIN contacts c ON c.id = cv.contact_id
-     CROSS JOIN LATERAL (
-       SELECT COALESCE(max(trigger_message_id), 0) AS after_id
-       FROM agent_runs r WHERE r.conversation_id = cv.id
-     ) p
-     JOIN messages m ON m.conversation_id = cv.id AND m.direction = 'inbound' AND m.id > p.after_id
-     WHERE cv.channel = 'agent' AND cv.business_phone_number_id = $1
-     GROUP BY cv.id, c.wa_id, p.after_id
-     ORDER BY min(m.id)
-     LIMIT 10`,
-    [phoneNumberId],
+    `WITH batches AS (
+       SELECT cv.id AS conversation_id, c.wa_id, p.after_id, min(m.id) AS first_id,
+              max(m.id) AS trigger_message_id, max(m.sent_at) AS last_inbound_at,
+              (array_agg(m.wa_message_id ORDER BY m.id DESC))[1] AS wa_message_id,
+              EXISTS(SELECT 1 FROM boss_numbers b WHERE b.wa_id=c.wa_id) AS boss
+       FROM conversations cv
+       JOIN contacts c ON c.id = cv.contact_id
+       CROSS JOIN LATERAL (
+         SELECT COALESCE(max(trigger_message_id), 0) AS after_id
+         FROM agent_runs r WHERE r.conversation_id = cv.id
+       ) p
+       JOIN messages m ON m.conversation_id = cv.id AND m.direction = 'inbound' AND m.id > p.after_id
+       WHERE cv.channel = 'agent' AND cv.business_phone_number_id = $1 AND cv.id <> ALL($2::bigint[])
+       GROUP BY cv.id, c.wa_id, p.after_id
+     ), ready AS (
+       SELECT *, row_number() OVER (PARTITION BY boss ORDER BY first_id) AS position
+       FROM batches b WHERE NOT EXISTS (
+         SELECT 1 FROM messages m JOIN media md ON md.message_id=m.id
+         WHERE m.conversation_id=b.conversation_id AND m.direction='inbound'
+           AND m.id>b.after_id AND m.id<=b.trigger_message_id
+           AND md.kind IN ('audio','image','document')
+           AND (md.status='pending' OR (md.kind='audio' AND md.status='stored' AND $3
+             AND md.transcribe_attempts<$4 AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.media_id=md.id)))
+       )
+     )
+     SELECT * FROM ready WHERE NOT boss OR position=1 ORDER BY first_id LIMIT 5`,
+    [phoneNumberId, [...active.keys()], transcribing, config.transcribe.maxAttempts],
   );
+  const pending: Promise<void>[] = [];
   for (const row of rows) {
-    await answer({
+    if (active.size >= maxReplies) break;
+    if (active.has(row.conversation_id) || (row.boss && [...active.values()].includes(true))) continue;
+    active.set(row.conversation_id, row.boss);
+    const task = answer({
       conversationId: row.conversation_id,
       waId: row.wa_id,
       afterId: row.after_id,
@@ -380,6 +346,9 @@ export async function replyToAgentConversations(): Promise<void> {
       waMessageId: row.wa_message_id,
       lastInboundAt: row.last_inbound_at,
       transcribing,
-    });
+    }).finally(() => active.delete(row.conversation_id));
+    if (onComplete) void task.then(onComplete, () => console.error("Agent reply failed"));
+    else pending.push(task);
   }
+  await Promise.all(pending);
 }

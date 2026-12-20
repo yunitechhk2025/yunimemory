@@ -1,7 +1,7 @@
 import { pool } from "./db.ts";
 import { config } from "./config.ts";
 
-import { feedback, keys, styles, inferredPreference, type Preferences } from "./feedback-styles.ts";
+import { expireEvidence, feedback, keys, styles, inferredPreference, type Preferences } from "./feedback-styles.ts";
 import { organizationPrompt } from "./learning.ts";
 export { feedback } from "./feedback-styles.ts";
 
@@ -43,7 +43,7 @@ export async function replyPreferences(run: Run, boss: boolean) {
     const now = Date.now();
     for (const key of keys) {
       const entry = prefs[key];
-      if (entry?.until && entry.until <= now) prefs[key] = { active: entry.active };
+      if (entry) expireEvidence(entry, now);
     }
     if (!row?.stale) {
       if (rows[0]?.stop) paused = true;
@@ -70,10 +70,9 @@ export async function replyPreferences(run: Run, boss: boolean) {
       } else if (!paused && signal) {
         const { style, explicit } = signal;
         const [key, en, cn] = styles[style];
-        const previous = prefs[key];
-        if (explicit || previous?.pending === style || previous?.active === style) {
+        if (explicit) {
           prefs[key] = { active: style };
-          if (explicit) reply = zh ? `已記住回覆偏好（${cn}）。輸入「我的回覆偏好」可查看。` :
+          reply = zh ? `已記住回覆偏好（${cn}）。輸入「我的回覆偏好」可查看。` :
             `Saved your reply preference (${en}). Send /style to review it.`;
         } else {
           inferredPreference(prefs, style);

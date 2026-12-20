@@ -37,10 +37,34 @@ async function chat(boss=false) {
     await pool.query(`UPDATE agent_runs SET status='replied',model=$2,reply_message_id=$3,reply_personalized=$4,team_defaults=$5,feedback_route=$6
       WHERE trigger_message_id=$1`,[id,result.reply?null:"mock",await msg("private prior output",false),result.personalized,result.team,key]);
     last=id;
-    return result;
+    return {...result, conversationId:cv.id};
   };
 }
 const original = globalThis.fetch;
+const fallback = await pool.query(
+  `INSERT INTO llm_routes(provider, model, base_url, api_key, priority)
+   VALUES ('openai', $1, 'http://127.0.0.1:2', 'alternate', 1) RETURNING id`,
+  [config.agent.model],
+);
+const attempted: string[] = [];
+try {
+  globalThis.fetch = async url => {
+    attempted.push(String(url));
+    return new Response("unavailable", { status: 503 });
+  };
+  await assert.rejects(reviewFeedback("Synthetic feedback", key));
+  assert.deepEqual(attempted, ["http://127.0.0.1:1/chat/completions"],
+    "Failed analysis must never send feedback to another provider");
+  for (const change of [{apiKey:"retired"}, {model:"retired"}, {baseUrl:"http://127.0.0.1:3"}]) {
+    const retired = routeKey({...config.agent, ...change});
+    await assert.rejects(reviewFeedback("Synthetic feedback", retired), /unavailable/);
+  }
+  assert.equal(attempted.length, 1, "A missing original route must fail before any network request");
+} finally {
+  globalThis.fetch = original;
+  await pool.query("DELETE FROM llm_routes WHERE id=$1", [fallback.rows[0].id]);
+}
+
 let data = {outcome:"negative",issue:"verbose",style:"short"};
 globalThis.fetch = async (url,opts) => {
   assert.equal(String(url),"http://127.0.0.1:1/chat/completions");
@@ -71,13 +95,31 @@ assert.equal(report.comparison[0].negative,4);
 assert.equal(await setDefault(true,"verbose",true),false);
 assert.equal(await setDefault(false,"arbitrary",true),false);
 assert.equal(await setDefault(false,"verbose",true),true);
-const turn = await chat();
-assert.match((await turn(critique)).instructions,/omit unnecessary/);
-await processFeedback(async text => {
-  await turn("/style reset\n");
-  return reviewFeedback(text,key);
-});
-assert.match((await turn("/style")).reply!,/No preferences/);
+for (const isBoss of [false, true]) {
+  for (const command of ["/style reset", "/style off", "清除回覆偏好", "暂停学习"]) {
+    const turn = await chat(isBoss);
+    const prompt = await turn(critique);
+    assert.equal(prompt.instructions.includes("omit unnecessary"), !isBoss);
+    let invoked = false;
+    await processFeedback(async (text, route) => {
+      invoked = true;
+      const result = await reviewFeedback(text, route);
+      const control = await turn(`\t${command}\r\n`);
+      assert.ok(control.reply, "Control must be acknowledged");
+      if (command === "/style off" || command === "暂停学习") {
+        assert.match((await turn("/style")).reply!, /Paused/);
+        await turn("/style on");
+      }
+      return result;
+    });
+    assert.ok(invoked, "The job must have started before cancellation");
+    assert.equal((await turn("/style")).reply, "Enabled · No preferences");
+    const {rows} = await pool.query(
+      `SELECT j.state FROM feedback_jobs j JOIN agent_runs r ON r.id=j.run_id
+       WHERE r.conversation_id=$1`, [prompt.conversationId]);
+    assert.equal(rows.length, 0, "Cancelled feedback must leave no pending or completed job");
+  }
+}
 const boss = await chat(true);
 assert.doesNotMatch((await boss("test")).instructions,/omit unnecessary/);
 await processFeedback();
@@ -120,6 +162,55 @@ await pool.query(`DELETE FROM boss_numbers WHERE wa_id IN (SELECT c.wa_id FROM c
 let leaked=false;
 await processFeedback(async () => { leaked=true; return {outcome:"negative",issue:"verbose",style:"short"}; });
 assert.equal(leaked,false);
+const {rows: pair} = await pool.query(`SELECT cv.id, c.wa_id FROM conversations cv JOIN contacts c ON cv.contact_id=c.id
+  WHERE cv.business_phone_number_id=$1 AND c.wa_id NOT IN (SELECT wa_id FROM boss_numbers) ORDER BY cv.id LIMIT 2`,[phone]);
+const delivered: string[] = [];
+let followUp = false;
+const started = Date.now();
+globalThis.fetch = async (url,opts) => {
+  const payload=JSON.parse(String(opts?.body));
+  if (String(url).endsWith("/messages")) {
+    if (payload.type==="text") {
+      delivered.push(payload.to);
+      assert.equal(payload.text.body, payload.to === pair[0].wa_id ? "slow" : "fast");
+      if (payload.to === pair[1].wa_id && delivered.length === 1) console.log("Independent reply ms:",Date.now()-started);
+    }
+    return Response.json({messages:[{id:randomUUID()}]});
+  }
+  const messages = JSON.stringify(payload.messages);
+  const slow = messages.includes("slow fixture");
+  assert.notEqual(slow,messages.includes("fast fixture"));
+  if (slow && !followUp) {
+    followUp = true;
+    await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,source)
+      VALUES ($1,$2,'inbound','text','follow-up',now(),'{}','api')`,[randomUUID(),pair[0].id]);
+    await replyToAgentConversations();
+    await new Promise(resolve => setTimeout(resolve,500));
+  }
+  return Response.json({choices:[{message:{role:"assistant",content:slow?"slow":"fast"},finish_reason:"stop"}]});
+};
+for (const [index, person] of pair.entries()) {
+  await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,source)
+    VALUES ($1,$2,'inbound','text',$3,now(),'{}','api')`,[randomUUID(),person.id,index?"fast fixture":"slow fixture"]);
+}
+await replyToAgentConversations();
+assert.deepEqual(delivered,[pair[1].wa_id,pair[0].wa_id]);
+await replyToAgentConversations();
+assert.deepEqual(delivered,[pair[1].wa_id,pair[0].wa_id,pair[0].wa_id]);
+const attachment = randomUUID();
+await pool.query(`WITH incoming AS (
+  INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,source)
+  VALUES ($1,$2,'inbound','document','slow fixture',now(),'{}','api') RETURNING id)
+  INSERT INTO media(message_id,wa_media_id,kind) SELECT id,$1,'document' FROM incoming`,[attachment,pair[0].id]);
+await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,source)
+  VALUES ($1,$2,'inbound','text','fast fixture',now(),'{}','api')`,[randomUUID(),pair[1].id]);
+await replyToAgentConversations();
+assert.equal(delivered.length,4);
+assert.equal(delivered[3],pair[1].wa_id);
+await pool.query("UPDATE media SET status='screened' WHERE wa_media_id=$1",[attachment]);
+await replyToAgentConversations();
+assert.equal(delivered.length,5);
+assert.equal(delivered[4],pair[0].wa_id);
 globalThis.fetch=original;
 const {createAdminRouter}=await import("../src/admin.ts");
 const admin=createAdminRouter(()=>{});

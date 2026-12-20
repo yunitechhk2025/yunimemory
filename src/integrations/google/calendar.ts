@@ -113,6 +113,7 @@ export async function createEvent(args: Record<string, unknown>): Promise<string
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   })) as CalEvent;
+  if (!created?.id) throw new Error("Missing created event ID");
   return `Created: ${describeEvent(created)}\n${created.htmlLink ?? ""}`.trim();
 }
 
@@ -127,18 +128,21 @@ export async function updateEvent(args: Record<string, unknown>): Promise<string
   if (text("location")) patch.location = text("location");
   if (text("description")) patch.description = text("description").slice(0, 8000);
   if (Object.keys(patch).length === 0) return "Nothing to change. Give a new time, place or title.";
+  if (existing?.id !== id) throw new Error("Unexpected calendar event ID");
   const notify = existing.attendees?.length ? "all" : "none";
   const updated = (await google(`${CALENDAR}/events/${id}?sendUpdates=${notify}`, {
     method: "PATCH",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(patch),
   })) as CalEvent;
+  if (updated?.id !== id) throw new Error("Unexpected updated event ID");
   return `Updated: ${describeEvent(updated)}`;
 }
 
 export async function cancelEvent(args: Record<string, unknown>): Promise<string> {
   const id = eventId(args.event_id);
   const existing = (await google(`${CALENDAR}/events/${id}`)) as CalEvent;
+  if (existing?.id !== id) throw new Error("Unexpected calendar event ID");
   const notify = existing.attendees?.length ? "all" : "none";
   await google(`${CALENDAR}/events/${id}?sendUpdates=${notify}`, { method: "DELETE" });
   const told = notify === "all" ? " Guests were notified." : "";

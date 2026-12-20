@@ -81,6 +81,7 @@ async function screenPendingMedia(): Promise<void> {
              WHERE id = $1 AND status = 'pending'`,
             [row.id, relPath, data.length, createHash("sha256").update(data).digest("hex"), mime],
           );
+          kick();
           continue;
         }
         if (data) screened = await screenMedia(row.kind, mime, data);
@@ -101,6 +102,7 @@ async function screenPendingMedia(): Promise<void> {
        FROM handled WHERE m.id = handled.message_id AND handled.status = 'screened' AND $4::text IS NOT NULL`,
       [row.id, retry, MAX_DOWNLOAD_ATTEMPTS, screened],
     );
+    kick();
   }
 }
 
@@ -108,7 +110,7 @@ async function transcribePendingAudio(): Promise<void> {
   if (!(await transcriptionEnabled())) return;
 
   const { rows } = await pool.query(
-    `SELECT md.id, md.storage_path, md.mime_type FROM media md
+    `SELECT md.id, md.storage_path, md.mime_type, md.transcribe_attempts FROM media md
      WHERE md.kind = 'audio' AND md.status = 'stored' AND md.transcribe_attempts < $1
        AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.media_id = md.id)
      ORDER BY md.id LIMIT 5`,
@@ -138,7 +140,29 @@ async function transcribePendingAudio(): Promise<void> {
         [row.id, message],
       );
       console.error(`media ${row.id} transcription failed: ${message}`);
+      if (row.transcribe_attempts + 1 < config.transcribe.maxAttempts) continue;
     }
+    kick();
+  }
+}
+
+let preparing = false;
+let mediaRequested = false;
+async function prepareMedia() {
+  if (preparing) {
+    mediaRequested = true;
+    return;
+  }
+  mediaRequested = false;
+  preparing = true;
+  try {
+    await screenPendingMedia();
+    await transcribePendingAudio();
+  } catch {
+    console.error("Media preparation failed");
+  } finally {
+    preparing = false;
+    if (mediaRequested) kick();
   }
 }
 
@@ -156,13 +180,9 @@ export async function runWorker(): Promise<never> {
     workRequested = false;
     try {
       await ingestPendingEvents();
-      // Dots expire after ~25s. Refresh them before media downloads and transcription, which can run longer.
       await keepPendingAgentTyping();
-      await screenPendingMedia();
-      // Screening may run longer than the indicator. Refresh first when the last one is old.
-      await keepPendingAgentTyping();
-      await transcribePendingAudio();
-      await replyToAgentConversations();
+      void prepareMedia();
+      await replyToAgentConversations(kick);
       scheduleFeedback();
       await sendDueBriefs();
     } catch (err) {
@@ -170,8 +190,8 @@ export async function runWorker(): Promise<never> {
     }
     if (!workRequested) {
       await new Promise<void>((resolve) => {
-        wake = resolve;
-        setTimeout(resolve, POLL_MS);
+        const timer = setTimeout(resolve, POLL_MS);
+        wake = () => { clearTimeout(timer); resolve(); };
       });
       wake = undefined;
     }

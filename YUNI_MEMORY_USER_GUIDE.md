@@ -54,9 +54,9 @@ You can explain what went wrong or what helped. For example, send one of these a
 - 「頭先咁樣列出到期日好清楚，多謝！」
 - “When you show my tasks, I want the urgent ones first, with the deadlines beside them.”
 
-Yuni can recognize praise, criticism and preferences from a single text message or an available voice transcript of up to 2,000 characters. The analysis runs after Yuni replies and can take a little time. Free-form style suggestions need two matching signals within 30 days. Check `/style` to see what was recognized. An occasional mistake is possible. For immediate changes use the examples above or `Always sort tasks by deadline` or `Always urgent tasks first`.
+Yuni can recognize praise, criticism and preferences from a single text message or an available voice transcript of up to 2,000 characters. The analysis runs after Yuni replies and can take a little time. Yuni usually needs two matching requests within 30 days. If you frequently switch back, it may wait for a third request before changing that preference. Check `/style` to see what was recognized. An occasional mistake is possible. For immediate changes use the examples above or `Always sort tasks by deadline` or `Always urgent tasks first`.
 
-Yuni 回覆後，會在背景分析獨立傳送的文字或已轉錄的語音（上限 2,000 字元）。自由表達的偏好需要在 30 日內出現兩次才會套用。可傳送「我的回覆偏好」查看。想即時設定待辦事項排列方式，可傳送「下次急事優先」或「下次按期限排列」。
+Yuni 回覆後，會在背景分析獨立傳送的文字或已轉錄的語音（上限 2,000 字元）。一般在 30 日內提出兩次相同要求就會套用。如果你經常改回原本的偏好，Yuni 可能會等到第三次相同要求才更改。可傳送「我的回覆偏好」查看。想即時設定待辦事項排列方式，可傳送「下次急事優先」或「下次按期限排列」。
 
 Yuni saves choices about length, language, tone and task order. Other complaints can help identify recurring problems. Feedback cannot teach Yuni new company policies, change account permissions or authorize an action. A task preference only affects tasks you already have permission to see.
 

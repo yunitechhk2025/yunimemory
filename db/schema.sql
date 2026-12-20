@@ -534,3 +534,12 @@ CREATE TABLE IF NOT EXISTS learning_defaults (
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS reply_personalized boolean;
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS team_defaults text[];
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS feedback_route text;
+
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS delivery_state text
+  CHECK (delivery_state IN ('ready', 'sending', 'sent', 'unknown', 'skipped'));
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS delivery_recipient text;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS delivery_phone text;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS delivery_source text
+  CHECK (delivery_source IN ('api', 'boss-api', 'demo-api'));
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS delivery_deadline timestamptz;
+CREATE INDEX IF NOT EXISTS agent_runs_ready_idx ON agent_runs(id) WHERE delivery_state = 'ready';
