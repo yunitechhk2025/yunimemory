@@ -543,3 +543,6 @@ ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS delivery_source text
   CHECK (delivery_source IN ('api', 'boss-api', 'demo-api'));
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS delivery_deadline timestamptz;
 CREATE INDEX IF NOT EXISTS agent_runs_ready_idx ON agent_runs(id) WHERE delivery_state = 'ready';
+
+ALTER TABLE boss_numbers ADD COLUMN IF NOT EXISTS archive_grant uuid;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS archive_grant uuid;

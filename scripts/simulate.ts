@@ -453,6 +453,46 @@ try {
   await sendMemoryText(testCustomer, unrelated);
   assert.doesNotMatch(promptFor(unrelated), /RETIRED_ARCHIVE_CANARY|明天送到/);
 
+  if (isolated && process.env.ADMIN_PASSWORD) {
+    const auth = "Basic " + Buffer.from(`fixture:${process.env.ADMIN_PASSWORD}`).toString("base64");
+    const headers = { Authorization: auth, "Content-Type": "application/json", "X-Requested-With": "yunimemory" };
+    const endpoint = (user: string) => `${base}/admin/api/boss/${user}/archive`;
+    const grant = (user: string, enabled: unknown) => fetch(endpoint(user), {
+      method: "POST", headers, body: JSON.stringify({ enabled }),
+    });
+    assert.equal((await fetch(endpoint(bossNumber), { method: "POST" })).status, 401);
+    assert.equal((await fetch(endpoint(bossNumber), { method: "POST", headers: { Authorization: auth } })).status, 403);
+    assert.equal((await grant(testCustomer,true)).status,404);
+    assert.equal((await grant(bossNumber,"true")).status,400);
+    const command = "/archive +" + humanCustomer;
+    assert.match(await sendMemoryText(bossNumber,command), /unavailable/);
+    assert.equal((await grant(bossNumber,true)).status,200);
+    const bosses = await (await fetch(base+"/admin/api/boss",{headers})).json();
+    assert.equal(bosses.find((b:any) => b.wa_id === bossNumber).archive_enabled,true);
+    assert.doesNotMatch(JSON.stringify(bosses),/archive_grant/);
+    assert.match(await sendMemoryText(bossNumber,"Can you read Number A chats?"), /read-only access/);
+    assert.match(await sendMemoryText(testCustomer,command),/unavailable/);
+    assert.match(await sendMemoryText(otherBoss,command),/unavailable/);
+    assert.match(await sendMemoryText(bossNumber,"/archive 123"),/完整/);
+    const result = await sendMemoryText(bossNumber,command);
+    assert.match(result,/明天送到/);
+    assert.match(result,/CARD REMOVED/);
+    assert.doesNotMatch(result,/RETIRED_ARCHIVE_CANARY/);
+    assert.match(await sendMemoryText(bossNumber,command+" %"),/No matching/);
+    const filtered = await sendMemoryText(bossNumber,command+" 明天");
+    assert.match(filtered,/明天送到/);
+    assert.doesNotMatch(filtered,/我的订单/);
+    const logs = await db.query(`SELECT r.output, r.input, m.raw, m.text_body FROM agent_runs r
+      JOIN messages m ON m.id=r.reply_message_id WHERE r.archive_grant IS NOT NULL`);
+    assert.ok(logs.rows.length >= 2);
+    assert.doesNotMatch(JSON.stringify(logs.rows),/明天送到|我的订单/);
+    assert.equal((await grant(bossNumber,false)).status,200);
+    assert.match(await sendMemoryText(bossNumber,command),/unavailable/);
+    const after = "What is my next appointment today?";
+    await sendMemoryText(bossNumber,after);
+    assert.doesNotMatch(promptFor(after),/明天送到|我的订单|\/archive \+85291110000/);
+    assert.ok(sent.every(entry => entry.phoneId === agentPhone));
+  }
   if (isolated && process.env.GEMINI_VIDEO_API_KEY) {
     const videoUser = "85290006000";
     const makeVideo = (channel: "agent" | "human", label: string, caption: string, mime = "video/mp4") => ({

@@ -91,7 +91,7 @@ export function createSettingsRouter(wakeWorker: () => void) {
 
   router.get("/api/boss", async (_req, res) => {
     const { rows } = await pool.query(
-      `SELECT b.wa_id, b.label, b.created_at, c.profile_name
+      `SELECT b.wa_id, b.label, b.created_at, c.profile_name, b.archive_grant IS NOT NULL AS archive_enabled
        FROM boss_numbers b LEFT JOIN contacts c ON c.wa_id = b.wa_id
        ORDER BY b.created_at`,
     );
@@ -112,6 +112,22 @@ export function createSettingsRouter(wakeWorker: () => void) {
       [waId, label],
     );
     res.json({ ok: true, waId });
+  });
+
+  router.post("/api/boss/:waId/archive", express.json({ limit: "1kb" }), async (req, res) => {
+    if (!requireXhr(req, res)) return;
+    if (!/^[0-9]{6,20}$/.test(req.params.waId) || typeof req.body?.enabled !== "boolean") {
+      res.status(400).json({ error: "Expected a boss number and a boolean enabled value." });
+      return;
+    }
+    const result = await pool.query(
+      `UPDATE boss_numbers SET archive_grant = CASE WHEN $2 THEN COALESCE(archive_grant, gen_random_uuid()) END
+       WHERE wa_id = $1`, [req.params.waId, req.body.enabled]);
+    if (!result.rowCount) {
+      res.status(404).json({ error: "Boss number not found." });
+      return;
+    }
+    res.json({ ok: true, enabled: req.body.enabled });
   });
 
   router.delete("/api/boss/:waId", async (req, res) => {

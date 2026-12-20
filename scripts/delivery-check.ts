@@ -5,8 +5,9 @@ const url = new URL(process.env.DATABASE_URL!);
 assert.equal(url.hostname, "127.0.0.1");
 assert.equal(url.search, "");
 assert.match(url.pathname, /^\/yuni_learning_test_[a-f0-9]{12}$/);
+Object.assign(process.env, {WA_HUMAN_PHONE_NUMBER_ID:"archive-test", WA_HUMAN_APP_SECRET:"test", WA_HUMAN_VERIFY_TOKEN:"test"});
 const { pool, applySchema } = await import("../src/db.ts");
-const { resumePrepared } = await import("../src/conversation/delivery.ts");
+const { resumePrepared, deliverPrepared } = await import("../src/conversation/delivery.ts");
 const phone = process.env.WA_AGENT_PHONE_NUMBER_ID!;
 const boss = "85200000101";
 const customer = "85200000102";
@@ -71,6 +72,20 @@ try {
     "SELECT delivery_state FROM agent_runs WHERE conversation_id IN ($1,$2) ORDER BY id", [a, b]);
   assert.deepEqual(rows.map(row => row.delivery_state),
     ["sent", "skipped", "skipped", "skipped", "unknown", "skipped", "skipped", "sending", null, "sent"]);
+  for (const change of ["revoke", "regrant", "restart", "remove"]) {
+    const grant = randomUUID();
+    await pool.query("UPDATE boss_numbers SET archive_grant=$2 WHERE wa_id=$1",[boss,grant]);
+    const id = await prepare(a,boss,"private placeholder","boss-api");
+    await pool.query("UPDATE agent_runs SET archive_grant=$2 WHERE id=$1",[id,grant]);
+    if (change === "remove") await pool.query("DELETE FROM boss_numbers WHERE wa_id=$1",[boss]);
+    if (change === "revoke" || change === "regrant") {
+      await pool.query("UPDATE boss_numbers SET archive_grant=$2 WHERE wa_id=$1",[boss,change === "revoke" ? null : randomUUID()]);
+    }
+    if (change === "restart") await resumePrepared(send);
+    else await deliverPrepared(id,send,{runId:id,phone:"archive-test",grant,text:"private result"});
+    assert.equal((await pool.query("SELECT delivery_state FROM agent_runs WHERE id=$1",[id])).rows[0].delivery_state,"skipped");
+    assert.equal(sends.length,3);
+  }
   console.log("Delivery recovery, isolation, concurrency and uncertain sends passed.");
 } finally {
   await pool.end();

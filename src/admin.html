@@ -177,13 +177,14 @@
       <div class="card" style="margin-top:0">
         <h2>Boss numbers</h2>
         <p class="sub">Only these WhatsApp numbers can use Google Drive, Calendar, Gmail drafts, to-dos and meeting notes when they message the agent number. Customers never get them. The agent can draft emails.</p>
+        <p class="sub">Number A search allows a boss to read other customers’ archived chats from Number B. Send /archive followed by the full customer number with country code, then an optional keyword. Google is not required.</p>
         <form id="bossForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
           <input id="bossNumber" required placeholder="+852 5123 4567" style="width:200px">
           <input id="bossLabel" placeholder="Name (optional)" style="width:200px">
           <button type="submit">Add number</button>
         </form>
         <table style="margin-top:10px">
-          <thead><tr><th>Number</th><th>Name</th><th>WhatsApp name</th><th>Added</th><th></th></tr></thead>
+          <thead><tr><th>Number</th><th>Name</th><th>WhatsApp name</th><th>Added</th><th>Number A search</th><th></th></tr></thead>
           <tbody id="bossRows"></tbody>
         </table>
       </div>
@@ -845,12 +846,18 @@ async function loadBoss() {
     el("td", {}, r.label || ""),
     el("td", {}, r.profile_name || "—"),
     el("td", {}, new Date(r.created_at).toLocaleString()),
+    el("td", {}, el("button", { onclick: async () => {
+      const enabled = !r.archive_enabled;
+      if (enabled && !confirm("Allow +" + r.wa_id + " to read other customers’ Number A conversations?")) return;
+      try { await post("boss/" + r.wa_id + "/archive", { enabled }); await loadBoss(); }
+      catch (err) { alert(err.message); }
+    } }, r.archive_enabled ? "Revoke access" : "Grant access")),
     el("td", {}, el("button", { class: "link", onclick: async () => {
       if (!confirm("Remove +" + r.wa_id + " from boss numbers?")) return;
       try { await del("boss/" + r.wa_id); await loadBoss(); } catch (err) { alert(err.message); }
     } }, "Remove")),
   )));
-  if (!rows.length) body.replaceChildren(el("tr", {}, el("td", { colspan: 5, class: "empty" }, "No boss numbers yet")));
+  if (!rows.length) body.replaceChildren(el("tr", {}, el("td", { colspan: 6, class: "empty" }, "No boss numbers yet")));
 }
 
 async function loadGoogle() {

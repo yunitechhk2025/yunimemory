@@ -1,23 +1,29 @@
+import type { ArchiveResult } from "./archive.ts";
 import { config } from "../config.ts";
 import { pool } from "../db.ts";
 import { sendText } from "../integrations/whatsapp.ts";
 
-export async function deliverPrepared(id: string, send = sendText): Promise<void> {
+export async function deliverPrepared(id: string, send = sendText, archive?: ArchiveResult): Promise<void> {
   const channel = config.channels.agent;
   if (!channel) return;
+  const allowed = !archive || (archive.runId === id && archive.phone === config.channels.human?.phoneNumberId &&
+    Boolean(archive.grant) && config.agent.humanHistoryLimit > 0);
   const { rows: [run] } = await pool.query(
     `UPDATE agent_runs r SET delivery_state = 'sending'
      FROM conversations cv JOIN contacts c ON c.id = cv.contact_id
      JOIN messages m ON m.conversation_id = cv.id
-     WHERE r.id = $1 AND r.status = 'running' AND r.delivery_state = 'ready'
+     WHERE r.id = $1 AND $4::boolean AND r.status = 'running' AND r.delivery_state = 'ready'
        AND r.reply_message_id IS NULL AND length(r.output) BETWEEN 1 AND 4096
        AND r.conversation_id = cv.id AND r.trigger_message_id = m.id AND m.direction = 'inbound'
        AND r.delivery_phone = $2 AND cv.business_phone_number_id = $2 AND cv.channel = 'agent'
        AND c.wa_id = r.delivery_recipient AND r.delivery_deadline > clock_timestamp()
        AND (r.delivery_source IN ('boss-api', 'demo-api')) =
            EXISTS (SELECT 1 FROM boss_numbers b WHERE b.wa_id = c.wa_id)
+       AND (($3::uuid IS NULL AND r.archive_grant IS NULL) OR
+         (r.delivery_source='boss-api' AND r.archive_grant=$3 AND EXISTS (
+           SELECT 1 FROM boss_numbers b WHERE b.wa_id=c.wa_id AND b.archive_grant=$3)))
      RETURNING r.conversation_id, r.output, r.delivery_source, r.delivery_recipient`,
-    [id, channel.phoneNumberId],
+    [id, channel.phoneNumberId, archive?.grant ?? null, allowed],
   );
   if (!run) {
     await pool.query(
@@ -27,7 +33,7 @@ export async function deliverPrepared(id: string, send = sendText): Promise<void
     return;
   }
   try {
-    const sent = await send(channel, run.delivery_recipient, run.output);
+    const sent = await send(channel, run.delivery_recipient, archive?.text ?? run.output);
     if (!sent.waMessageId) throw new Error("Missing WhatsApp message ID");
     await pool.query(
       `WITH saved AS (
@@ -40,7 +46,7 @@ export async function deliverPrepared(id: string, send = sendText): Promise<void
          delivery_state = 'sent', reply_message_id = saved.id, finished_at = now(),
          latency_ms = (extract(epoch FROM now() - created_at) * 1000)::int
        FROM saved WHERE agent_runs.id = $1`,
-      [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(sent.request), run.delivery_source],
+      [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(archive ? {} : sent.request), archive ? "archive-api" : run.delivery_source],
     );
   } catch {
     await pool.query(

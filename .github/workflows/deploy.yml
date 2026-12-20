@@ -201,6 +201,16 @@ jobs:
                   throw new Error("Learning dashboard check failed");
                 }
                 console.log("Learning dashboard verified.");
+                const bosses = await fetch(`http://127.0.0.1:${config.port}/admin/api/boss`, {
+                  headers: { Authorization: `Basic ${credentials}` },
+                });
+                const permissions = bosses.ok ? await bosses.json() : null;
+                if (!Array.isArray(permissions) || !permissions.every(row =>
+                    typeof row.archive_enabled === "boolean" && !("archive_grant" in row))) {
+                  throw new Error("Number A permission check failed");
+                }
+                console.log("Number A permission controls verified.");
+                console.log("Number A history enabled: " + (config.agent.humanHistoryLimit > 0));
                 const linked = await fetch(`http://127.0.0.1:${config.port}/admin/api/linked`, {
                   headers: { Authorization: `Basic ${credentials}` },
                 });
