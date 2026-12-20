@@ -2,9 +2,27 @@ import path from "node:path";
 import express from "express";
 import { config } from "../config.ts";
 import { pool } from "../db.ts";
-import { limit } from "./request.ts";
+import { requestHistory } from "./history-sync.ts";
+import { limit, requireXhr } from "./request.ts";
 
 export const router = express.Router();
+
+let requestingHistory = false;
+
+router.post("/api/number-a/history", async (req, res) => {
+  if (!requireXhr(req, res)) return;
+  if (requestingHistory) {
+    res.status(409).json({ error: "A history request is already in progress." });
+    return;
+  }
+  requestingHistory = true;
+  try {
+    const result = await requestHistory();
+    res.status(result.status).json(result);
+  } finally {
+    requestingHistory = false;
+  }
+});
 
 router.get("/api/conversations", async (req, res) => {
   const channel = req.query.channel === "human" || req.query.channel === "agent" ? req.query.channel : null;

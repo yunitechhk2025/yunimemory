@@ -41,10 +41,21 @@ function readBody(req: import("node:http").IncomingMessage): Promise<string> {
   });
 }
 
+let historyMode = "cloud";
+let historyRequests = 0;
 const mock = createServer(async (req, res) => {
   const url = req.url ?? "";
   res.setHeader("content-type", "application/json");
-  if (url === "/v1beta/interactions") {
+  if (url.startsWith("/fixture-human?fields=")) {
+    assert.equal(req.headers.authorization, "Bearer fixture-human-token");
+    res.end(JSON.stringify({ id:"fixture-human", display_phone_number:historyMode==="wrong" ? "85200000000" : "85263076218",
+      is_on_biz_app:historyMode!=="cloud" }));
+  } else if (url === "/fixture-human/smb_app_data") {
+    historyRequests++;
+    assert.equal(req.method, "POST");
+    assert.deepEqual(JSON.parse(await readBody(req)),{messaging_product:"whatsapp",sync_type:"history"});
+    res.end(JSON.stringify({ request_id:"fixture-history" }));
+  } else if (url === "/v1beta/interactions") {
     const json = await readBody(req);
     videoRequests.push(json);
     assert.equal(req.headers["x-goog-api-key"], "fixture-video");
@@ -562,6 +573,44 @@ try {
     assert.ok(!JSON.stringify(diagnostics.rows).includes("NONPUBLIC_PROVIDER_ERROR"));
     assert.ok(!modelRequests.some(request => request.includes(videoBytes.toString("base64"))));
     console.log("Video simulation passed for agent-only scope, redelivery, unsupported inputs, and provider failure.");
+  }
+  if (isolated && process.env.ADMIN_PASSWORD) {
+    const headers = { Authorization: "Basic " + Buffer.from("fixture:"+process.env.ADMIN_PASSWORD).toString("base64") };
+    const historyUrl = base+"/admin/api/number-a/history";
+    assert.equal((await fetch(historyUrl,{method:"POST"})).status,401);
+    assert.equal((await fetch(historyUrl,{method:"POST",headers})).status,403);
+    const sync = () => fetch(historyUrl,{method:"POST",headers:{...headers,"X-Requested-With":"yunimemory"}});
+    assert.equal((await sync()).status,409);
+    historyMode="wrong";
+    assert.equal((await sync()).status,409);
+    assert.equal(historyRequests,0);
+    historyMode="coexistence";
+    assert.equal((await sync()).status,202);
+    assert.equal(historyRequests,1);
+    const updates = base + "/admin/api/chat-updates";
+    assert.equal((await fetch(updates)).status,401);
+    const stream = await fetch(updates,{headers,signal:AbortSignal.timeout(10000)});
+    assert.equal(stream.status,200);
+    const reader = stream.body!.getReader();
+    await reader.read();
+    const user = "85295558888";
+    const display = "85263076218";
+    const message = {from:user,id:"history-in-"+run,timestamp:String(now-86400),type:"text",text:{body:"CVV is 123"}};
+    const payload = envelope(humanPhone,display,"history",{history:[{threads:[{id:user,messages:[
+      message, {...message,id:"history-out-"+run,from:display,to:user,text:{body:"Archive fixture"}},
+    ]}]}]});
+    for (const channel of ["agent","human"] as const) await postWebhook({channel,payload});
+    assert.match(new TextDecoder().decode((await reader.read()).value),/data: refresh/);
+    await reader.cancel();
+    const list = await (await fetch(base+"/admin/api/conversations?channel=human&q="+user,{headers})).json();
+    assert.equal(list.length,1);
+    const rows = await (await fetch(base+"/admin/api/conversations/"+list[0].id+"/messages",{headers})).json();
+    assert.deepEqual(rows.map((m:any)=>[m.direction,m.source,m.content]),[
+      ["inbound","history","CVV is [CARD DETAIL REMOVED]"],["outbound","history","Archive fixture"],
+    ]);
+    assert.ok(!sent.some(item=>item.body.to===user || item.phoneId===humanPhone));
+    assert.equal((await db.query("SELECT 1 FROM webhook_events WHERE payload::text LIKE '%CVV is 123%'")).rowCount,0);
+    console.log("Signed Number A history, live notification, redaction and deduplication passed.");
   }
   console.log("Boss rule simulation passed for save, clarification, persistence, authorization, recall, update, and deletion. Verified that linked history is unavailable to bosses and admins.");
   console.log("Privacy simulation passed for webhook storage, screened media, duplicate delivery, and model requests.");

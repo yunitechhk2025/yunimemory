@@ -15,6 +15,14 @@ The read-only release removes the dashboard composer and reply endpoint for Numb
 
 On 21 December 2026 the isolated delivery and two-number tests exercised grant, denial, revoke, grant replacement, restart, role removal, a retired business phone, literal filtering and exclusion of results from model and delivery logs. Number B identifies the Number A alias in chat instructions and answers common boss capability questions from text or a screened voice transcript even without Google. Archive context requires a matching configured A phone, B phone, WhatsApp sender, B conversation and inbound trigger. Set AGENT_HUMAN_HISTORY_LIMIT to zero to disable context. A synthetic two-number test on 21 December 2026 reproduced a retired phone's message entering the prompt on `100a438`. The regression checks the configured line, a retired line, an unrelated customer and a different boss. See the [LLM Wiki](llm-wiki.md) for the code map and the [deployment history](https://github.com/yunitechhk2025/yunimemory/actions/workflows/deploy.yml) for live revisions.
 
+### Number A sync and live updates
+
+Admin → Chats → Number A shows the read-only archive. Signed new deliveries trigger an authenticated event stream at /admin/api/chat-updates after normalization commits. It sends only an invalidation signal. The admin page reloads its authorized views and retains a ten-second polling fallback. The inbox stores only screened, allowlisted fields. History changes are accepted only for the configured A ID and matching display number, and the message direction must match the customer thread. Replay uses the same validator. Historical messages use the existing WhatsApp ID deduplication and never trigger replies. The normal 5 MB webhook limit applies.
+
+The authenticated, XHR-guarded POST /admin/api/number-a/history checks Meta’s phone identity and coexistence flag before requesting an import. Request history only during qualifying Business App onboarding with sharing approved and the history webhook enabled. Meta acceptance is not proof of delivery. The production deploy can use the legacy WhatsApp credential only for the matching Number A ID and app secret. Do not use the Number B token as a fallback.
+
+21 December 2026: On ce4e1a9, an empty signed public webhook returned 200, but production had no retained events matching A. Meta reported Cloud API without Business App coexistence. App-level messages were subscribed, history and staff echoes were absent. Account-level subscriptions could not be read (100/2388339). Check Meta account access and test an actual inbound message before claiming end-to-end capture. Earlier history discarded by sanitization cannot be recovered by replay. Local signed fixture checks cover screened history, duplicate delivery and admin notification.
+
 ## Find the code for a task
 
 | Task | Entry point | Implementation and records | Check |

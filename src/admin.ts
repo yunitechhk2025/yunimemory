@@ -1,3 +1,4 @@
+import { watchChats } from "./admin/chat-updates.ts";
 // Viewer for the stored conversations, served at /admin.
 import { learningReport, setDefault } from "./learning.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -42,6 +43,8 @@ export function createAdminRouter(wakeWorker: () => void) {
     }
     next();
   });
+
+  admin.get("/api/chat-updates", (_req, res) => watchChats(res));
 
   admin.get("/", (_req, res) => {
     res.set(

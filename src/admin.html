@@ -108,9 +108,15 @@
         <input id="search" type="search" placeholder="Search name, number, text…">
         <select id="channel">
           <option value="">All</option>
-          <option value="human">Human</option>
-          <option value="agent">Agent</option>
+          <option value="human">Number A</option>
+          <option value="agent">Number B</option>
         </select>
+      </div>
+      <div id="archivePanel" style="padding:10px" hidden>
+        <b>Number A · +852 6307 6218</b>
+        <p class="sub">New chats appear when WhatsApp delivers them. History import requires Business App coexistence and history sharing.</p>
+        <button id="syncHistory">Request history</button>
+        <p role="status" id="syncResult" class="sub"></p>
       </div>
       <div id="convList"></div>
     </aside>
@@ -343,13 +349,18 @@ function fmtShort(iso) {
 }
 const contactName = (row) => row.profile_name || (row.wa_id ? "+" + row.wa_id : "Unknown");
 
+let latestList = 0, latestThread = 0;
 async function loadConversations() {
+  const request = ++latestList;
   const params = new URLSearchParams();
   const q = document.getElementById("search").value.trim();
   const channel = document.getElementById("channel").value;
+  document.getElementById("archivePanel").hidden = channel !== "human";
   if (q) params.set("q", q);
   if (channel) params.set("channel", channel);
-  state.conversations = await api("conversations?" + params);
+  const result = await api("conversations?" + params);
+  if (request !== latestList) return;
+  state.conversations = result;
   const list = document.getElementById("convList");
   if (!state.conversations.length) {
     list.replaceChildren(el("div", { class: "empty" }, "No conversations"));
@@ -414,7 +425,9 @@ async function loadMessages(scrollToEnd) {
   const conv = state.conversations.find((c) => c.id === id);
   const box = document.getElementById("messages");
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  const request = ++latestThread;
   const rows = await api("conversations/" + id + "/messages");
+  if (request !== latestThread) return;
   if (id !== state.conversationId) return;
 
   if (conv) {
@@ -905,7 +918,26 @@ async function refresh() {
 for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => switchView(b.dataset.view));
 let searchTimer;
 document.getElementById("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadConversations, 250); });
-document.getElementById("channel").addEventListener("change", loadConversations);
+document.getElementById("syncHistory").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  const status = document.getElementById("syncResult");
+  if (!confirm("Request the one-time Number A history import? Confirm history sharing and the history webhook are enabled before continuing.")) return;
+  button.disabled = true;
+  status.textContent = "Checking Number A with Meta…";
+  try {
+    status.textContent = (await post("number-a/history")).message;
+  } catch (error) {
+    status.textContent = error.message;
+    button.disabled = false;
+  }
+});
+document.getElementById("channel").addEventListener("change", () => {
+  state.conversationId = null;
+  document.getElementById("chats").classList.remove("open");
+  document.getElementById("threadHead").textContent = "Select a conversation";
+  document.getElementById("messages").replaceChildren();
+  refresh();
+});
 document.getElementById("failedOnly").addEventListener("change", loadEvents);
 document.getElementById("modelProvider").addEventListener("change", applyProviderPreset);
 document.getElementById("modelForm").addEventListener("submit", async (e) => {
@@ -995,6 +1027,18 @@ document.getElementById("googleTest").addEventListener("click", async () => {
   }
 });
 
+if (window.EventSource) {
+  const updates = new EventSource(location.origin + "/admin/api/chat-updates");
+  let scheduled = false;
+  updates.onmessage = () => {
+    if (scheduled || document.hidden || state.view !== "chats") return;
+    scheduled = true;
+    setTimeout(() => { scheduled = false; refresh(); }, 200);
+  };
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.view === "chats") refresh();
+});
 const initialView = new URLSearchParams(location.search).get("view");
 if (initialView && document.getElementById(initialView)?.classList.contains("view")) switchView(initialView);
 else refresh();

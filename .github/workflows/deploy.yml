@@ -52,7 +52,7 @@ jobs:
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
           WA_HUMAN_VERIFY_TOKEN: ${{ secrets.WA_HUMAN_VERIFY_TOKEN }}
           WA_HUMAN_APP_SECRET: ${{ secrets.WA_HUMAN_APP_SECRET }}
-          WA_HUMAN_ACCESS_TOKEN: ${{ secrets.WA_HUMAN_ACCESS_TOKEN }}
+          WA_HUMAN_ACCESS_TOKEN: ${{ secrets.WA_HUMAN_ACCESS_TOKEN || (secrets.WHATSAPP_PHONE_NUMBER_ID != '' && secrets.WHATSAPP_PHONE_NUMBER_ID == secrets.WA_HUMAN_PHONE_NUMBER_ID && secrets.WHATSAPP_APP_SECRET == secrets.WA_HUMAN_APP_SECRET && secrets.WHATSAPP_ACCESS_TOKEN) || '' }}
           WA_HUMAN_PHONE_NUMBER_ID: ${{ secrets.WA_HUMAN_PHONE_NUMBER_ID }}
           WA_AGENT_VERIFY_TOKEN: ${{ secrets.WA_AGENT_VERIFY_TOKEN }}
           WA_AGENT_APP_SECRET: ${{ secrets.WA_AGENT_APP_SECRET }}
@@ -191,9 +191,18 @@ jobs:
               if (!human?.phoneNumberId || !agent?.phoneNumberId || human.phoneNumberId === agent.phoneNumberId) {
                 throw new Error("Both business WhatsApp channels must be configured with distinct phone IDs.");
               }
+              console.log("Number A media credential configured: " + Boolean(human.accessToken));
               console.log("Business archive configuration verified for both WhatsApp channels.");
               if (config.adminPassword) {
                 const credentials = Buffer.from(`verification:${config.adminPassword}`).toString("base64");
+                const live = await fetch(`http://127.0.0.1:${config.port}/admin/api/chat-updates`, {
+                  headers: { Authorization: `Basic ${credentials}` }, signal: AbortSignal.timeout(5000),
+                });
+                if (!live.ok || !live.headers.get("content-type")?.startsWith("text/event-stream")) {
+                  throw new Error("Admin chat updates unavailable");
+                }
+                await live.body.cancel();
+                console.log("Admin chat update stream verified.");
                 const learning = await fetch(`http://127.0.0.1:${config.port}/admin/api/learning`, {
                   headers: { Authorization: `Basic ${credentials}` },
                 });

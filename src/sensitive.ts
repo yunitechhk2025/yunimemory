@@ -77,17 +77,44 @@ function sanitizeMessage(raw: RecordValue): RecordValue {
   return msg;
 }
 
+function historyMessages(history: unknown, display: unknown): RecordValue[] {
+  const business = plain(display)?.replace(/[^0-9]/g, "");
+  if (business !== "85263076218") return [];
+  return objects(history).flatMap(chunk => objects(chunk.threads).flatMap(thread => {
+    const customer = plain(thread.id);
+    if (!customer || !/^[1-9][0-9]{5,19}$/.test(customer) || customer === business) return [];
+    const messages = objects(thread.messages).flatMap(raw => {
+      if (!plain(raw.id) || !/^[0-9]{9,10}$/.test(plain(raw.timestamp) ?? "")) return [];
+      const inbound = raw.from === customer && (raw.to == null || raw.to === business);
+      const outbound = raw.from === business && raw.to === customer;
+      if (!inbound && !outbound) return [];
+      return [sanitizeMessage(raw)];
+    });
+    return messages.length ? [{ id: customer, messages }] : [];
+  }));
+}
+
 export function sanitizeWebhook(
   payload: unknown,
   acceptsPhone: (phoneNumberId: string | undefined) => boolean,
+  humanPhone?: string,
 ): { entry: { changes: RecordValue[] }[] } {
   return {
     entry: objects(object(payload).entry).map((entry) => ({
-      changes: objects(entry.changes).flatMap((change) => {
+      changes: objects(entry.changes).flatMap((change): RecordValue[] => {
         const value = object(change.value);
         const metadata = object(value.metadata);
         const phoneNumberId = plain(metadata.phone_number_id);
         if (!acceptsPhone(phoneNumberId)) return [];
+        if (change.field === "history" || value.history !== undefined) {
+          if (!humanPhone || phoneNumberId !== humanPhone || change.field !== "history") return [];
+          const threads = historyMessages(value.history, metadata.display_phone_number);
+          if (!threads.length) return [];
+          return [{ field: "history", value: {
+            metadata: { phone_number_id: phoneNumberId, display_phone_number: plain(metadata.display_phone_number) },
+            history: [{ threads }],
+          } }];
+        }
         return [{ value: {
           metadata: {
             phone_number_id: phoneNumberId,

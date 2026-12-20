@@ -1,3 +1,4 @@
+import { notifyChats } from "./admin/chat-updates.ts";
 // Turns a sanitized webhook payload into contacts / conversations / messages / media rows.
 import type pg from "pg";
 import { acknowledgeInbound } from "./conversation/typing.ts";
@@ -43,7 +44,7 @@ interface Origin {
   channel: ChannelName;
   direction: "inbound" | "outbound";
   senderType: "customer" | "staff" | "agent";
-  source: "webhook" | "echo" | "api";
+  source: "webhook" | "echo" | "api" | "history";
 }
 
 function extractText(msg: WaMessage): string | null {
@@ -159,6 +160,21 @@ async function ingestPayload(db: pg.PoolClient, payload: any): Promise<AgentInbo
       const metadata: Metadata = value.metadata ?? {};
       const channel = businessChannel(metadata.phone_number_id);
       if (!channel) continue;
+      if (change.field === "history") {
+        if (channel !== "human") continue;
+        for (const chunk of value.history) {
+          for (const thread of chunk.threads) {
+            for (const msg of thread.messages as WaMessage[]) {
+              const incoming = msg.from === thread.id;
+              await saveMessage(db, metadata, msg, {
+                channel, source: "history", direction: incoming ? "inbound" : "outbound",
+                senderType: incoming ? "customer" : "staff",
+              }, thread.id, undefined);
+            }
+          }
+        }
+        continue;
+      }
       const names = new Map<string, string | undefined>(
         (value.contacts ?? []).map((c: any) => [c.wa_id, c.profile?.name]),
       );
@@ -195,9 +211,10 @@ export async function ingestPendingEvents(): Promise<void> {
     let inbound: AgentInbound[] = [];
     try {
       await db.query("BEGIN");
-      inbound = await ingestPayload(db, sanitizeWebhook(event.payload, isBusinessPhoneNumberId));
+      inbound = await ingestPayload(db, sanitizeWebhook(event.payload, isBusinessPhoneNumberId, config.channels.human?.phoneNumberId));
       await db.query("UPDATE webhook_events SET processed_at = now() WHERE id = $1", [event.id]);
       await db.query("COMMIT");
+      notifyChats();
     } catch (err) {
       inbound = [];
       await db.query("ROLLBACK");

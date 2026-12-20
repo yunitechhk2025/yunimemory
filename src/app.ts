@@ -65,7 +65,7 @@ export function createApp(wakeWorker: () => void) {
       res.sendStatus(200);
       return;
     }
-    const businessPayload = sanitizeWebhook(payload, isBusinessPhoneNumberId);
+    const businessPayload = sanitizeWebhook(payload, isBusinessPhoneNumberId, config.channels.human?.phoneNumberId);
     if (businessPayload.entry.length === 0) {
       res.sendStatus(200);
       return;
