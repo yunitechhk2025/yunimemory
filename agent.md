@@ -80,6 +80,11 @@ Both Cloud API numbers apply local text redaction. The human number archives scr
 
 Cloud voice notes and images are archived for both numbers. Configured transcription sends audio to Gemini or a Whisper-compatible API. The agent can send up to three recent JPEG, PNG, or WebP pictures up to 5 MiB each to a vision-capable chat route. The code screens captions and returned transcripts as text. [local-media.ts](src/local-media.ts) continues to screen PDF text through Poppler, up to 20 pages. PDFs with no readable text, unsupported files, failed scans, and files above 8 MiB get a placeholder.
 
+### WhatsApp video input
+
+Set `GEMINI_VIDEO_API_KEY` to enable inbound MP4 analysis on the agent business number. For GitHub deployment, use the optional `GEMINI_VIDEO_API_KEY` secret in the production environment. The [video turn handler](src/conversation/video.ts) chooses the latest clip in a claimed batch, downloads up to 16 MiB from Meta, and sends it with its screened caption and an immediately following text question if present in the batch. [The dedicated Gemini client](src/integrations/gemini-video.ts) uses Gemini Hydrogen's native Interactions API with `store: false`. Audio and visuals in the original clip are sent to Google. Raw clip bytes stay in memory on Yuni Memory and are excluded from general chat providers, run diagnostics, and the media archive. The reply and sanitized message metadata use the normal business conversation archive. Human-number and outbound clips are excluded from analysis. Unsupported inputs and provider failures receive a single fallback reply. [Gemini video input documentation](https://aistudio.google.com/docs/video-understanding)
+
+
 ## What the system stores and what the model sees
 
 ```mermaid
@@ -161,7 +166,7 @@ For manual app development, use [.env.example](.env.example) to configure a loca
 ## Current gaps and failure boundaries
 
 - The company facts section in [agent-system.md](prompts/agent-system.md) is a placeholder.
-- Text PDFs contribute screened text. The human number archives pictures, and the agent number can read them through a vision model. Video understanding is outside the current scope. Drive PDF text uses the Google tool path.
+- Text PDFs contribute screened text. The human number archives pictures, and the agent number can read them through a vision model. Drive PDF text uses the Google tool path.
 - Batch claims prevent automatic re-sends for an already claimed trigger. A process exit after a run claim can leave it in `running`. Briefs also claim before Graph sends and remove the claim on a caught send error. A process exit between claim and send can leave a brief recorded as sent. These are separate database and provider operations.
 - The boss tool registry selects the definitions offered to the model. The dispatcher uses a shared runner. Once a tool has been invoked, the route runner stops on failure to avoid repeating writes.
 

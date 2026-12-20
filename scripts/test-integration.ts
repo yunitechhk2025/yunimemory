@@ -74,7 +74,7 @@ try {
   await run("scripts/simulate.ts", {
     DATABASE_URL: urlFor(databaseNames[1]), YUNI_SIM_START_APP: "1",
     MEDIA_DIR: join(work, "media"), ADMIN_PASSWORD: "fixture-admin",
-    LLM_API_KEY: "fixture-model", TRANSCRIBE_API_KEY: "fixture-speech",
+    LLM_API_KEY: "fixture-model", TRANSCRIBE_API_KEY: "fixture-speech", GEMINI_VIDEO_API_KEY: "fixture-video",
     WA_HUMAN_PHONE_NUMBER_ID: "fixture-human", WA_HUMAN_APP_SECRET: "fixture-human-secret",
     WA_HUMAN_VERIFY_TOKEN: "fixture-human-verify", WA_HUMAN_ACCESS_TOKEN: "fixture-human-token",
     WA_AGENT_PHONE_NUMBER_ID: "fixture-agent", WA_AGENT_APP_SECRET: "fixture-agent-secret",

@@ -60,6 +60,7 @@ export const config = {
     agent: channel("agent", "WA_AGENT"),
   } as Record<ChannelName, ChannelConfig | undefined>,
   graphUrl: graphVersion ? `${graphBase}/${graphVersion}` : graphBase,
+  geminiVideoApiKey: process.env.GEMINI_VIDEO_API_KEY?.trim() || "",
   mediaDir: process.env.MEDIA_DIR || "./data/media",
   /** Root of read-only linked-phone auth on the linked_auth volume. The original phone stays as files in this directory. Each extra phone is phones/<id>/. */
   linkedAuthDir: process.env.LINKED_AUTH_DIR || "./data/linked-auth",
