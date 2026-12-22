@@ -24,6 +24,8 @@ export function createNumberALink(connect = makeWASocket) {
   let delay = 1000;
   let warning = false;
   let pending = Promise.resolve();
+  let refreshing = false;
+  let lastRefresh = 0;
 
   function serialize(job: () => Promise<void>) {
     pending = pending.then(job).catch(async () => {
@@ -107,13 +109,18 @@ export function createNumberALink(connect = makeWASocket) {
       }
     }));
     sock.ev.on("messages.upsert", ({ messages }) => event(async () => { void recorder.record(messages); }));
-    sock.ev.on("messaging-history.set", ({ messages, lidPnMappings }) => event(async () => {
+    sock.ev.on("contacts.upsert", contacts => event(async () => { void recorder.contacts(contacts); }));
+    sock.ev.on("contacts.update", contacts => event(async () => { void recorder.contacts(contacts); }));
+    sock.ev.on("messaging-history.set", ({ messages, lidPnMappings, contacts }) => event(async () => {
       const peers = new Map(lidPnMappings?.map(({lid,pn}) => [lid,pn]));
       void recorder.record(messages.map(msg => {
         const key = msg.key;
         const pn = key?.remoteJid && peers.get(key.remoteJid);
         return pn && !key.remoteJidAlt ? { ...msg, key:{ ...key, remoteJidAlt:pn } } : msg;
       }));
+      void recorder.contacts((contacts ?? []).map(contact => ({
+        ...contact, phoneNumber: contact.phoneNumber ?? peers.get(contact.id),
+      })));
     }));
     sock.ev.on("lid-mapping.update", ({ lid, pn }) => event(async () => { void recorder.mapping(lid, pn); }));
     void sock.connect().catch(() => event(() => closed()));
@@ -155,7 +162,26 @@ export function createNumberALink(connect = makeWASocket) {
     }
   }
 
+  async function refreshNames() {
+    const sock = socket;
+    if (!sock || phase !== "connected" || !isNumberADevice(sock.user?.id)) return 409;
+    if (refreshing || Date.now()-lastRefresh < 60000) return 429;
+    refreshing = true;
+    lastRefresh = Date.now();
+    try {
+      await sock.authState.keys.set({"app-state-sync-version": {critical_unblock_low:null}});
+      if (socket !== sock || phase !== "connected" || !isNumberADevice(sock.user?.id)) return 409;
+      await sock.resyncAppState(["critical_unblock_low"],true);
+      return 202;
+    } catch {
+      return 502;
+    } finally {
+      refreshing = false;
+    }
+  }
+
   return {
+    refreshNames,
     recover,
     status: () => ({ phase, warning }),
     code: () => phase === "qr" ? qr : undefined,

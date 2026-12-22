@@ -144,6 +144,7 @@
         <span id="phoneState" role="status">Checking connection…</span>
         <div class="sub" id="phoneStats"></div>
         <button class="primary" id="pairPhone" hidden>Link phone</button>
+        <button class="link" style="margin-right:14px" id="refreshNames" hidden>Refresh names</button>
         <button class="link" id="unlinkPhone" hidden>Disconnect</button>
       </div>
       <div class="filters"><input id="search" type="search" placeholder="Search name, number or message…" aria-label="Search conversations"></div>
@@ -385,6 +386,11 @@ function fmtShort(iso) {
   const d = new Date(iso);
   return d.toDateString() === new Date().toDateString() ? fmtTime(iso) : d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
+function customerDetails(row) {
+  if (!linked || state.channel !== "human" || !row.profile_name) return "";
+  const other = row.saved_name && row.saved_name !== row.profile_name ? row.saved_name : null;
+  return [row.wa_id && "+" + row.wa_id,other].filter(Boolean).join(" · ");
+}
 const contactName = (row) => row.profile_name || (row.wa_id ? "+" + row.wa_id : "Unknown");
 
 let latestList = 0, latestThread = 0;
@@ -414,8 +420,9 @@ async function loadConversations() {
         el("span", { class: "name" }, contactName(c)),
         el("span", { class: "time" }, fmtShort(c.last_message_at)),
       ),
+      customerDetails(c) ? el("div", {class:"preview",title:customerDetails(c)},customerDetails(c)) : null,
       el("div", { class: "preview" },
-        c.channel ? el("span", { class: "tag " + c.channel }, c.retired_human ? "Former Number A" : c.channel) : null,
+        c.channel && !(linked && channel === "human") ? el("span", { class: "tag " + c.channel }, c.retired_human ? "Former Number A" : c.channel) : null,
         c.last_direction === "outbound" ? "↪ " : "",
         preview,
       ),
@@ -489,7 +496,7 @@ async function loadMessages(scrollToEnd) {
       el("b", {}, contactName(conv)), " ",
       conv.channel ? el("span", { class: "tag " + conv.channel }, conv.channel) : null,
       el("div", { class: "sub" },
-        conv.wa_id ? "+" + conv.wa_id : "Phone number unavailable",
+        customerDetails(conv) || (conv.wa_id ? "+" + conv.wa_id : "Phone number unavailable"),
         conv.business_display_number ? " · to " + conv.business_display_number : "",
         " · " + conv.message_count + " messages"),
       retry,
@@ -1011,6 +1018,7 @@ async function phoneStatus() {
     const data = await api("number-a/status");
     if (seq !== statusRequest) return;
     const phase = data.phase;
+    byId("refreshNames").hidden = phase !== "connected";
     showGuide(phase === "connected");
     indicator.textContent = labels[phase];
     indicator.className = phase === "connected" ? "ok" : "pending";
@@ -1048,6 +1056,19 @@ pairButton.onclick = async () => {
     await phoneStatus();
   } catch (error) { alert(error.message); }
   finally { pairButton.disabled = false; }
+};
+byId("refreshNames").onclick = async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "Refreshing…";
+  try {
+    await post("number-a/names");
+    await loadConversations();
+    button.textContent = "Refresh requested";
+  } catch (error) { alert(error.message); }
+  finally {
+    setTimeout(() => {button.disabled=false; button.textContent="Refresh names";}, 5000);
+  }
 };
 unlinkButton.onclick = async () => {
   if (!confirm("Stop recording Number A? Saved chats will remain available.")) return;

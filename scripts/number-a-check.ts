@@ -80,7 +80,7 @@ try {
   const base = "http://127.0.0.1:" + address.port + "/admin/api/number-a/";
   const auth = { Authorization:"Basic " + Buffer.from("test:fixture-admin").toString("base64") };
   const get = (url: string) => fetch(base + url, { headers:auth });
-  for (const [name,method] of [["status","GET"],["chats","GET"],["chats/1/messages","GET"],["chats/1/recover","POST"],["pair","POST"],["code","POST"],["link","DELETE"]]) {
+  for (const [name,method] of [["status","GET"],["chats","GET"],["chats/1/messages","GET"],["chats/1/recover","POST"],["names","POST"],["pair","POST"],["code","POST"],["link","DELETE"]]) {
     assert.equal((await fetch(base + name,{method})).status,401);
     if (method !== "GET") assert.equal((await fetch(base + name,{headers:auth,method})).status,403);
   }
@@ -127,6 +127,20 @@ try {
   assert.doesNotMatch(JSON.stringify(rows),/4111|legacy-private/);
   assert.equal(downloads+sends,0);
   assert.equal(link.status().warning,false);
+  events!.emit("contacts.upsert",[
+    {id:jid,name:"Fixture saved name"},
+    {id:"123456789@lid",notify:"Fixture account"},
+    {id:"123@g.us",phoneNumber:jid,notify:"Group label"},
+    {id:other+"@s.whatsapp.net",name:"Unrelated phone"},
+  ]);
+  await waitFor(async () => (await (await get("chats?q=account")).json())[0]?.profile_name==="Fixture account");
+  assert.equal((await (await get("chats?q=saved")).json())[0].saved_name,"Fixture saved name");
+  assert.equal((await pool.query("SELECT 1 FROM linked_chats WHERE session_id=$1",[numberASession])).rowCount,1);
+  assert.equal((await pool.query("SELECT title FROM linked_chats WHERE id=$1",[legacy.id])).rows[0].title,null);
+  events!.emit("contacts.update",[{id:jid,notify:"New profile"}]);
+  await waitFor(async () => (await (await get("chats?q=profile")).json())[0]?.profile_name==="New profile");
+  events!.emit("messaging-history.set",{messages:[],contacts:[{id:jid,verifiedName:"Verified shop"}]});
+  await waitFor(async () => (await (await get("chats?q=verified")).json())[0]?.profile_name==="Verified shop");
   const doc = { ...photo, key:{ ...photo.key, id:"doc" } };
   events!.emit("messages.upsert",{messages:[doc,doc]});
   await waitFor(async () => (await pool.query("SELECT 1 FROM linked_messages WHERE session_id=$1 AND wa_message_id='doc' AND text_body IS NOT NULL",[numberASession])).rowCount === 1);

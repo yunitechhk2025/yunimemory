@@ -1044,6 +1044,7 @@ async function storeMessage(session: Session, msg: WAMessage, source?: WASocket,
   const senderName = clean(msg.pushName);
   await rememberIdentity(session, chatJid, {
     notifyName: !fromMe && !isGroup ? senderName : null,
+    verifiedName: source && !fromMe ? named(msg.verifiedBizName) : null,
     phoneDigits: phoneFromJid(chatJid),
   });
 
@@ -2531,6 +2532,45 @@ export function numberARecorder(sock: WASocket, current: () => boolean, onError:
     return tail;
   }
   return {
+    contacts(contacts: Partial<Contact>[]) {
+      if (!contacts.length) return tail;
+      return queue(async () => {
+        const {rows} = await pool.query<{jid:string;alias_jid:string|null}>(
+          `SELECT c.jid,a.alias_jid FROM linked_chats c JOIN linked_sessions s ON s.id=c.session_id
+           LEFT JOIN linked_jid_aliases a ON a.session_id=c.session_id AND a.canonical_jid=c.jid
+           WHERE c.session_id=$1 AND s.phone=$2 AND NOT c.is_group
+             AND EXISTS (SELECT 1 FROM linked_messages m WHERE m.session_id=c.session_id AND m.chat_jid=c.jid)`,
+          [numberASession,numberADigits]);
+        const chats = new Map<string,string>();
+        for (const row of rows) {
+          chats.set(row.jid,row.jid);
+          if (row.alias_jid) chats.set(row.alias_jid,row.jid);
+        }
+        const changes = new Map<string,ChatIdentity>();
+        for (const contact of contacts) {
+          if (!contact.id || !direct(contact.id)) continue;
+          const phone = barePnJid(contact.phoneNumber);
+          const main = barePnJid(contact.id);
+          if (phone && (!direct(phone) || (main && main !== phone))) continue;
+          const jid = chats.get(main ?? contact.id) ?? (phone && chats.get(phone));
+          if (!jid || (phone && barePnJid(jid) && phone !== jid)) continue;
+          const label = (value?:string) => {
+            const name = named(value);
+            return name && !/^\+?[0-9 ()-]{6,}$/.test(name) ? name : null;
+          };
+          const entry = changes.get(jid) ?? {};
+          entry.savedName = label(contact.name) ?? entry.savedName;
+          entry.notifyName = label(contact.notify) ?? label(contact.username) ?? entry.notifyName;
+          entry.verifiedName = label(contact.verifiedName) ?? entry.verifiedName;
+          if (entry.savedName || entry.notifyName || entry.verifiedName) changes.set(jid,entry);
+        }
+        for (const [jid,identity] of changes) {
+          if (!verified()) return;
+          await rememberIdentity(session,jid,identity);
+        }
+        if (changes.size) notifyChats();
+      });
+    },
     mapping(lid: string, pn: string) {
       return queue(async () => {
         if (direct(lid) && isLidJid(lid) && direct(pn) && barePnJid(pn)) {
