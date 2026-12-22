@@ -334,6 +334,11 @@ ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS media_mime text;
 ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS media_state text;
 ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS media_error text;
 ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS media_attempt_at timestamptz;
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS visual_note text;
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS visual_attempts int NOT NULL DEFAULT 0;
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS visual_attempt_at timestamptz;
+CREATE INDEX IF NOT EXISTS linked_photos_to_read ON linked_messages (session_id, id DESC)
+  WHERE raw_type='image' AND media_state='stored' AND visual_note IS NULL AND visual_attempts<3;
 ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS transcript_attempts int NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS linked_messages_chat_idx ON linked_messages (chat_jid, sent_at);
 CREATE INDEX IF NOT EXISTS linked_messages_sent_idx ON linked_messages (sent_at DESC);

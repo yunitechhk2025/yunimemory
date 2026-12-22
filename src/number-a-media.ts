@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { extractMessageContent, type WAMessage, type WASocket } from "@whiskeysockets/baileys";
 import { parseBuffer } from "music-metadata";
@@ -8,8 +8,11 @@ import { fileTypeFromBuffer } from "file-type";
 import { notifyChats } from "./admin/chat-updates.ts";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
-import { MAX_STORED_MEDIA_BYTES } from "./local-media.ts";
+import { MAX_STORED_MEDIA_BYTES, MAX_PROMPT_IMAGE_BYTES, PROMPT_IMAGES } from "./local-media.ts";
 import { numberADigits, numberASession } from "./number-a.ts";
+import { redactSensitive } from "./sensitive.ts";
+import { describeWikiPhoto, listRoutes } from "./llm.ts";
+import { analyzeVideo, MAX_VIDEO_BYTES, videoApiKey } from "./integrations/gemini-video.ts";
 import { transcribeAudio } from "./transcribe.ts";
 
 const formats = new Map([
@@ -22,6 +25,9 @@ export const numberAScope = `
   FROM linked_chats c JOIN linked_sessions s ON s.id=c.session_id
   JOIN linked_messages m ON m.session_id=c.session_id AND m.chat_jid=c.jid
   WHERE s.id=$1 AND s.phone=$2 AND NOT c.is_group`;
+export const retryableVideo = `(m.raw_type='video' AND m.visual_note IS NULL AND m.visual_attempts < 3
+  AND (m.visual_attempt_at IS NULL OR m.visual_attempt_at < now()-interval '5 minutes')
+  AND EXISTS (SELECT 1 FROM app_settings WHERE key=$1 || '.wiki.video' AND value=1))`;
 export const identity = [numberASession, numberADigits];
 
 function relativePath(id: string, mime: string) {
@@ -34,14 +40,14 @@ export function storedFile(row: {id:string; media_path:string; media_mime:string
   return path.resolve(config.mediaDir, row.media_path);
 }
 
-async function download(sock: WASocket, message: WAMessage, current: () => boolean) {
+async function download(sock: WASocket, message: WAMessage, current: () => boolean, limit = MAX_STORED_MEDIA_BYTES) {
   const stream = (item: WAMessage) => sock.downloadMediaMessage(item, "stream", {
     options: { signal: AbortSignal.timeout(30000) },
   });
   const file = await stream(message).catch(async (err) => {
     const status = err?.output?.statusCode ?? err?.status;
     const content = extractMessageContent(message.message);
-    const media = content?.audioMessage ?? content?.imageMessage;
+    const media = content?.audioMessage ?? content?.imageMessage ?? content?.videoMessage;
     const missing = media?.mediaKey?.length && !media.directPath && !media.url;
     if (!current() || (!missing && ![403,404,410].includes(status))) throw err;
     const updated = await sock.updateMediaMessage(message);
@@ -52,7 +58,7 @@ async function download(sock: WASocket, message: WAMessage, current: () => boole
   let size = 0;
   for await (const chunk of file) {
     size += chunk.length;
-    if (size > MAX_STORED_MEDIA_BYTES || !current()) throw new Error();
+    if (size > limit || !current()) throw new Error();
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, size);
@@ -182,4 +188,106 @@ export async function transcribeNumberA() {
     }
     notifyChats();
   }
+}
+
+const visualKey = (kind:"image"|"video") => numberASession + ".wiki." + kind;
+
+export async function visualEnabled(kind:"image"|"video") {
+  if (!config.linked) return false;
+  return Boolean((await pool.query("SELECT 1 FROM app_settings WHERE key=$1 AND value=1",[visualKey(kind)])).rowCount);
+}
+
+export async function visualSettings() {
+  const [image,video,routes,key] = await Promise.all([
+    visualEnabled("image"),visualEnabled("video"),listRoutes(),videoApiKey(),
+  ]);
+  return {image,video,photoConfigured:routes.some(r => r.enabled),videoConfigured:Boolean(key)};
+}
+
+export async function setVisualSettings(image:boolean, video:boolean) {
+  await pool.query(`INSERT INTO app_settings(key,value) VALUES ($1,$2),($3,$4)
+    ON CONFLICT (key) DO UPDATE SET value=excluded.value`,
+    [visualKey("image"),Number(image),visualKey("video"),Number(video)]);
+}
+
+function screenedNote(value:string) {
+  const text = redactSensitive(value.replace(/\0/g,"")).trim();
+  if (!text || /data:[^,]+;base64,|[A-Za-z0-9+/]{100,}/i.test(text)) throw new Error("Invalid note");
+  return text.slice(0,1400);
+}
+
+const eligibleVisual = `${numberAScope} AND m.visual_note IS NULL AND
+  EXISTS (SELECT 1 FROM app_settings WHERE key=$1 || '.wiki.' || m.raw_type AND value=1)`;
+
+async function stillEligible(id:string, chat:string, kind:string, attempt:number) {
+  return Boolean((await pool.query(`SELECT 1 ${eligibleVisual}
+    AND m.id=$3 AND c.id=$4 AND m.raw_type=$5 AND m.visual_attempts=$6`,
+    [...identity,id,chat,kind,attempt])).rowCount);
+}
+
+async function finishVisual(id:string, chat:string, kind:string, attempt:number, note:string|null) {
+  await pool.query(`UPDATE linked_messages dest SET visual_note=$7,
+    media_state=CASE WHEN $5='video' THEN CASE WHEN $7::text IS NULL THEN 'failed' ELSE 'analyzed' END ELSE dest.media_state END,
+    media_error=CASE WHEN $5='video' AND $7::text IS NULL THEN 'Video analysis unavailable' ELSE dest.media_error END
+    WHERE dest.id=$3 AND dest.session_id=$1 AND dest.visual_attempts=$6 AND dest.visual_note IS NULL
+      AND EXISTS (SELECT 1 ${eligibleVisual} AND m.id=$3 AND c.id=$4 AND m.raw_type=$5)`,
+    [...identity,id,chat,kind,attempt,note]);
+  notifyChats();
+}
+
+export async function readNextWikiPhoto() {
+  if (!await visualEnabled("image") || !(await listRoutes()).some(r=>r.enabled)) return;
+  const {rows:[row]} = await pool.query(`WITH candidate AS (
+    SELECT m.id,c.id AS chat ${eligibleVisual}
+    AND m.raw_type='image' AND m.media_state='stored' AND m.visual_attempts<3
+    AND m.media_mime=ANY($3::text[]) AND (m.visual_attempt_at IS NULL OR m.visual_attempt_at<now()-interval '5 minutes')
+    ORDER BY m.id DESC LIMIT 1 FOR UPDATE OF m SKIP LOCKED
+  ) UPDATE linked_messages dest SET visual_attempts=visual_attempts+1,visual_attempt_at=now()
+    FROM candidate WHERE dest.id=candidate.id
+    RETURNING candidate.chat,dest.id,dest.media_path,dest.media_mime,dest.raw_type,dest.visual_attempts`,
+    [...identity,[...PROMPT_IMAGES]]);
+  if (!row) return;
+  let note = null;
+  try {
+    const file = storedFile(row);
+    if (!file || (await stat(file)).size > MAX_PROMPT_IMAGE_BYTES) throw new Error();
+    const data = await readFile(file);
+    if (!data.length || data.length>MAX_PROMPT_IMAGE_BYTES || (await fileTypeFromBuffer(data))?.mime!==row.media_mime) throw new Error();
+    note = screenedNote(await describeWikiPhoto({type:"image_url",
+      image_url:{url:"data:"+row.media_mime+";base64,"+data.toString("base64")}},
+      () => stillEligible(row.id,row.chat,"image",row.visual_attempts)));
+  } catch {
+    note = null;
+  }
+  await finishVisual(row.id,row.chat,"image",row.visual_attempts,note);
+}
+
+export async function readWikiVideo(sock:WASocket, msg:WAMessage, chatJid:string, current:()=>boolean) {
+  if (!current() || !await visualEnabled("video")) return;
+  const key = await videoApiKey();
+  if (!key || !current()) return;
+  const {rows:[row]} = await pool.query(`WITH candidate AS (
+    SELECT m.id,c.id AS chat ${eligibleVisual}
+    AND m.wa_message_id=$3 AND c.jid=$4 AND m.from_me=$5 AND ${retryableVideo}
+    FOR UPDATE OF m SKIP LOCKED
+  ) UPDATE linked_messages dest SET visual_attempts=visual_attempts+1,visual_attempt_at=now(),
+    media_attempt_at=now(),media_state='pending',media_error=NULL
+    FROM candidate WHERE dest.id=candidate.id RETURNING dest.id,candidate.chat,dest.visual_attempts`,
+    [...identity,msg.key.id,chatJid,msg.key.fromMe]);
+  if (!row) return;
+  let note = null;
+  try {
+    const video = extractMessageContent(msg.message)?.videoMessage;
+    if (!current() || !video || Number(video.fileLength)>MAX_VIDEO_BYTES ||
+        (video.mimetype && video.mimetype.split(";")[0].trim().toLowerCase()!=="video/mp4")) throw new Error();
+    const data = await download(sock,msg,current,MAX_VIDEO_BYTES);
+    if (data.toString("ascii",4,8)!=="ftyp" || (video.fileSha256?.length &&
+        !createHash("sha256").update(data).digest().equals(video.fileSha256))) throw new Error();
+    if (!await stillEligible(row.id,row.chat,"video",row.visual_attempts) || !current()) return;
+    note = screenedNote(await analyzeVideo(key,data,
+      "Summarize visible and spoken sales evidence, including products, quantities, dates and prices. Give timestamps. Keep the source language. Do not infer payment or agreement."));
+  } catch {
+    note = null;
+  }
+  await finishVisual(row.id,row.chat,"video",row.visual_attempts,current() ? note : null);
 }

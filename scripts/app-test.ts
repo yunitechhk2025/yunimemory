@@ -47,6 +47,9 @@ test("HTTP routes can run without a worker or database and protect admin assets"
     assert.doesNotMatch(primary, /Demo cases|Cloud history|Boss &amp; Google/);
     assert.doesNotMatch(html.match(/<aside>([\s\S]*?)<\/aside>/)?.[1] ?? "", /Disconnect|Refresh names|Cloud history/);
     assert.match(html, /id="phoneDetails"/);
+    assert.match(html, /id="wikiDialog"/);
+    assert.match(html, /id="wikiPhotos" type="checkbox" disabled/);
+    assert.match(html, /id="wikiVideos" type="checkbox" disabled/);
     assert.match(html, /<link rel="icon"[^>]+data:image\/svg\+xml/);
     assert.match(html, /moreObserver\.observe\(next\)/);
     assert.match(html, /switchView\("agent", r\)/);

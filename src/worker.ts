@@ -1,4 +1,4 @@
-import { transcribeNumberA } from "./number-a-media.ts";
+import { readNextWikiPhoto, transcribeNumberA } from "./number-a-media.ts";
 // Background loop: normalize new webhook events (agent-number messages are
 // acked as soon as they are stored), keep the typing indicator up, handle
 // media, reply, then send a due boss brief. Briefs stay in
@@ -157,6 +157,7 @@ async function transcribePendingAudio(): Promise<void> {
   }
 }
 
+let readingPhoto = false;
 let preparing = false;
 let mediaRequested = false;
 async function prepareMedia() {
@@ -167,6 +168,11 @@ async function prepareMedia() {
   mediaRequested = false;
   preparing = true;
   try {
+    if (config.linked && !readingPhoto) {
+      readingPhoto = true;
+      void readNextWikiPhoto().catch(() => console.error("Number A photo analysis unavailable"))
+        .finally(() => { readingPhoto = false; });
+    }
     await screenPendingMedia();
     await transcribePendingAudio();
   } catch {

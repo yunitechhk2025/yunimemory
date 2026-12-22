@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
-import { looksLikeSensitiveDocument, SENSITIVE_ATTACHMENT, UNSCREENED_ATTACHMENT } from "./sensitive.ts";
+import { redactSensitive, looksLikeSensitiveDocument, SENSITIVE_ATTACHMENT, UNSCREENED_ATTACHMENT } from "./sensitive.ts";
 
 export const MAX_STORED_MEDIA_BYTES = 25 * 1024 * 1024;
 export const MAX_LOCAL_MEDIA_BYTES = 8 * 1024 * 1024;
+export const MAX_PROMPT_IMAGE_BYTES = 5 * 1024 * 1024;
+export const PROMPT_IMAGES = new Set(["image/jpeg","image/png","image/webp"]);
 const MAX_OUTPUT_BYTES = 32 * 1024;
 export function canScreenMedia(kind: string): boolean {
   return kind === "document";
@@ -38,13 +40,22 @@ function runLocal(command: string, args: string[], input: Buffer): Promise<strin
   });
 }
 
-export async function screenMedia(kind: string, _mime: string | null, data: Buffer): Promise<string> {
+export async function screenMedia(kind: string, mime: string | null, data: Buffer): Promise<string> {
   if (!data.length || data.length > MAX_LOCAL_MEDIA_BYTES) return UNSCREENED_ATTACHMENT;
   if (kind === "document" && data.subarray(0, 5).toString() === "%PDF-") {
     const text = await runLocal("pdftotext", ["-enc", "UTF-8", "-l", "20", "-", "-"], data);
     if (!text || !/[\p{L}\p{N}]/u.test(text)) return UNSCREENED_ATTACHMENT;
     if (looksLikeSensitiveDocument(text)) return SENSITIVE_ATTACHMENT;
     return "[PDF text]\n" + text;
+  }
+  if (kind === "document" && mime?.split(";")[0].trim().toLowerCase() === "text/plain" && data.length <= MAX_OUTPUT_BYTES) {
+    try {
+      const text = new TextDecoder("utf-8",{fatal:true}).decode(data).trim();
+      if (!/[\p{L}\p{N}]/u.test(text) || /[\x00-\x08\x0b-\x1f\x7f]/u.test(text)) return UNSCREENED_ATTACHMENT;
+      return "[Text file]\n" + redactSensitive(text);
+    } catch {
+      return UNSCREENED_ATTACHMENT;
+    }
   }
   return UNSCREENED_ATTACHMENT;
 }

@@ -110,11 +110,12 @@ const mock = createServer(async (req, res) => {
     downloads.push(url);
     const image = url.includes("MEDIA_PICTURE");
     const video = url.includes("MEDIA_VIDEO");
-    const mime = video ? "video/mp4" : image ? "image/png" : "audio/ogg";
+    const txt = url.includes("MEDIA_TEXTFILE");
+    const mime = txt ? "text/plain" : video ? "video/mp4" : image ? "image/png" : "audio/ogg";
     if (url.startsWith("/download/")) {
       res.setHeader("content-type", mime);
       if (url.includes("MEDIA_VIDEO_OVERSIZE")) res.setHeader("content-length", 16 * 1024 * 1024 + 1);
-      res.end(video ? videoBytes : image ? pictureBytes : Buffer.from(url.includes("MEDIA_ARCHIVE") ? "OggS-local-test-archive-question" : "OggS-local-test"));
+      res.end(txt ? Buffer.from("Sample fabric quantity 3 · "+card) : video ? videoBytes : image ? pictureBytes : Buffer.from(url.includes("MEDIA_ARCHIVE") ? "OggS-local-test-archive-question" : "OggS-local-test"));
     } else {
       res.end(JSON.stringify({ url: `${mockOrigin}/download/${url.split("/").at(-1)}`, mime_type: mime }));
     }
@@ -456,6 +457,7 @@ try {
   assert.ok(promptFor(sameSenderQuestion).includes(previousStaffReply));
   assert.doesNotMatch(promptFor(sameSenderQuestion), /RETIRED_ARCHIVE_CANARY/);
   assert.match(promptFor(sameSenderQuestion), /Number A.*6611 6071/);
+  assert.doesNotMatch(JSON.stringify((await db.query("SELECT input FROM agent_runs ORDER BY id DESC LIMIT 1")).rows),/明天送到/);
   const differentBossQuestion = "What delivery update did your staff give another customer?";
   await sendMemoryText(bossNumber, differentBossQuestion);
   assert.ok(!promptFor(differentBossQuestion).includes(previousStaffReply));
@@ -508,6 +510,11 @@ try {
     assert.match(await sendMemoryText(testCustomer,command),/unavailable/);
     assert.match(await sendMemoryText(otherBoss,command),/unavailable/);
     assert.match(await sendMemoryText(bossNumber,"/archive 123"),/完整/);
+    const wikiCommand = "/wiki +" + humanCustomer;
+    assert.match(await sendMemoryText(otherBoss,wikiCommand), /unavailable/);
+    const wiki = await sendMemoryText(bossNumber,wikiCommand);
+    assert.match(wiki,/明天送到/);
+    assert.doesNotMatch(wiki,/RETIRED_ARCHIVE_CANARY/);
     const result = await sendMemoryText(bossNumber,command);
     assert.match(result,/明天送到/);
     assert.match(result,/CARD REMOVED/);
@@ -522,12 +529,24 @@ try {
     assert.doesNotMatch(JSON.stringify(logs.rows),/明天送到|我的订单/);
     assert.equal((await grant(bossNumber,false)).status,200);
     assert.match(await sendMemoryText(bossNumber,command),/unavailable/);
+    assert.match(await sendMemoryText(bossNumber,wikiCommand),/unavailable/);
     const after = "What is my next appointment today?";
     await sendMemoryText(bossNumber,after);
-    assert.doesNotMatch(promptFor(after),/明天送到|我的订单|\/archive \+85291110000/);
+    assert.doesNotMatch(promptFor(after),/明天送到|我的订单|\/(archive|wiki) \+85291110000/);
     assert.ok(sent.every(entry => entry.phoneId === agentPhone));
   }
   if (isolated && process.env.GEMINI_VIDEO_API_KEY) {
+    const textFileUser = "85290006001";
+    await postWebhook({channel:"agent",payload:envelope(agentPhone,"85230000001","messages",{
+      messages:[{from:textFileUser,id:`wamid.textfile.${run}`,timestamp:String(Math.floor(Date.now()/1000)),type:"document",
+        document:{id:`MEDIA_TEXTFILE_${run}`,mime_type:"text/plain",filename:"order.txt"}}],
+    })});
+    for (let n=0;n<80 && !sent.some(item=>item.body.type==="text" && item.body.to===textFileUser);n++) {
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    assert.ok(modelRequests.some(body=>body.includes("Sample fabric quantity 3") && body.includes("CARD REMOVED")));
+    assert.ok(!modelRequests.some(body=>body.includes(card)));
+    assert.equal(sent.filter(item=>item.body.type==="text" && item.body.to===textFileUser).length,1);
     const videoUser = "85290006000";
     const makeVideo = (channel: "agent" | "human", label: string, caption: string, mime = "video/mp4") => ({
       channel,

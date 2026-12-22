@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { MAX_STORED_MEDIA_BYTES } from "../src/local-media.ts";
-import { transcribeNumberA } from "../src/number-a-media.ts";
+import { readNextWikiPhoto, transcribeNumberA } from "../src/number-a-media.ts";
 import { saveTranscribeConfig } from "../src/transcribe.ts";
 import { Readable } from "node:stream";
 import assert from "node:assert/strict";
@@ -28,6 +28,7 @@ await applySchema();
 const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const audio = Buffer.from("T2dnUwACAAAAAAAAAAC1NWy2AAAAAApQJvIBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAALU1bLYBAAAAWR62KQE/T3B1c1RhZ3MNAAAATGF2ZjU4Ljc2LjEwMAEAAAAeAAAAZW5jb2Rlcj1MYXZjNTguMTM0LjEwMCBsaWJvcHVzT2dnUwAEeAwAAAAAAAC1NWy2AgAAAJg9In8EAwMDA/j//vj//vj//vj//g==","base64");
 const mp4Audio = Buffer.from("AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAAhmcmVlAAAAMm1kYXTeBABMYXZjNTguMTM0LjEwMAACMEAOARggBwEYIAcBGCAHARggBwEYIAcAAAMnbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAAGQAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAlF0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAAGQAAAAAAAAAAAAAAAEBAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAABkAAAEAAABAAAAAAHJbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAC7gAAAEsBVxAAAAAAALWhkbHIAAAAAAAAAAHNvdW4AAAAAAAAAAAAAAABTb3VuZEhhbmRsZXIAAAABdG1pbmYAAAAQc21oZAAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABOHN0YmwAAAB+c3RzZAAAAAAAAAABAAAAbm1wNGEAAAAAAAAAAQAAAAAAAAAAAAIAEAAAAAC7gAAAAAAANmVzZHMAAAAAA4CAgCUAAQAEgICAF0AVAAAAAAENiAAACtEFgICABRGIVuUABoCAgAECAAAAFGJ0cnQAAAAAAAENiAAACtEAAAAgc3R0cwAAAAAAAAACAAAABQAABAAAAAABAAACwAAAABxzdHNjAAAAAAAAAAEAAAABAAAABgAAAAEAAAAsc3RzegAAAAAAAAAAAAAABgAAABYAAAAEAAAABAAAAAQAAAAEAAAABAAAABRzdGNvAAAAAAAAAAEAAAAsAAAAGnNncGQBAAAAcm9sbAAAAAIAAAAB//8AAAAcc2JncAAAAAByb2xsAAAAAQAAAAYAAAABAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY1OC43Ni4xMDA=","base64");
+const clip = Buffer.from("0000ftypisomSyntheticVideoOnly");
 let historyRequests = 0, refreshes = 0;
 let attempts = 0, downloads = 0, sends = 0;
 let events: EventEmitter;
@@ -46,6 +47,8 @@ const link = createNumberALink(options => {
     async sendMessage() { sends++; },
     async downloadMediaMessage(msg: typeof inbound) {
       downloads++;
+      if (msg.key.id === "clip") return Readable.from([clip]);
+      if (msg.key.id === "txt") return Readable.from([Buffer.from("Please follow up on Tuesday. Budget HKD 300")]);
       if (msg.key.id === "aac") return Readable.from([Buffer.from("//FMQAO//N4EAExhdmM1OC4xMzQuMTAwAAIwQA7/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH","base64")]);
       if (msg.key.id === "mp4-audio") return Readable.from([mp4Audio]);
       if (msg.key.id === "max") return Readable.from([picture,Buffer.alloc(MAX_STORED_MEDIA_BYTES-picture.length)]);
@@ -120,6 +123,14 @@ try {
   await pool.query("INSERT INTO linked_messages(wa_message_id,chat_jid,sent_at,raw_type,text_body) VALUES ('one',$1,now(),'text','legacy-private')",[jid]);
   assert.equal((await get("chats/"+legacy.id+"/messages")).status,404);
   const chats = await (await get("chats?q=booking")).json();
+  const wikiUrl = "chats/"+chats[0].id+"/wiki";
+  assert.equal((await fetch(base+wikiUrl)).status,401);
+  assert.equal((await get("chats/"+legacy.id+"/wiki")).status,404);
+  const wiki = await get(wikiUrl);
+  assert.equal(wiki.status,200);
+  const page = JSON.stringify(await wiki.json());
+  assert.match(page,/confirmed/);
+  assert.doesNotMatch(page,/legacy-private|4111|media_path/);
   assert.equal(chats.length,1);
   assert.equal(chats[0].message_count,2);
   const rows = await (await get("chats/"+chats[0].id+"/messages")).json();
@@ -222,6 +233,71 @@ try {
   await waitFor(async () => (await list()).some((m:{media_mime:string}) => m.media_mime==="audio/mp4"));
   events!.emit("messages.upsert",{messages:[{...voice,key:{...voice.key,id:"aac"},message:{audioMessage:{mimetype:"audio/aac"}}}]});
   await waitFor(async () => (await list()).filter((m:{media_mime:string})=>m.media_mime==="audio/ogg").length===2);
+  const video = {...inbound,key:{...inbound.key,id:"clip"},message:{videoMessage:{mimetype:"video/mp4"}}};
+  const txt = {...inbound,key:{...inbound.key,id:"txt"},message:{documentMessage:{mimetype:"text/plain"}}};
+  const requests:string[] = [];
+  const vision = createServer(async (req,res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    requests.push(body);
+    res.writeHead(200,{"content-type":"application/json"});
+    res.end(JSON.stringify(req.url==="/v1beta/interactions"
+      ? {status:"completed",steps:[{type:"model_output",content:[{type:"text",text:"Video shows a blue sample 4111 1111 1111 1111"}]}]}
+      : {choices:[{message:{content:"Photo shows a red sample 4111 1111 1111 1111"}}]}));
+  }).listen(0,"127.0.0.1");
+  try {
+    await once(vision,"listening");
+    const at = vision.address();
+    assert(at && typeof at !== "string");
+    const endpoint = "http://127.0.0.1:"+at.port;
+    process.env.NODE_ENV="test";
+    process.env.GEMINI_VIDEO_TEST_ORIGIN=endpoint;
+    config.geminiVideoApiKey="test-video";
+    await pool.query("UPDATE llm_routes SET enabled=false");
+    await pool.query("INSERT INTO llm_routes(provider,model,base_url,api_key) VALUES ('openai','fixture-photo',$1,'fixture-key')",[endpoint]);
+    const change = (enabled:boolean,xhr=true) => fetch(base+"wiki-settings",{method:"POST",
+      headers:{...auth,"content-type":"application/json",...(xhr ? {"X-Requested-With":"yunimemory"}:{})},
+      body:JSON.stringify({image:enabled,video:enabled})});
+    assert.equal((await fetch(base+"wiki-settings")).status,401);
+    assert.equal((await change(true,false)).status,403);
+    await readNextWikiPhoto();
+    events!.emit("messages.upsert",{messages:[video,txt]});
+    await waitFor(async () => JSON.stringify(await list()).includes("Tuesday"));
+    assert.equal(requests.length,0);
+    assert.ok(!(await list()).some((r:{retry_video:boolean})=>r.retry_video));
+    assert.equal((await change(true)).status,200);
+    assert.ok((await list()).some((r:{retry_video:boolean})=>r.retry_video));
+    await readNextWikiPhoto();
+    await readNextWikiPhoto();
+    const beforeClip = downloads;
+    events!.emit("messaging-history.set",{messages:[video,video,
+      {...video,key:{...video.key,id:"oversize"},message:{videoMessage:{mimetype:"video/mp4",fileLength:16777217}}},
+      {...video,key:{...video.key,id:"once"},message:{viewOnceMessage:{message:video.message}}}]});
+    await waitFor(async () => JSON.stringify(await list()).includes("blue sample"));
+    await pool.query("UPDATE linked_messages SET visual_attempt_at=now()-interval '10 minutes' WHERE wa_message_id='clip'");
+    events!.emit("messages.upsert",{messages:[video]});
+    await delay(120);
+    assert.equal(downloads,beforeClip+1);
+    assert.ok(!(await list()).some((r:{retry_video:boolean})=>r.retry_video));
+    assert.equal(requests.length,2);
+    assert.ok(requests[0].includes(picture.toString("base64")));
+    assert.ok(requests[1].includes(clip.toString("base64")));
+    assert.equal(JSON.parse(requests[1]).store,false);
+    const stored = await pool.query("SELECT * FROM linked_messages WHERE session_id=$1 AND raw_type='video'",[numberASession]);
+    assert.equal(stored.rowCount,2);
+    assert.ok(stored.rows.every(r=>!r.media_path));
+    assert.ok(!JSON.stringify(stored.rows).includes(clip.toString("base64")));
+    const record = await (await get(wikiUrl)).json();
+    assert.ok(record.items.some((r:{topic:number;text:string})=>r.topic===2 && r.text.includes("HKD 300")));
+    assert.match(JSON.stringify(record),/blue sample/);
+    assert.match(JSON.stringify(record),/red sample/);
+    assert.doesNotMatch(JSON.stringify(record),/4111|fixture-key|media_path/);
+    assert.equal((await (await get("chats?q=blue%20sample")).json()).length,1);
+    assert.equal((await change(false)).status,200);
+    assert.equal(sends,0);
+  } finally {
+    vision.close();
+  }
   const { rows:[turn] } = await pool.query(`
     WITH c AS (INSERT INTO contacts(wa_id) VALUES ($1) RETURNING id),
     cv AS (INSERT INTO conversations(contact_id,business_phone_number_id,channel) SELECT id,$2,'agent' FROM c RETURNING id),
@@ -231,6 +307,10 @@ try {
     RETURNING id,conversation_id,trigger_message_id`,[customer,config.channels.agent!.phoneNumberId,"/archive +"+customer]);
   const context = await humanChannelContext(turn.conversation_id,turn.trigger_message_id,customer);
   assert.match(context!,/confirmed/);
+  assert.match(context!,/blue sample/);
+  assert.match(context!,/red sample/);
+  assert.match(context!,/screen me/);
+  assert.match(context!,/HKD 300/);
   assert.doesNotMatch(context!,/legacy-private/);
   assert.equal(await humanChannelContext(turn.conversation_id,turn.trigger_message_id,other),null);
   const command = {conversationId:turn.conversation_id,triggerMessageId:turn.trigger_message_id,waId:customer,afterId:"0"};
@@ -238,10 +318,27 @@ try {
   await pool.query("INSERT INTO boss_numbers(wa_id,archive_grant) VALUES ($1,gen_random_uuid())",[customer]);
   const allowed = await archiveCommand(turn.id,command);
   assert.ok(allowed && typeof allowed === "object" && allowed.text.includes("confirmed"));
+  await pool.query(`INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body)
+    SELECT $1,'filler-'||i,$2,now()-interval '1 hour','text','Thanks' FROM generate_series(1,40) i`,[numberASession,jid]);
+  await pool.query("UPDATE messages SET text_body=$2 WHERE id=$1",[turn.trigger_message_id,"/wiki +"+customer]);
+  const highlights = await archiveCommand(turn.id,command);
+  assert.ok(highlights && typeof highlights === "object");
+  assert.match(highlights.text,/confirmed/);
+  assert.match(highlights.text,/blue sample/);
+  assert.match(highlights.text,/HKD 300/);
+  assert.doesNotMatch(highlights.text,/legacy-private/);
+  assert.match((await humanChannelContext(turn.conversation_id,turn.trigger_message_id,customer))!,/red sample/);
   await link.disconnect();
   await link.restore();
   assert.equal(attempts,3);
   assert.equal((await (await get("status")).json()).chats,1);
+  const source = "chats/"+chats[0].id+"/messages?message="+rows[0].message_id;
+  assert.equal((await (await get(source)).json()).length,1);
+  assert.equal((await fetch(base+source)).status,401);
+  assert.equal((await get("chats/"+chats[0].id+"/messages?message="+legacyFile.id)).status,404);
+  const matches = await (await get(wikiUrl+"?q=Budget")).json();
+  assert.ok(matches.items.length>0 && matches.items.every((r:{text:string})=>r.text.includes("Budget")));
+  assert.equal((await (await get(wikiUrl+"?q=%25")).json()).items.length,0);
   await pool.query(`
     WITH added AS (
       INSERT INTO linked_chats(session_id,jid,saved_name)
@@ -252,6 +349,7 @@ try {
     SELECT session_id,jid,jid,'2020-01-01','text','fixture' FROM added`, [numberASession]);
   const first = await (await get("chats")).json();
   const second = await (await get("chats?offset=200")).json();
+  assert.equal((await get("chats/"+first[1].id+"/messages?message="+rows[0].message_id)).status,404);
   assert.equal(first.length,200);
   assert.equal(second.length,2);
   assert.equal(new Set([...first,...second].map(row => row.id)).size,202);
@@ -265,6 +363,14 @@ try {
   assert.equal((await (await get(agentList)).json()).length,1);
   assert.deepEqual(await (await get(agentList+"&offset=1")).json(),[]);
   assert.equal((await fetch(base+agentList+"&offset=1")).status,401);
+  await pool.query("UPDATE linked_chats SET title='same-minute' WHERE session_id=$1 AND jid=$2",[numberASession,jid]);
+  await pool.query(`INSERT INTO linked_chats(session_id,jid,title,phone_digits)
+    VALUES ($1,'889977665544@lid','same-minute',$2)`,[numberASession,customer]);
+  await pool.query(`INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body)
+    SELECT $1,'unresolved','889977665544@lid',max(sent_at),'text','Unresolved price marker'
+    FROM linked_messages WHERE session_id=$1 AND chat_jid=$2`,[numberASession,jid]);
+  assert.doesNotMatch((await humanChannelContext(turn.conversation_id,turn.trigger_message_id,customer))!,/Unresolved/);
+  assert.doesNotMatch(JSON.stringify(await (await get(wikiUrl)).json()),/Unresolved/);
   console.log("Number A pairing, read-only intake, isolation, admin and agent authorization passed.");
 } finally {
   await link.disconnect();

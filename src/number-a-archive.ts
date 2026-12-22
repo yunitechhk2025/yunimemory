@@ -1,11 +1,16 @@
 import { config } from "./config.ts";
 import { numberADigits } from "./number-a.ts";
 
+export const linkedContent = `NULLIF(concat_ws(chr(10), NULLIF(
+  CASE WHEN m.raw_type='video' AND m.visual_note IS NOT NULL
+    THEN replace(m.text_body,'[Attachment could not be safely processed]','') ELSE m.text_body END,''),
+  CASE WHEN m.visual_note IS NOT NULL THEN '[AI ' || m.raw_type || ' note] ' || m.visual_note END),'')`;
+
 // Only an exact phone JID can provide customer context. Unresolved LIDs stay in the admin archive.
 export const archiveRows = config.linked ? `
   SELECT s.id AS source_id, c.phone_digits AS contact_wa_id, m.id AS message_id,
          CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS direction,
-         m.raw_type AS type, m.text_body AS content, m.sent_at
+         m.raw_type AS type, ${linkedContent} AS content, m.sent_at
   FROM linked_messages m
   JOIN linked_chats c ON c.session_id=m.session_id AND c.jid=m.chat_jid
   JOIN linked_sessions s ON s.id=c.session_id

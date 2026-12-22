@@ -88,7 +88,7 @@ async function readPage(options: HistoryOptions, after: string, through: string,
        AND ($5 OR m.source IS DISTINCT FROM 'boss-api')
        AND m.source IS DISTINCT FROM 'demo-api'
        AND m.source IS DISTINCT FROM 'archive-api'
-       AND COALESCE(a.content,'') !~* '^[[:space:]]*/archive([[:space:]]|$)'
+       AND COALESCE(a.content,'') !~* '^[[:space:]]*/(archive|wiki)([[:space:]]|$)'
        AND (m.id = $8 OR m.direction <> 'inbound' OR COALESCE(m.text_body, '') !~* '^[[:space:]]*/demo([[:space:]]|$)')
      ORDER BY a.message_id ${descending ? "DESC" : "ASC"} LIMIT $4`,
     [options.conversationId, after, through, PAGE_SIZE, Boolean(options.boss), config.transcribe.maxAttempts,

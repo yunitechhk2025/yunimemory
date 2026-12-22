@@ -99,12 +99,23 @@ When at least three people in the same role flag the same issue, read the sugges
 
 在 **/admin → Learning** 查看最近 30 日的統計。評分由後續訊息推斷，沒有回應不計作滿意。同一身份至少三人反映相同問題後，管理員可審閱建議，用 **Approve default** 套用至該身份的日後回覆。比較套用前後的評分數量和問題次數，必要時用 **Withdraw default** 撤回。評分變化本身不能證明改善原因。
 
+## Customer wiki | 客戶資料頁
+
+Open **Customers → a chat → Customer wiki**. Check needs, quotes, concerns, decisions, follow-ups and attachments. Use **View source** to verify the message, sender and Hong Kong time. Search for a product or keyword to find older evidence. Suggested follow-ups never send messages.
+
+在 **Customers → 客戶對話 → Customer wiki** 查看需求、報價、疑慮、決定、跟進及附件。按 **View source** 核對原訊息、發送者和香港時間。可用產品名稱或關鍵字搜尋舊記錄。跟進建議不會自動發送。
+
+In **Settings → WhatsApp connections**, a separate switch for photos and another for video control whether media goes to configured providers. Photos include existing files. Videos must still be available from WhatsApp. Voice recognition uses **Settings → Voice transcription**. Check the original before relying on a generated note.
+
+在 **Settings → WhatsApp connections** 分別設定是否將相片和影片交由已設定的 AI 服務分析。相片包括已儲存的檔案，影片則要 WhatsApp 仍可提供。語音轉錄在 **Settings → Voice transcription** 設定。使用 AI 筆記前，請先核對原始資料。
+
 ## Number A search | 查閱客服記錄
 
 In **Admin → Settings → Staff & permissions → Boss numbers**, choose **Grant access** beside an existing boss. Use **Revoke access** to stop future searches. Access starts off for everyone and does not require Google.
 
 From the approved WhatsApp account, send a separate text message to Number B (+852 5361 5061). Replace the example number with the customer’s complete phone number including country code, without spaces.
 
+- `/wiki +85251234567` shows dated sales highlights. Add a keyword to narrow the search.
 - `/archive +85251234567` shows up to eight recent Number A messages.
 - `/archive +85251234567 delivery` filters by a literal keyword.
 
@@ -112,4 +123,4 @@ The reply contains short excerpts in Hong Kong time. It cannot send messages fro
 
 管理員可在 **Settings → Staff & permissions → Boss numbers** 為指定老闆選擇 **Grant access** 開通查閱權限，或選擇 **Revoke access** 撤銷。預設關閉，毋須連接 Google。
 
-請用已獲授權的帳號，單獨發送 `/archive +85251234567 送貨` 到 Number B。請換成客戶的完整電話號碼，連國碼、不加空格。可省略關鍵字，最多顯示八則近期訊息摘要，時間為香港時間。只供查閱，不能用 Number A 發送訊息。後台會保留查詢指令，撤銷權限不會收回已發送的 WhatsApp 訊息。
+用已獲授權的帳號，發送 `/wiki +85251234567` 到 Number B 查看銷售重點，可在電話號碼後加關鍵字。要查閱近期訊息，請單獨發送 `/archive +85251234567 送貨` 到 Number B。請換成客戶的完整電話號碼，連國碼、不加空格。可省略關鍵字，最多顯示八則近期訊息摘要，時間為香港時間。只供查閱，不能用 Number A 發送訊息。後台會保留查詢指令，撤銷權限不會收回已發送的 WhatsApp 訊息。

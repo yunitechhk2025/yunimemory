@@ -1,4 +1,4 @@
-import { saveNumberAMedia } from "./number-a-media.ts";
+import { readWikiVideo, saveNumberAMedia } from "./number-a-media.ts";
 import { isNumberADevice, numberADigits, numberASession } from "./number-a.ts";
 import { notifyChats } from "./admin/chat-updates.ts";
 // Read-only WhatsApp companions. Several phones can be linked at once.
@@ -775,6 +775,7 @@ async function foldStoredDuplicates(): Promise<void> {
   );
   let merged = 0;
   for (const row of rows) {
+    if (row.session_id === numberASession) continue;
     if (await foldChat(row.session_id, row.alias_jid, row.canonical_jid)) merged++;
   }
   if (merged) console.log(`linked device: merged ${merged} duplicate chats`);
@@ -801,6 +802,7 @@ async function absorbOldLinks(session: Session): Promise<void> {
 }
 
 async function absorbSession(fromId: string, intoId: string): Promise<number> {
+  if (fromId === numberASession || intoId === numberASession) return 0;
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -1059,6 +1061,11 @@ async function storeMessage(session: Session, msg: WAMessage, source?: WASocket,
   );
   const id = inserted.rows[0]?.id;
   if (id && session.id === numberASession) notifyChats();
+  if (source && current && content?.videoMessage) {
+    void withMediaSlot(() => readWikiVideo(source,msg,chatJid,current))
+      .catch(() => console.error("Number A video analysis unavailable"));
+    return;
+  }
   const media = linkedMedia(content);
   if (source && current && media && (media.kind === "image" || media.kind === "audio")) {
     const claim = await pool.query(

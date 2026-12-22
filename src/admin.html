@@ -129,6 +129,25 @@
   #archivePanel button:disabled, #phoneDetails button:disabled {opacity:.55}
   #threadHead .sub {margin:2px 0}
   .back { display: none; margin-right: 8px; }
+  #wikiButton { float:right; margin-left:10px; font-weight:600; padding:5px 10px; background:#e6f4f1; border-radius:7px; }
+  #wikiDialog { width:min(620px,96vw); padding:0; max-height:90dvh; }
+  #wikiDialog[open] { display:flex; flex-direction:column; }
+  #wikiHead { padding:18px 20px 0; border-bottom:1px solid var(--border); }
+  #wikiHead .toolbar { justify-content:space-between; }
+  #wikiHead h2 { margin:0; font-size:18px; }
+  #wikiName { font-weight:600; overflow-wrap:anywhere; }
+  #wikiHead form { padding:12px 0; border:0; }
+  #wikiBody { padding:14px 20px 22px; overflow:auto; overflow-wrap:anywhere; }
+  #wikiBody details { border-bottom:1px solid var(--border); padding:10px 0; }
+  #wikiBody summary { font-weight:600; }
+  #wikiBody article { margin:10px 0; padding-left:12px; border-left:2px solid #c8dedb; }
+  #wikiBody .sub { margin:0 0 3px; }
+  #wikiBody .hint { background:#edf7f5; padding:12px; border-radius:8px; }
+  #wikiBody .source { white-space:pre-wrap; }
+  #wikiBody img, #wikiBody audio { max-width:100%; max-height:260px; }
+  #wikiSettings label { display:block; margin-top:12px; }
+  #wikiSettings .sub { margin:4px 0 10px 23px; }
+  #wikiSettings .toolbar { flex-wrap:wrap; }
   @media (max-width: 760px) {
     header { flex-direction:column; align-items:stretch; gap:3px; padding:10px 10px 0; }
     header h1 { font-size:16px; margin-left:6px; }
@@ -173,6 +192,17 @@
   <button data-page="usage">Usage</button>
   <button data-page="briefs">Scheduled briefs</button>
 </nav>
+<dialog id="wikiDialog" aria-labelledby="wikiTitle">
+  <div id="wikiHead">
+    <div class="toolbar"><h2 id="wikiTitle">Customer wiki</h2><button id="wikiClose" class="link">Close</button></div>
+    <div id="wikiName"></div>
+    <form id="wikiSearch" class="filters">
+      <input type="search" id="wikiQuery" maxlength="80" aria-label="Search this customer's saved messages" placeholder="Search this customer’s history">
+      <button class="primary">Search</button>
+    </form>
+  </div>
+  <div id="wikiBody" aria-live="polite"></div>
+</dialog>
 <dialog id="phoneDetails" aria-labelledby="detailsTitle">
   <h2 id="detailsTitle">Number A · {{numberADisplay}}</h2>
   <div id="detailState"></div>
@@ -225,6 +255,15 @@
         <p>For conversations with Yuni on WhatsApp.</p>
         <button class="link" data-page="agent">Open agent chats</button>
       </div>
+      <form class="card" hidden id="wikiSettings">
+        <h2>Number A · Customer wiki</h2>
+        <p>Text and screened documents appear automatically. Manage voice notes under Voice transcription.</p>
+        <label><input id="wikiPhotos" type="checkbox" disabled> Read saved and new photos</label>
+        <div class="sub">Sends JPEG, PNG and WebP images up to 5 MiB to enabled chat models. A vision model is required.</div>
+        <label><input id="wikiVideos" type="checkbox" disabled> Read MP4 videos when WhatsApp supplies them</label>
+        <div class="sub">Sends clips up to 16 MiB to Google Gemini and saves screened notes. Number B video questions can also include that customer’s wiki excerpts.</div>
+        <div class="toolbar"><button class="primary" disabled id="wikiSave">Save</button><span id="wikiStatus" role="status"></span></div>
+      </form>
     </div>
   </section>
   <section class="view active" id="chats">
@@ -309,7 +348,7 @@
       <div class="card" style="margin-top:0">
         <h2>Boss numbers</h2>
         <p class="sub">Only these WhatsApp numbers can use Google Drive, Calendar, Gmail drafts, to-dos and meeting notes when they message the agent number. Customers never get them. The agent can draft emails.</p>
-        <p class="sub">Number A search allows a boss to read other customers’ archived chats from Number B. Send /archive followed by the full customer number with country code, then an optional keyword. Google is not required.</p>
+        <p class="sub">Number A search allows a boss to read other customers’ archived chats from Number B. Send /wiki for sales highlights or /archive for messages followed by the full customer number with country code, then an optional keyword. Google is not required.</p>
         <form id="bossForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
           <input id="bossNumber" required placeholder="+852 5123 4567" style="width:200px">
           <input id="bossLabel" placeholder="Name (optional)" style="width:200px">
@@ -595,6 +634,8 @@ function renderMedia(m, staff) {
   } else if (m.media_id) {
     parts.push(el("div", { class: "note" }, "[" + m.media_kind + " — " + m.media_status + "]"));
     if (m.media_error) parts.push(el("div", { class: "err" }, m.media_error));
+  } else if (staff && m.type === "video" && m.media_status !== "analyzed") {
+    parts.push(el("div",{class:"note"},m.media_status === "pending" ? "Reading video…" : "Video · no analysis available"));
   } else if (!m.content) {
     parts.push(el("div", { class: "note" }, "[" + m.type + "]"));
   }
@@ -623,7 +664,7 @@ async function loadMessages(scrollToEnd) {
   if (id !== state.conversationId) return;
 
   if (conv) {
-    const missing = staff && rows.some(m => m.media_id && ["failed","unavailable","preview"].includes(m.media_status));
+    const missing = staff && rows.some(m => m.retry_video || (m.media_id && ["failed","unavailable","preview"].includes(m.media_status)));
     const retry = missing ? el("button",{class:"link",onclick:async event => {
       const button = event.currentTarget;
       button.disabled = true;
@@ -633,6 +674,7 @@ async function loadMessages(scrollToEnd) {
       } catch (error) { alert(error.message); button.disabled = false; }
     }}, "Retry missing media") : null;
     document.getElementById("threadHead").replaceChildren(
+      staff ? el("button",{id:"wikiButton",class:"link",onclick:()=>openWiki(conv)},"Customer wiki") : null,
       el("button", { id: "back", class: "back link", onclick: () => document.getElementById("chats").classList.remove("open") }, "← Back"),
       el("b", {}, contactName(conv)), " ",
       !state.channel ? el("span", { class: "tag " + conv.channel }, conv.retired_human ? "Former Number A" : conv.channel) : null,
@@ -1137,6 +1179,7 @@ async function switchView(page, run) {
   byId("agentNav").hidden = !agentPage;
   byId("settingsNav").hidden = !setting;
   byId("settingsToggle").setAttribute("aria-expanded","false");
+  if (page === "connections" && linked) void loadWikiSettings();
   if (setting) {
     byId("settingsToggle").textContent = setting.textContent;
     if (byId("diagnostics").contains(setting)) byId("diagnostics").open = true;
@@ -1196,6 +1239,107 @@ byId("search").addEventListener("input", () => {
     if (!list.childElementCount) list.textContent = "Could not load chats. Try again.";
   }), 250);
 });
+const wikiDialog = byId("wikiDialog");
+let wikiRequest = 0;
+function openWiki(conv) {
+  if (state.channel !== "human" || conv.id !== state.conversationId) return;
+  byId("wikiName").textContent = [contactName(conv),customerDetails(conv)].filter(Boolean).join(" · ");
+  byId("wikiQuery").value = "";
+  wikiDialog.showModal();
+  void loadWiki();
+}
+byId("wikiClose").onclick = () => wikiDialog.close();
+wikiDialog.onclose = () => {
+  wikiRequest++;
+  byId("wikiBody").replaceChildren();
+  byId("wikiName").textContent = "";
+  byId("wikiQuery").value = "";
+};
+byId("wikiSearch").onsubmit = event => { event.preventDefault(); void loadWiki(); };
+byId("wikiQuery").onsearch = () => { if (!byId("wikiQuery").value) void loadWiki(); };
+
+async function loadWiki() {
+  const id = state.conversationId;
+  const request = ++wikiRequest;
+  const body = byId("wikiBody");
+  const current = () => wikiDialog.open && state.channel === "human" && state.conversationId === id && request === wikiRequest;
+  const q = byId("wikiQuery").value.trim();
+  const base = "number-a/chats/" + id + "/";
+  body.textContent = "Looking up saved messages…";
+  try {
+    const page = await api(base + "wiki?q=" + encodeURIComponent(q));
+    if (!current()) return;
+    body.replaceChildren();
+    body.scrollTop = 0;
+    if (!page.items.length) { body.textContent = "No matching messages."; return; }
+    if (page.suggestion) {
+      const last = page.items[0];
+      body.append(el("div",{class:"hint"},el("div",{class:"sub"},"Last message · "+last.speaker+" · "+last.time+" HKT"),
+        el("b",{},"Suggested follow-up"),el("div",{},page.suggestion)));
+    }
+    body.append(el("p",{class:"sub",style:"margin-top:12px"},"HKT · Topics group matching messages. Check the original before confirming a price or order."));
+    function source(item) {
+      const text = el("div",{},item.text);
+      const view = el("button",{class:"link",onclick:async () => {
+        view.disabled = true;
+        try {
+          const [m] = await api(base + "messages?message=" + item.id);
+          if (!current()) return;
+          text.replaceChildren(...renderMedia(m,true), el("div",{class:"source"},m.content || ""));
+          view.remove();
+        } catch {
+          view.textContent = "Retry source";
+          view.disabled = false;
+        }
+      }},"View source");
+      return el("article",{},el("div",{class:"sub"},item.time+" · "+item.speaker+" · ",view),text);
+    }
+    for (const topic of [...page.sections.keys()].slice(1).concat(0)) {
+      const matches = page.items.filter(item => item.topic === topic);
+      if (!matches.length) continue;
+      const open = topic===0 ? page.items.length===matches.length : topic<=5 || !!q;
+      const [first,...rest] = matches;
+      const older = rest.length && !q && topic!==0
+        ? el("details",{},el("summary",{},"Earlier messages ("+rest.length+")"),rest.map(source))
+        : rest.map(source);
+      body.append(el("details",{open},el("summary",{},page.sections[topic]),source(first),older));
+    }
+  } catch {
+    if (current()) body.textContent = "Could not load this customer’s wiki. Try searching again.";
+  }
+}
+
+const photoSetting = byId("wikiPhotos"), videoSetting = byId("wikiVideos");
+function renderWikiSettings(settings) {
+  photoSetting.checked = settings.image;
+  videoSetting.checked = settings.video;
+  photoSetting.disabled = !settings.photoConfigured && !settings.image;
+  videoSetting.disabled = !settings.videoConfigured && !settings.video;
+  byId("wikiSave").disabled = photoSetting.disabled && videoSetting.disabled;
+  byId("wikiStatus").textContent = [
+    !settings.photoConfigured && "Add a vision model under AI models.",
+    !settings.videoConfigured && "Gemini video is not configured."
+  ].filter(Boolean).join(" ");
+}
+async function loadWikiSettings() {
+  byId("wikiSettings").hidden = false;
+  try { renderWikiSettings(await api("number-a/wiki-settings")); }
+  catch { byId("wikiStatus").textContent = "Settings unavailable."; }
+}
+byId("wikiSettings").onsubmit = async event => {
+  event.preventDefault();
+  const options = {image:photoSetting.checked, video:videoSetting.checked};
+  if ((options.image || options.video) && !confirm("Allow the selected providers to process Number A media from customers and staff? Photo analysis includes saved photos. Provider charges may apply.")) return;
+  try {
+    byId("wikiSave").disabled = true;
+    renderWikiSettings(await post("number-a/wiki-settings", options));
+    byId("wikiStatus").textContent = "Saved.";
+  } catch (error) {
+    byId("wikiStatus").textContent = error.message;
+    byId("wikiSave").disabled = false;
+  }
+};
+
 const dialog = byId("pairDialog");
 const pairButton = byId("pairPhone");
 const unlinkButton = byId("unlinkPhone");

@@ -1,3 +1,5 @@
+import { linkedContent } from "../number-a-archive.ts";
+import { customerWiki } from "../sales-wiki.ts";
 import path from "node:path";
 import { config } from "../config.ts";
 import express from "express";
@@ -6,7 +8,7 @@ import { numberADisplay } from "../number-a.ts";
 import { numberALink } from "../number-a-link.ts";
 import { limit, offset, requireXhr } from "./request.ts";
 
-import { numberAScope as scope, identity, storedFile, previewPath } from "../number-a-media.ts";
+import { numberAScope as scope, identity, storedFile, previewPath, retryableVideo, visualSettings, setVisualSettings } from "../number-a-media.ts";
 
 export const router = express.Router();
 
@@ -45,6 +47,20 @@ router.get("/status", async (_req, res) => {
   res.json({ ...numberALink.status(), ...stats });
 });
 
+router.get("/wiki-settings", async (_req,res) => res.json(await visualSettings()));
+
+router.post("/wiki-settings", express.json({limit:"1kb"}), async (req,res) => {
+  if (!requireXhr(req,res)) return;
+  const {image,video} = req.body ?? {};
+  if (typeof image !== "boolean" || typeof video !== "boolean") return res.sendStatus(400);
+  const status = await visualSettings();
+  if ((image && !status.image && !status.photoConfigured) || (video && !status.video && !status.videoConfigured)) {
+    return res.status(409).json({error:"Configure the corresponding model before enabling media analysis."});
+  }
+  await setVisualSettings(image,video);
+  res.json(await visualSettings());
+});
+
 router.post("/names", async (req,res) => {
   if (!requireXhr(req,res)) return;
   const status = await numberALink.refreshNames();
@@ -76,10 +92,10 @@ router.get("/chats", async (req, res) => {
     `WITH matches AS (
        SELECT c.id, c.phone_digits AS wa_id, coalesce(c.verified_name,c.notify_name,c.saved_name) AS profile_name,
               c.saved_name, c.notify_name,
-              m.sent_at AS last_message_at, m.text_body AS last_content, m.raw_type AS last_type,
+              m.sent_at AS last_message_at, ${linkedContent} AS last_content, m.raw_type AS last_type,
               CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS last_direction,
               row_number() OVER w AS pos, count(*) OVER (PARTITION BY c.id)::int AS message_count,
-              bool_or(strpos(lower(m.text_body),lower($3))>0) OVER (PARTITION BY c.id) AS found
+              bool_or(strpos(lower(${linkedContent}),lower($3))>0) OVER (PARTITION BY c.id) AS found
        ${scope}
        WINDOW w AS (PARTITION BY c.id ORDER BY m.sent_at DESC,m.id DESC)
      )
@@ -91,19 +107,30 @@ router.get("/chats", async (req, res) => {
   res.json(rows);
 });
 
+router.get("/chats/:id/wiki", async (req,res) => {
+  if (!/^[1-9]\d{0,17}$/.test(req.params.id)) return res.sendStatus(400);
+  const search = typeof req.query.q === "string" ? req.query.q.trim() : "";
+  if (search.length > 80) return res.sendStatus(400);
+  const wiki = await customerWiki({ kind:"admin", chat:req.params.id, search });
+  if (!wiki.items.length && !search) return res.sendStatus(404);
+  res.json(wiki);
+});
+
 router.get("/chats/:id/messages", async (req, res) => {
   if (!/^[1-9]\d{0,17}$/.test(req.params.id)) return res.sendStatus(400);
+  const message = req.query.message;
+  if (message !== undefined && (typeof message !== "string" || !/^[1-9]\d{0,17}$/.test(message))) return res.sendStatus(400);
   const { rows } = await pool.query(
-    `SELECT m.id AS message_id, m.sent_at, m.text_body AS content, m.raw_type AS type,
+    `SELECT m.id AS message_id, m.sent_at, ${linkedContent} AS content, m.raw_type AS type,
             CASE WHEN m.raw_type IN ('audio','image') THEN m.id END AS media_id,
-            m.raw_type AS media_kind, m.media_mime, m.media_error,
+            m.raw_type AS media_kind, m.media_mime, m.media_error, ${retryableVideo} AS retry_video,
             CASE WHEN m.media_state='pending' AND m.media_attempt_at<now()-interval '5 minutes' THEN 'failed'
                  ELSE coalesce(m.media_state,'unavailable') END AS media_status,
             m.transcript_error AS transcribe_error,
             CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS direction,
             CASE WHEN m.from_me THEN 'staff' ELSE 'customer' END AS sender_type
-     ${scope} AND c.id=$3 ORDER BY m.sent_at DESC,m.id DESC LIMIT $4`,
-    [...identity, req.params.id, limit(req.query.limit, 500, 5000)]);
+     ${scope} AND c.id=$3 AND ($5::bigint IS NULL OR m.id=$5) ORDER BY m.sent_at DESC,m.id DESC LIMIT $4`,
+    [...identity, req.params.id, limit(req.query.limit, 500, 5000),message ?? null]);
   if (!rows.length) return res.sendStatus(404);
   res.json(rows.reverse());
 });
