@@ -1,3 +1,4 @@
+import { transcribeNumberA } from "./number-a-media.ts";
 // Background loop: normalize new webhook events (agent-number messages are
 // acked as soon as they are stored), keep the typing indicator up, handle
 // media, reply, then send a due boss brief. Briefs stay in
@@ -12,7 +13,7 @@ import { sendDueBriefs } from "./briefs.ts";
 import { config, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 import { ingestPendingEvents } from "./ingest.ts";
-import { canScreenMedia, MAX_LOCAL_MEDIA_BYTES, screenMedia, unavailableMediaMessage } from "./local-media.ts";
+import { canScreenMedia, MAX_LOCAL_MEDIA_BYTES, MAX_STORED_MEDIA_BYTES, screenMedia, unavailableMediaMessage } from "./local-media.ts";
 import { transcribeAudio, transcriptionEnabled } from "./transcribe.ts";
 import { videoApiKey } from "./integrations/gemini-video.ts";
 import { downloadMedia } from "./integrations/whatsapp.ts";
@@ -39,8 +40,6 @@ const EXTENSIONS: Record<string, string> = {
 function baseMime(mime: string | null | undefined): string {
   return (mime ?? "").split(";")[0].trim().toLowerCase();
 }
-
-const MAX_STORED_MEDIA_BYTES = 25 * 1024 * 1024;
 
 async function screenPendingMedia(): Promise<void> {
   const { rows } = await pool.query(
@@ -109,8 +108,14 @@ async function screenPendingMedia(): Promise<void> {
   }
 }
 
+let transcribingLinked = false;
 async function transcribePendingAudio(): Promise<void> {
   if (!(await transcriptionEnabled())) return;
+  if (config.linked && !transcribingLinked) {
+    transcribingLinked = true;
+    void transcribeNumberA().catch(() => console.error("Number A transcription unavailable"))
+      .finally(() => { transcribingLinked = false; });
+  }
 
   const { rows } = await pool.query(
     `SELECT md.id, md.storage_path, md.mime_type, md.transcribe_attempts FROM media md

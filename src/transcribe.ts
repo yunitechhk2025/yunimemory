@@ -1,3 +1,4 @@
+import { numberASession } from "./number-a.ts";
 // Speech-to-text target. An enabled Gemini route is used first. A row in
 // transcribe_config (or env TRANSCRIBE_*) is the Whisper-compatible fallback.
 import { spawn } from "node:child_process";
@@ -173,6 +174,9 @@ export async function saveTranscribeConfig(input: {
     [baseUrl, model, apiKey, input.enabled],
   );
   if (input.enabled) {
+    if (config.linked) await pool.query(
+      "UPDATE linked_messages SET transcript_attempts=0, transcript_error=NULL WHERE session_id=$1 AND raw_type='audio' AND transcript IS NULL",
+      [numberASession]);
     await pool.query(
       `UPDATE media md
        SET transcribe_attempts = 0, transcribe_error = NULL

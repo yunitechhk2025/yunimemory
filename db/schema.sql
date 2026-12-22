@@ -330,6 +330,11 @@ CREATE TABLE IF NOT EXISTS linked_messages (
   created_at        timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS session_id text NOT NULL DEFAULT 'legacy';
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS media_mime text;
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS media_state text;
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS media_error text;
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS media_attempt_at timestamptz;
+ALTER TABLE linked_messages ADD COLUMN IF NOT EXISTS transcript_attempts int NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS linked_messages_chat_idx ON linked_messages (chat_jid, sent_at);
 CREATE INDEX IF NOT EXISTS linked_messages_sent_idx ON linked_messages (sent_at DESC);
 CREATE INDEX IF NOT EXISTS linked_messages_session_chat_idx ON linked_messages (session_id, chat_jid, sent_at);

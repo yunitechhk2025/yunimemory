@@ -1,3 +1,4 @@
+import { saveNumberAMedia } from "./number-a-media.ts";
 import { isNumberADevice, numberADigits, numberASession } from "./number-a.ts";
 import { notifyChats } from "./admin/chat-updates.ts";
 // Read-only WhatsApp companions. Several phones can be linked at once.
@@ -1018,7 +1019,7 @@ function rememberContact(session: Session, contact: Partial<Contact>): void {
   }).catch((err) => logLinked(session.id, err));
 }
 
-async function storeMessage(session: Session, msg: WAMessage, source?: WASocket): Promise<void> {
+async function storeMessage(session: Session, msg: WAMessage, source?: WASocket, current?: () => boolean): Promise<void> {
   const waId = msg.key.id;
   const rawJid = msg.key.remoteJid;
   const download = waId && !source ? takeDownload(session.id, waId) : undefined;
@@ -1046,6 +1047,7 @@ async function storeMessage(session: Session, msg: WAMessage, source?: WASocket)
     phoneDigits: phoneFromJid(chatJid),
   });
 
+  if (current && !current()) return;
   const inserted = await pool.query(
     `INSERT INTO linked_messages
        (session_id, wa_message_id, chat_jid, sender_jid, sender_name, sent_at, text_body, raw_type, from_me)
@@ -1057,8 +1059,20 @@ async function storeMessage(session: Session, msg: WAMessage, source?: WASocket)
   const id = inserted.rows[0]?.id;
   if (id && session.id === numberASession) notifyChats();
   const media = linkedMedia(content);
+  if (source && current && media && (media.kind === "image" || media.kind === "audio")) {
+    const claim = await pool.query(
+      `UPDATE linked_messages m SET media_state='pending', media_attempt_at=now(), media_error=NULL
+       FROM linked_sessions s WHERE s.id=m.session_id AND s.phone=$1 AND m.session_id=$2
+         AND m.wa_message_id=$3 AND m.chat_jid=$4 AND m.from_me=$5 AND m.raw_type=$6
+         AND m.media_path IS NULL AND (m.media_attempt_at IS NULL OR (m.media_state IN ('failed','preview') AND m.media_attempt_at<now()-interval '1 minute') OR m.media_attempt_at<now()-interval '5 minutes')
+       RETURNING m.id`, [numberADigits,numberASession,waId,chatJid,fromMe,media.kind]);
+    const target = claim.rows[0]?.id;
+    if (target) void withMediaSlot(() => saveNumberAMedia(source,msg,target,media.kind,textOf(content),current))
+      .catch(() => console.error("Number A media storage unavailable"));
+    return;
+  }
   if (id && media) {
-    const result = source && (canScreenMedia(media.kind) || media.kind === "audio")
+    const result = source && canScreenMedia(media.kind)
       ? withMediaSlot(() => readLinkedMedia(source, session.id, msg, media))
       : download ?? Promise.resolve(unavailableMediaMessage(media.kind));
     void result.then(async (screened) => {
@@ -2481,6 +2495,19 @@ export async function linkedDeviceView(query?: string | null, sessionFilter?: st
   };
 }
 
+function excludedMedia(body: WAMessageContent): boolean {
+  for (let depth=0; depth<=5; depth++) {
+    if (body.viewOnceMessage || body.viewOnceMessageV2 || body.viewOnceMessageV2Extension ||
+        body.groupStatusMessage || body.groupStatusMessageV2 || body.imageMessage?.viewOnce ||
+        body.videoMessage?.viewOnce || body.audioMessage?.viewOnce) return true;
+    const inner = body.ephemeralMessage || body.documentWithCaptionMessage || body.editedMessage ||
+      body.associatedChildMessage || body.pollCreationOptionImageMessage;
+    if (!inner?.message) return false;
+    body = inner.message;
+  }
+  return true;
+}
+
 export function numberARecorder(sock: WASocket, current: () => boolean, onError: () => void) {
   const session = createSession(numberASession);
   session.live = sock;
@@ -2520,12 +2547,9 @@ export function numberARecorder(sock: WASocket, current: () => boolean, onError:
           if (!key?.id || !direct(key.remoteJid) || !msg.message || typeof key.fromMe !== "boolean") continue;
           if (key.remoteJidAlt && !direct(key.remoteJidAlt)) continue;
           if (msg.broadcast || msg.key.participant || msg.participant) continue;
-          const body = msg.message.ephemeralMessage?.message ?? msg.message;
-          if (body.viewOnceMessage || body.viewOnceMessageV2 || body.viewOnceMessageV2Extension ||
-              body.groupStatusMessage || body.groupStatusMessageV2 || body.imageMessage?.viewOnce ||
-              body.videoMessage?.viewOnce || body.audioMessage?.viewOnce) continue;
+          if (excludedMedia(msg.message)) continue;
           try {
-            await storeMessage(session, msg, sock);
+            await storeMessage(session, msg, sock, verified);
           } catch {
             onError();
           }

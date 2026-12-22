@@ -1,19 +1,47 @@
+import path from "node:path";
+import { config } from "../config.ts";
 import express from "express";
 import { pool } from "../db.ts";
-import { numberADigits, numberADisplay, numberASession } from "../number-a.ts";
+import { numberADisplay } from "../number-a.ts";
 import { numberALink } from "../number-a-link.ts";
 import { limit, requireXhr } from "./request.ts";
 
+import { numberAScope as scope, identity, storedFile, previewPath } from "../number-a-media.ts";
+
 export const router = express.Router();
-const scope = `
-  FROM linked_chats c JOIN linked_sessions s ON s.id=c.session_id
-  JOIN linked_messages m ON m.session_id=c.session_id AND m.chat_jid=c.jid
-  WHERE s.id=$1 AND s.phone=$2 AND NOT c.is_group`;
-const identity = [numberASession, numberADigits];
+
+router.post("/chats/:id/recover", async (req,res) => {
+  if (!requireXhr(req,res)) return;
+  if (!/^[1-9]\d{0,17}$/.test(req.params.id)) return res.sendStatus(400);
+  const status = await numberALink.recover(req.params.id);
+  if (status === 202) return res.status(status).json({requested:true});
+  res.status(status).json({error:status === 409 ? "Connect Number A first." : status === 429
+    ? "Wait a minute before requesting this chat again." : status === 404
+    ? "No files available to retry." : "The phone could not be reached."});
+});
+
+router.get("/media/:id", async (req,res) => {
+  if (!/^[1-9]\d{0,17}$/.test(req.params.id)) return res.sendStatus(400);
+  const {rows:[row]} = await pool.query(
+    `SELECT m.id,m.media_mime,m.raw_type,m.media_path,m.media_state ${scope}
+     AND m.id=$3 AND m.media_state IN ('stored','preview') AND m.raw_type IN ('audio','image')`,
+    [...identity,req.params.id]);
+  const preview = row?.media_state === "preview" && row.raw_type === "image";
+  const file = preview ? path.resolve(config.mediaDir,previewPath(row.id)) : row && storedFile(row);
+  if (!file) return res.sendStatus(404);
+  res.set({"Content-Type":preview ? "image/jpeg" : row.media_mime,"X-Content-Type-Options":"nosniff","Cross-Origin-Resource-Policy":"same-origin"});
+  res.sendFile(file,{cacheControl:false}, error => {
+    if (error && !res.headersSent) res.sendStatus(404);
+  });
+});
 
 router.get("/status", async (_req, res) => {
   const { rows: [stats] } = await pool.query(
-    `SELECT count(DISTINCT c.id)::int AS chats, max(m.created_at) AS last_saved ${scope}`, identity);
+    `SELECT count(DISTINCT c.id)::int AS chats, max(m.created_at) AS last_saved,
+            count(*) FILTER (WHERE m.media_state='stored')::int AS saved_media,
+            count(*) FILTER (WHERE m.media_state='preview')::int AS previews,
+            count(*) FILTER (WHERE m.raw_type IN ('audio','image'))::int AS total_media
+     ${scope}`, identity);
   res.json({ ...numberALink.status(), ...stats });
 });
 
@@ -57,6 +85,11 @@ router.get("/chats/:id/messages", async (req, res) => {
   if (!/^[1-9]\d{0,17}$/.test(req.params.id)) return res.sendStatus(400);
   const { rows } = await pool.query(
     `SELECT m.id AS message_id, m.sent_at, m.text_body AS content, m.raw_type AS type,
+            CASE WHEN m.raw_type IN ('audio','image') THEN m.id END AS media_id,
+            m.raw_type AS media_kind, m.media_mime, m.media_error,
+            CASE WHEN m.media_state='pending' AND m.media_attempt_at<now()-interval '5 minutes' THEN 'failed'
+                 ELSE coalesce(m.media_state,'unavailable') END AS media_status,
+            m.transcript_error AS transcribe_error,
             CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS direction,
             CASE WHEN m.from_me THEN 'staff' ELSE 'customer' END AS sender_type
      ${scope} AND c.id=$3 ORDER BY m.sent_at DESC,m.id DESC LIMIT $4`,

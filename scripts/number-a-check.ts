@@ -1,3 +1,8 @@
+import { createServer } from "node:http";
+import { MAX_STORED_MEDIA_BYTES } from "../src/local-media.ts";
+import { transcribeNumberA } from "../src/number-a-media.ts";
+import { saveTranscribeConfig } from "../src/transcribe.ts";
+import { Readable } from "node:stream";
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { access } from "node:fs/promises";
@@ -20,6 +25,10 @@ assert.equal(config.channels.human, undefined);
 assert.equal(businessChannel("former"), null);
 assert.equal(businessChannel(numberASession), null);
 await applySchema();
+const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+const audio = Buffer.from("T2dnUwACAAAAAAAAAAC1NWy2AAAAAApQJvIBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAALU1bLYBAAAAWR62KQE/T3B1c1RhZ3MNAAAATGF2ZjU4Ljc2LjEwMAEAAAAeAAAAZW5jb2Rlcj1MYXZjNTguMTM0LjEwMCBsaWJvcHVzT2dnUwAEeAwAAAAAAAC1NWy2AgAAAJg9In8EAwMDA/j//vj//vj//vj//g==","base64");
+const mp4Audio = Buffer.from("AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAAhmcmVlAAAAMm1kYXTeBABMYXZjNTguMTM0LjEwMAACMEAOARggBwEYIAcBGCAHARggBwEYIAcAAAMnbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAAGQAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAlF0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAAGQAAAAAAAAAAAAAAAEBAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAABkAAAEAAABAAAAAAHJbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAC7gAAAEsBVxAAAAAAALWhkbHIAAAAAAAAAAHNvdW4AAAAAAAAAAAAAAABTb3VuZEhhbmRsZXIAAAABdG1pbmYAAAAQc21oZAAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABOHN0YmwAAAB+c3RzZAAAAAAAAAABAAAAbm1wNGEAAAAAAAAAAQAAAAAAAAAAAAIAEAAAAAC7gAAAAAAANmVzZHMAAAAAA4CAgCUAAQAEgICAF0AVAAAAAAENiAAACtEFgICABRGIVuUABoCAgAECAAAAFGJ0cnQAAAAAAAENiAAACtEAAAAgc3R0cwAAAAAAAAACAAAABQAABAAAAAABAAACwAAAABxzdHNjAAAAAAAAAAEAAAABAAAABgAAAAEAAAAsc3RzegAAAAAAAAAAAAAABgAAABYAAAAEAAAABAAAAAQAAAAEAAAABAAAABRzdGNvAAAAAAAAAAEAAAAsAAAAGnNncGQBAAAAcm9sbAAAAAIAAAAB//8AAAAcc2JncAAAAAByb2xsAAAAAQAAAAYAAAABAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY1OC43Ni4xMDA=","base64");
+let historyRequests = 0, refreshes = 0;
 let attempts = 0, downloads = 0, sends = 0;
 let events: EventEmitter;
 let sock: WASocket;
@@ -31,7 +40,21 @@ const link = createNumberALink(options => {
   sock = {
     ev, get user() { return options.auth.creds.me; },
     async connect() {}, async end() {}, async logout() {},
-    async sendMessage() { sends++; }, async downloadMediaMessage() { downloads++; throw new Error("unavailable"); },
+    async fetchMessageHistory() { historyRequests++; },
+    async requestPlaceholderResend() { historyRequests++; },
+    async updateMediaMessage(msg: typeof inbound) { refreshes++; return msg; },
+    async sendMessage() { sends++; },
+    async downloadMediaMessage(msg: typeof inbound) {
+      downloads++;
+      if (msg.key.id === "aac") return Readable.from([Buffer.from("//FMQAO//N4EAExhdmM1OC4xMzQuMTAwAAIwQA7/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH","base64")]);
+      if (msg.key.id === "mp4-audio") return Readable.from([mp4Audio]);
+      if (msg.key.id === "max") return Readable.from([picture,Buffer.alloc(MAX_STORED_MEDIA_BYTES-picture.length)]);
+      if (msg.key.id === "excess") return Readable.from([picture,Buffer.alloc(MAX_STORED_MEDIA_BYTES-picture.length+1)]);
+      if (msg.key.id === "img" && !refreshes) throw {output:{statusCode:410}};
+      if (msg.key.id === "img") return Readable.from([picture]);
+      if (msg.key.id === "voice") return Readable.from([audio]);
+      throw new Error("unavailable");
+    },
   } as unknown as WASocket;
   return sock;
 });
@@ -57,7 +80,7 @@ try {
   const base = "http://127.0.0.1:" + address.port + "/admin/api/number-a/";
   const auth = { Authorization:"Basic " + Buffer.from("test:fixture-admin").toString("base64") };
   const get = (url: string) => fetch(base + url, { headers:auth });
-  for (const [name,method] of [["status","GET"],["chats","GET"],["chats/1/messages","GET"],["pair","POST"],["code","POST"],["link","DELETE"]]) {
+  for (const [name,method] of [["status","GET"],["chats","GET"],["chats/1/messages","GET"],["chats/1/recover","POST"],["pair","POST"],["code","POST"],["link","DELETE"]]) {
     assert.equal((await fetch(base + name,{method})).status,401);
     if (method !== "GET") assert.equal((await fetch(base + name,{headers:auth,method})).status,403);
   }
@@ -109,6 +132,82 @@ try {
   await waitFor(async () => (await pool.query("SELECT 1 FROM linked_messages WHERE session_id=$1 AND wa_message_id='doc' AND text_body IS NOT NULL",[numberASession])).rowCount === 1);
   assert.equal(downloads,1);
 
+  const img = {...inbound,key:{...inbound.key,id:"img"},message:{imageMessage:{caption:"photo 4111 1111 1111 1111",mimetype:"image/jpeg"}}};
+  const voice = {...inbound,key:{...inbound.key,id:"voice",fromMe:true},message:{audioMessage:{mimetype:"audio/ogg; codecs=opus"}}};
+  await pool.query("INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body) VALUES ($1,'img',$2,now(),'image','[Picture unavailable]')",[numberASession,jid]);
+  assert.equal(await link.recover(legacy.id),404);
+  assert.equal(await link.recover(chats[0].id),202);
+  assert.equal(await link.recover(chats[0].id),429);
+  assert.equal(historyRequests,1);
+  events!.emit("messaging-history.set",{messages:[img,voice]});
+  events!.emit("messages.upsert",{messages:[img,voice,
+    {...img,key:{...img.key,id:"private"},message:{ephemeralMessage:{message:{editedMessage:{message:{viewOnceMessageV2:{message:img.message}}}}}}}]});
+  const list = async () => (await get("chats/"+chats[0].id+"/messages")).json();
+  await waitFor(async () => (await list()).filter((m:{media_status:string}) => m.media_status==="stored").length === 2);
+  const files = await list();
+  assert.equal(files.length,5);
+  assert.doesNotMatch(JSON.stringify(files),/4111|Picture unavailable|media_path|mediaKey/);
+  assert.equal(downloads,4);
+  assert.equal(refreshes,1);
+  for (const [kind, bytes, mime] of [["image",picture,"image/png"],["audio",audio,"audio/ogg"]] as const) {
+    const row = files.find((r:{type:string}) => r.type===kind);
+    assert.equal(row.media_kind,kind);
+    assert.ok(row.media_id);
+    const url = "media/"+row.media_id;
+    assert.equal((await fetch(base+url)).status,401);
+    const file = await get(url);
+    assert.equal(file.status,200);
+    assert.equal(file.headers.get("content-type"),mime);
+    assert.equal(file.headers.get("x-content-type-options"),"nosniff");
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()),bytes);
+    const part = await fetch(base+url,{headers:{...auth,Range:"bytes=0-3"}});
+    assert.equal(part.status,206);
+    assert.deepEqual(Buffer.from(await part.arrayBuffer()),bytes.subarray(0,4));
+    if (kind === "image") assert.match(row.content,/photo/);
+  }
+  const legacyFile = (await pool.query("UPDATE linked_messages SET media_path=(SELECT media_path FROM linked_messages WHERE session_id=$1 AND wa_message_id='img') WHERE session_id='legacy' AND wa_message_id='one' RETURNING id",[numberASession])).rows[0];
+  assert.equal((await get("media/"+legacyFile.id)).status,404);
+  let fail = true;
+  const speech = createServer((req,res) => {
+    req.resume();
+    res.writeHead(fail ? 503 : 200,{"Content-Type":"application/json"});
+    res.end(JSON.stringify({text:"screen me 4111 1111 1111 1111"}));
+  }).listen(0,"127.0.0.1");
+  try {
+    await once(speech,"listening");
+    const local = speech.address();
+    assert(local && typeof local !== "string");
+    await saveTranscribeConfig({enabled:true, model:"fixture", apiKey:"fixture",baseUrl:"http://127.0.0.1:"+local.port});
+    await transcribeNumberA();
+    const voiceFile = files.find((m:{type:string}) => m.type==="audio");
+    assert.equal((await get("media/"+voiceFile.media_id)).status,200);
+    assert.match(JSON.stringify(await list()),/Transcription failed/);
+    fail=false;
+    await transcribeNumberA();
+    const saved = JSON.stringify(await list());
+    assert.match(saved,/screen me/);
+    assert.doesNotMatch(saved,/4111|Transcription failed/);
+  } finally {
+    speech.close();
+  }
+  const thumbnail = Buffer.from("/9j/4AAQSkZJRgABAgAAAQABAAD//gARTGF2YzU4LjEzNC4xMDAA/9sAQwAIBAQEBAQFBQUFBQUGBgYGBgYGBgYGBgYGBwcHCAgIBwcHBgYHBwgICAgJCQkICAgICQkKCgoMDAsLDg4OEREU/8QASgABAAAAAAAAAAAAAAAAAAAAAAEBAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIABAAEAMBIgACEQADEQD/2gAMAwEAAhEDEQA/AAAP/9k=","base64");
+  events!.emit("messages.upsert",{messages:[
+    {...img,key:{...img.key,id:"thumb"},message:{imageMessage:{jpegThumbnail:thumbnail}}},
+    {...img,key:{...img.key,id:"max"}},
+    {...img,key:{...img.key,id:"excess"}},
+  ]});
+  await waitFor(async () => (await list()).filter((r:{media_status:string}) =>
+    ["preview","stored","failed"].includes(r.media_status)).length===5);
+  const after = await list();
+  const preview = after.find((m:{media_status:string})=>m.media_status==="preview");
+  assert.deepEqual(Buffer.from(await (await get("media/"+preview.media_id)).arrayBuffer()),thumbnail);
+  const tooLarge = after.find((m:{media_status:string})=>m.media_status==="failed");
+  assert.equal((await get("media/"+tooLarge.media_id)).status,404);
+  assert.equal(after.filter((m:{media_status:string}) => m.media_status==="stored").length,3);
+  events!.emit("messages.upsert",{messages:[{...voice,key:{...voice.key,id:"mp4-audio"},message:{audioMessage:{mimetype:"audio/mp4"}}}]});
+  await waitFor(async () => (await list()).some((m:{media_mime:string}) => m.media_mime==="audio/mp4"));
+  events!.emit("messages.upsert",{messages:[{...voice,key:{...voice.key,id:"aac"},message:{audioMessage:{mimetype:"audio/aac"}}}]});
+  await waitFor(async () => (await list()).filter((m:{media_mime:string})=>m.media_mime==="audio/ogg").length===2);
   const { rows:[turn] } = await pool.query(`
     WITH c AS (INSERT INTO contacts(wa_id) VALUES ($1) RETURNING id),
     cv AS (INSERT INTO conversations(contact_id,business_phone_number_id,channel) SELECT id,$2,'agent' FROM c RETURNING id),

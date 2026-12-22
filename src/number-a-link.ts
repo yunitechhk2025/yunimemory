@@ -1,3 +1,5 @@
+import { pool } from "./db.ts";
+import { numberAScope, identity } from "./number-a-media.ts";
 import { access, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import makeWASocket, { Browsers, DisconnectReason, proto, useMultiFileAuthState, type WASocket } from "@whiskeysockets/baileys";
@@ -117,7 +119,44 @@ export function createNumberALink(connect = makeWASocket) {
     void sock.connect().catch(() => event(() => closed()));
   }
 
+  const requested = new Map<string,number>();
+  async function recover(chatId: string) {
+    const sock = socket;
+    if (!sock || phase !== "connected" || !isNumberADevice(sock.user?.id)) return 409;
+    const {rows:[anchor]} = await pool.query(
+      `WITH records AS (
+         SELECT m.raw_type,m.media_path,m.media_state,m.media_attempt_at,m.chat_jid,m.wa_message_id,m.from_me,m.sent_at,row_number() OVER (ORDER BY m.sent_at DESC,m.id DESC) AS pos
+         ${numberAScope} AND c.id=$3
+       ), missing AS (
+         SELECT coalesce(min(pos) FILTER (WHERE media_attempt_at IS NULL),min(pos)) AS first_pos,
+                coalesce(max(pos) FILTER (WHERE media_attempt_at IS NULL),max(pos)) AS last_pos FROM records
+         WHERE raw_type IN ('image','audio') AND media_path IS NULL
+           AND (media_attempt_at IS NULL OR (media_state IN ('failed','preview') AND media_attempt_at<now()-interval '1 minute') OR media_attempt_at<now()-interval '5 minutes')
+       )
+       SELECT r.chat_jid,r.wa_message_id,r.from_me,extract(epoch FROM r.sent_at)*1000 AS stamp,
+              first_pos=1 AS latest,least(300,last_pos-r.pos) AS count
+       FROM records r,missing WHERE first_pos IS NOT NULL AND r.pos=greatest(1,first_pos-1)`,
+      [...identity,chatId]);
+    if (!anchor || !/^[1-9]\d{5,19}@(s\.whatsapp\.net|lid)$/.test(anchor.chat_jid) || isNumberADevice(anchor.chat_jid)) return 404;
+    if (socket !== sock || phase !== "connected" || !isNumberADevice(sock.user?.id)) return 409;
+    if ((requested.get(chatId) ?? 0) > Date.now()-60000) return 429;
+    requested.set(chatId, Date.now());
+    try {
+      const key = {remoteJid:anchor.chat_jid, id:anchor.wa_message_id, fromMe:anchor.from_me};
+      if (Number(anchor.count)>0) {
+        await sock.fetchMessageHistory(Number(anchor.count),key,Math.round(Number(anchor.stamp)));
+      }
+      if (anchor.latest && socket === sock && isNumberADevice(sock.user?.id)) {
+        await sock.requestPlaceholderResend(key);
+      }
+      return 202;
+    } catch {
+      return 502;
+    }
+  }
+
   return {
+    recover,
     status: () => ({ phase, warning }),
     code: () => phase === "qr" ? qr : undefined,
     restore: () => serialize(async () => {

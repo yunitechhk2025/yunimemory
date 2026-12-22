@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { looksLikeSensitiveDocument, SENSITIVE_ATTACHMENT, UNSCREENED_ATTACHMENT } from "./sensitive.ts";
 
+export const MAX_STORED_MEDIA_BYTES = 25 * 1024 * 1024;
 export const MAX_LOCAL_MEDIA_BYTES = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 32 * 1024;
 export function canScreenMedia(kind: string): boolean {

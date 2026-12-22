@@ -430,15 +430,20 @@ function senderLabel(m) {
   return "Business";
 }
 
-function renderMedia(m) {
+function renderMedia(m, staff) {
   const parts = [];
-  const src = m.media_id ? location.origin + "/admin/media/" + m.media_id : null;
+  const src = m.media_id ? location.origin + (staff ? "/admin/api/number-a/media/" : "/admin/media/") + m.media_id : null;
   if (m.media_id && m.media_status === "stored") {
     if (m.media_kind === "image" || m.media_kind === "sticker") parts.push(el("a", { href: src, target: "_blank" }, el("img", { src, loading: "lazy", alt: m.media_kind })));
     else if (m.media_kind === "audio") parts.push(el("audio", { src, controls: true, preload: "none" }));
     else if (m.media_kind === "video") parts.push(el("video", { src, controls: true, preload: "none" }));
     else parts.push(el("a", { href: src, target: "_blank" }, "📎 Open " + (m.media_kind || "file")));
     if (m.media_kind === "audio" && m.transcribe_error && m.content_source !== "transcript") parts.push(el("div", { class: "err" }, m.transcribe_error));
+  } else if (staff && m.media_status === "preview" && src) {
+    parts.push(el("img", {src,loading:"lazy",alt:"Photo preview"}), el("div",{class:"note"},"Preview only · original unavailable"));
+  } else if (staff && m.media_id) {
+    const label = m.media_kind === "image" ? "Photo" : "Voice note";
+    parts.push(el("div", {class:"note"}, label + " · " + (m.media_status === "pending" ? "Downloading…" : m.media_error || "Unavailable on this device")));
   } else if (m.media_id) {
     parts.push(el("div", { class: "note" }, "[" + m.media_kind + " — " + m.media_status + "]"));
     if (m.media_error) parts.push(el("div", { class: "err" }, m.media_error));
@@ -470,6 +475,15 @@ async function loadMessages(scrollToEnd) {
   if (id !== state.conversationId) return;
 
   if (conv) {
+    const missing = staff && rows.some(m => m.media_id && ["failed","unavailable","preview"].includes(m.media_status));
+    const retry = missing ? el("button",{class:"link",onclick:async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await post("number-a/chats/" + id + "/recover");
+        button.textContent = "Requested from phone";
+      } catch (error) { alert(error.message); button.disabled = false; }
+    }}, "Retry missing media") : null;
     document.getElementById("threadHead").replaceChildren(
       el("button", { id: "back", class: "back link", onclick: () => document.getElementById("chats").classList.remove("open") }, "← Back"),
       el("b", {}, contactName(conv)), " ",
@@ -478,13 +492,15 @@ async function loadMessages(scrollToEnd) {
         conv.wa_id ? "+" + conv.wa_id : "Phone number unavailable",
         conv.business_display_number ? " · to " + conv.business_display_number : "",
         " · " + conv.message_count + " messages"),
+      retry,
       ...(conv.channel === "human" ? [el("div", { class: "sub" }, conv.retired_human
         ? "Archived conversation from a former Number A." : "Reply directly in WhatsApp on Number A.")] : []),
     );
   }
 
-  const signature = id + ":" + JSON.stringify(rows.map((m) => [m.message_id, m.content, m.media_status, m.delivery_status, m.transcribe_error]));
-  if (!scrollToEnd && signature === state.signature) return;
+  const signature = id + ":" + JSON.stringify(rows.map((m) => [m.message_id, m.content, m.media_status, m.media_error, m.delivery_status, m.transcribe_error]));
+  if (!scrollToEnd && (signature === state.signature ||
+      Array.from(box.querySelectorAll("audio,video")).some(player => !player.paused))) return;
   state.signature = signature;
   if (!rows.length) {
     box.replaceChildren(el("div", { class: "empty" }, "No messages"));
@@ -508,8 +524,9 @@ async function loadMessages(scrollToEnd) {
     nodes.push(el("div", { class: "msg " + m.direction + (m.sender_type === "agent" ? " agent" : "") },
       el("div", { class: "bubble" },
         who ? el("div", { class: "who" }, who) : null,
-        renderMedia(m),
-        m.content ? el("div", {}, m.content) : null,
+        renderMedia(m, staff),
+        staff && m.media_id && m.content ? el("div", {}, m.content.replace(/(?:\n)?\[(Picture|Voice note) unavailable\]$/, "")) :
+          m.content ? el("div", {}, m.content) : null,
         m.content_source === "transcript" ? el("div", { class: "transcript" }, "🎙 transcript" + (m.transcript_language ? " (" + m.transcript_language + ")" : "")) : null,
         el("div", { class: "meta", title: fmtFull(m.sent_at) },
           fmtTime(m.sent_at),
@@ -999,6 +1016,8 @@ async function phoneStatus() {
     indicator.className = phase === "connected" ? "ok" : "pending";
     byId("phoneStats").textContent = data.chats + " chats · " +
       (data.last_saved ? "Last saved " + fmtFull(data.last_saved) : "No messages saved yet") +
+      (data.total_media ? " · " + data.saved_media + " of " + data.total_media + " photos and voice notes saved" : "") +
+      (data.previews ? " · " + data.previews + " additional previews" : "") +
       (data.warning ? " · Some messages could not be saved." : "");
     pairButton.hidden = ["connected","retrying","connecting"].includes(phase);
     pairButton.textContent = phase === "qr" ? "Show code" : "Link phone";
