@@ -77,3 +77,16 @@ test("partial failure preserves the verified result and stops subsequent writes"
   assert.equal(invoked, 2);
   assert.match(result ?? "", /couldn't verify.*\nAdded open to-do #1: buy milk$/);
 });
+
+test("failed reads explain the lookup in the user's language without a write warning", async () => {
+  for (const failure of ["timeout", "Error: secret", ""]) {
+    const {turn, calls} = fixture(failure);
+    const result = await turn.execute([call("1", {}, "todo_list"), call("2")], [
+      {role:"user",content:"幫我查待辦事項"}, {role:"assistant",content:null},
+    ]);
+    assert.match(result ?? "", /未能讀取.*待辦/);
+    assert.doesNotMatch(result ?? "", /secret|last action/);
+    assert.deepEqual(calls, ["todo_list"]);
+    assert.match(await fixture(failure).turn.execute([call("1", {}, "todo_list")], []) ?? "", /couldn't read.*to-do/);
+  }
+});

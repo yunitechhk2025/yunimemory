@@ -451,7 +451,7 @@ async function runWithTools(
     const question = askedQuestion(calls);
     if (question) return { text: execution.reply(question), usage };
     const stopped = await execution.execute(calls, exchange);
-    if (stopped) return { text: stopped, usage, executionError: "Tool execution stopped before completion" };
+    if (stopped) return { text: stopped, usage, executionError: execution.failure ?? "Tool execution stopped before completion" };
   }
   throw new Error("Tool round limit reached");
 }

@@ -23,6 +23,18 @@ const reads = new Set([
   "calendar_list_events", "gmail_search", "gmail_read", "gmail_list_drafts",
   "gmail_read_draft", "todo_list", "list_boss_rules",
 ]);
+
+function readFailure(name: string, exchange: ChatMessage[]) {
+  const input = exchange.findLast(message => message.role === "user")?.content;
+  const chinese = /\p{Script=Han}/u.test(typeof input === "string" ? input : JSON.stringify(input));
+  const [zh,en] = name.startsWith("drive_") ? ["Google 雲端硬碟","Google Drive"]
+    : name.startsWith("calendar_") ? ["Google 日曆","Google Calendar"]
+    : name.startsWith("gmail_") ? ["Gmail","Gmail"]
+    : name === "todo_list" ? ["待辦事項","the to-do list"] : ["已儲存嘅規則","saved rules"];
+  return chinese ? `未能讀取${zh}，所以未能確認資料。請稍後再查。`
+    : `I couldn't read ${en}. Please try the lookup again later.`;
+}
+
 const receipts = new Map<string, RegExp>([
   ["todo_add", /^Added open to-do #\d+:/],
   ["todo_complete", /^Marked done: #\d+ /],
@@ -63,6 +75,7 @@ export class ToolTurn {
   private readonly tools: Tools;
   private readonly deadline: number;
   private count = 0;
+  failure?: string;
 
   constructor(tools: Tools, deadline: number) {
     this.tools = tools;
@@ -110,7 +123,8 @@ export class ToolTurn {
         try {
           content = redactSensitive(await this.tools.run(name, args)).slice(0, 50_000);
         } catch {
-          return this.reply("I couldn't verify the last action. Please check its status before retrying.");
+          if (receipt) return this.reply("I couldn't verify the last action. Please check its status before retrying.");
+          content = "";
         }
         if (receipt) {
           if (!receipt.test(content)) {
@@ -121,7 +135,8 @@ export class ToolTurn {
           this.summaries.push(summarize(name, content));
           this.writes.set(key, content);
         } else if (!content || /^Error:/.test(content)) {
-          return this.reply("I couldn't verify the requested information.");
+          this.failure = "Tool read failed: " + name;
+          return this.reply(readFailure(name, exchange));
         }
       }
       exchange.push({ role: "tool", tool_call_id: id, content });
