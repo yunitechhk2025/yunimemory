@@ -149,7 +149,7 @@ export async function completeChat(
   tools?: Tools,
   textFallback?: ChatMessage[],
   contextWindowTokens?: number,
-  wiki?: {authorize?: () => Promise<boolean>},
+  privacy?: {authorize?: () => Promise<boolean>},
 ): Promise<{ text: string; model: string; feedbackRoute: string; messages: ChatMessage[]; usage: ModelUsage; executionError?: string }> {
   const routes = await enabledRoutes();
   if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
@@ -167,7 +167,7 @@ export async function completeChat(
   } : tools;
   const attempts = inputs.flatMap((input) => routes.map((route) => ({ input, route })));
   for (const { input, route } of attempts) {
-    if (wiki?.authorize && (activeTools || !await wiki.authorize())) throw new Error("Private wiki access expired");
+    if (privacy?.authorize && (activeTools || !await privacy.authorize())) throw new Error("Private wiki access expired");
     try {
       if (!activeTools) {
         const one = await callOne(route, input);
@@ -177,7 +177,7 @@ export async function completeChat(
       const ran = await runWithTools(route, exchange, activeTools, deadline, contextWindowTokens);
       return { ...ran, feedbackRoute: routeKey(route), model: route.model, messages: exchange };
     } catch (err) {
-      const reason = wiki ? "Wiki request failed" : err instanceof Error ? err.message : String(err);
+      const reason = privacy ? "Private chat request failed" : err instanceof Error ? err.message : String(err);
       errors.push(`${route.model}: ${reason}`);
       console.error(`LLM ${route.model} failed:`, reason);
       // A boss tool may already have written to Google or Postgres.

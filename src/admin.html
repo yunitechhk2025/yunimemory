@@ -20,7 +20,7 @@
   nav button, #settingsToggle { border:0; background:none; padding:17px 12px; cursor:pointer; font:inherit; font-weight:500; color:#526170; }
   nav button:hover { color:var(--accent); background:#f5faf9; }
   header button.active, #agentNav button.active { color:var(--accent); box-shadow:inset 0 -3px var(--accent); font-weight:600; }
-  #agentNav { background:white; padding:0 16px; border-bottom:1px solid var(--border); }
+  #agentNav { overflow-x:auto; flex:none; white-space:nowrap; background:white; padding:0 16px; border-bottom:1px solid var(--border); }
   #agentNav button { font-size:13px; padding:11px 12px; }
   main { flex:1; min-height:0; display:flex; }
   .view { flex:1; min-width:0; min-height:0; display:none; }
@@ -181,13 +181,46 @@
   #wikiSettings label { display:block; margin-top:12px; }
   #wikiSettings .sub { margin:4px 0 10px 23px; }
   #wikiSettings .toolbar { flex-wrap:wrap; }
+  #ask { background:#f7f9fa; flex-direction:column; align-items:center; padding:0 16px; }
+  #ask > * { width:min(100%,760px); }
+  #askHead { display:flex; align-items:center; justify-content:space-between; padding:18px 0; border-bottom:1px solid var(--border); }
+  #askHead h2 { font-size:16px; margin:0; }
+  #askHead button { font-weight:600; }
+  #askBody { flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; }
+  #askStart { margin:auto; text-align:center; padding:24px 0; color:#526170; }
+  #askStart svg { display:block; margin:0 auto 16px; color:var(--accent); }
+  #askStart h3 { font-size:24px; line-height:1.25; letter-spacing:-.5px; margin:0 0 8px; color:var(--text); }
+  #askStart p { max-width:360px; margin:0 auto; }
+  #askLog { display:flex; flex-direction:column; gap:18px; }
+  #askLog:not(:empty) { padding:20px 4px; }
+  #askLog .turn { max-width:90%; align-self:flex-start; overflow-wrap:anywhere; }
+  #askLog .mine { align-self:flex-end; }
+  #askLog b { display:block; color:var(--accent); font-size:12px; margin-bottom:4px; }
+  #askLog .mine b { text-align:right; color:#526170; }
+  #askLog p { margin:0; font-size:15px; line-height:1.6; white-space:pre-wrap; }
+  #askLog .mine p { background:#def1ed; padding:10px 14px; border-radius:14px 14px 3px 14px; }
+  #askForm { padding:8px 0 15px; }
+  #askBox { display:flex; align-items:flex-end; gap:8px; background:white; padding:9px; border:1px solid #c8d2d7; border-radius:16px; box-shadow:0 3px 10px #132c3908; }
+  #askBox:focus-within { border-color:var(--accent); box-shadow:0 0 0 2px #0f766e1c; }
+  #askInput { flex:1; min-width:0; resize:none; max-height:min(180px,25dvh); border:none; padding:9px 6px; outline:none; font:inherit; font-size:16px; line-height:22px; color:var(--text); }
+  #askSend { display:flex; align-items:center; gap:7px; height:40px; border-radius:10px; }
+  #askSend:disabled { opacity:.5; cursor:default; }
+  #askHint { color:#526170; margin:8px 0 0; text-align:center; font-size:12px; }
+  #askNotice:not([hidden]), #askStatus:not(:empty) { margin:0 0 10px; font-size:13px; }
+  #askNotice { background:#fff6df; color:#78440b; padding:10px 12px; border-radius:8px; }
+  #askNotice button { font-weight:600; }
   @media (max-width: 760px) {
     header { flex-direction:column; align-items:stretch; gap:3px; padding:10px 10px 0; }
     header h1 { font-size:16px; margin-left:6px; }
     header h1 svg { width:23px; height:23px; }
     header nav, #agentNav { gap:0; padding:0; }
     header button, #agentNav button { flex:auto; padding:10px 4px; }
-    #agentNav button { font-size:12px; }
+    #agentNav button { font-size:12px; padding:11px 5px; }
+    #agentNav button span { display:none; }
+    #ask { padding:0 12px; }
+    #askHead { padding:12px 0; }
+    #askStart h3 { font-size:21px; }
+    #askHint span { display:none; }
     main { flex-direction:column; position:relative; }
     #settingsNav { width:100%; padding:0; border-bottom:1px solid var(--border); border-right:none; }
     #settingsToggle { display:flex; width:100%; justify-content:space-between; color:var(--accent); }
@@ -216,15 +249,16 @@
   <nav aria-label="Main">
     <button data-page="customers" class="active">Customers</button>
     <button data-page="wiki">Wiki</button>
-    <button data-page="agent">AI Agent</button>
+    <button data-page="ask">AI Agent</button>
     <button data-page="connections">Settings</button>
   </nav>
 </header>
 <nav id="agentNav" aria-label="AI Agent" hidden>
-  <button data-page="agent">Chats</button>
+  <button data-page="ask" aria-label="Chat with Yuni">Chat<span> with Yuni</span></button>
+  <button data-page="agent" aria-label="WhatsApp chats">WhatsApp<span> chats</span></button>
   <button data-page="learning">Learning</button>
   <button data-page="usage">Usage</button>
-  <button data-page="briefs">Scheduled briefs</button>
+  <button data-page="briefs" aria-label="Scheduled briefs"><span>Scheduled </span>Briefs</button>
 </nav>
 <dialog id="wikiDialog" aria-labelledby="wikiTitle">
   <div id="wikiHead">
@@ -299,6 +333,34 @@
         <div class="toolbar"><button class="primary" disabled id="wikiSave">Save</button><span id="wikiStatus" role="status"></span></div>
       </form>
     </div>
+  </section>
+  <section class="view" id="ask" aria-labelledby="askTitle">
+    <div id="askHead">
+      <h2 id="askTitle">Chat with Yuni</h2>
+      <button class="link" id="askNew" hidden>+ New chat</button>
+    </div>
+    <div id="askBody">
+      <div id="askStart">
+        <svg width="48" height="48" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect width="32" height="32" rx="10" fill="currentColor"/>
+          <path d="M8 9.5 16 18l8-8.5M16 18v6" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <h3>How can I help?</h3>
+        <p>Ask a business question, draft a customer reply or paste notes for a summary.</p>
+      </div>
+      <div id="askLog" role="log" aria-label="Chat with Yuni"></div>
+    </div>
+    <form id="askForm" autocomplete="off">
+      <div id="askNotice" hidden>Enable an AI model to start chatting. <button type="button" class="link" data-page="models">Open AI models</button></div>
+      <div id="askStatus" role="status"></div>
+      <div id="askBox">
+        <textarea id="askInput" rows="1" maxlength="4096" aria-label="Message Yuni" aria-describedby="askHint" placeholder="Message Yuni…" required></textarea>
+        <button class="primary" id="askSend" disabled>Send
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 14V2m-5 5 5-5 5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <p id="askHint">This chat clears on reload. Yuni can’t read or send WhatsApp messages here.<span> Shift + Enter for a new line.</span></p>
+    </form>
   </section>
   <section class="view active" id="chats">
     <aside>
@@ -1216,6 +1278,89 @@ async function loadGoogle() {
 }
 
 const byId = id => document.getElementById(id);
+const askInput = byId("askInput");
+const askLog = byId("askLog");
+const askStatus = byId("askStatus");
+const askHistory = [];
+let asking = false;
+
+function updateComposer() {
+  askInput.style.height = "auto";
+  askInput.style.height = askInput.scrollHeight + "px";
+  byId("askSend").disabled = asking || !askInput.value.trim() || !byId("askNotice").hidden;
+  byId("askNew").hidden = asking || !askLog.childElementCount;
+}
+
+function showTurn(mine, text) {
+  const turn = el("div",{class:mine ? "turn mine" : "turn"},el("b",{},mine ? "You" : "Yuni"),el("p",{},text));
+  askLog.append(turn);
+  byId("askStart").hidden = true;
+  byId("askBody").scrollTop = byId("askBody").scrollHeight;
+  return turn;
+}
+
+async function openDirectChat() {
+  updateComposer();
+  if (window.matchMedia?.("(pointer:fine)").matches) askInput.focus();
+  try {
+    const routes = await api("models");
+    if (state.view !== "ask") return;
+    byId("askNotice").hidden = routes.some(route => route.enabled);
+    updateComposer();
+  } catch {
+    byId("askNotice").hidden = true;
+    updateComposer();
+  }
+}
+
+askInput.oninput = updateComposer;
+askInput.onkeydown = event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault();
+    byId("askForm").requestSubmit();
+  }
+};
+byId("askForm").onsubmit = async event => {
+  event.preventDefault();
+  const text = askInput.value.trim();
+  if (asking || !text || !byId("askNotice").hidden) return;
+  asking = true;
+  askInput.readOnly = true;
+  askInput.value = "";
+  askStatus.className = "ok";
+  askStatus.textContent = "Yuni is replying…";
+  const pending = showTurn(true,text);
+  updateComposer();
+  try {
+    const turn = await post("agent-chat",{text,history:askHistory});
+    pending.querySelector("p").textContent = turn.text;
+    askHistory.push(turn);
+    if (askHistory.length > 8) askHistory.shift();
+    askStatus.textContent = "";
+    showTurn(false,turn.reply);
+  } catch (err) {
+    pending.remove();
+    byId("askStart").hidden = !!askLog.childElementCount;
+    askInput.value = text;
+    askStatus.className = "fail";
+    askStatus.textContent = err.message || "Couldn’t reach Yuni. Please try again.";
+  } finally {
+    asking = false;
+    askInput.readOnly = false;
+    updateComposer();
+    if (state.view === "ask") askInput.focus();
+  }
+};
+byId("askNew").onclick = () => {
+  askHistory.length = 0;
+  askLog.replaceChildren();
+  askStatus.textContent = "";
+  byId("askStart").hidden = false;
+  askInput.value = "";
+  updateComposer();
+  askInput.focus();
+};
+
 const channels = { customers:"human", agent:"agent", history:"" };
 let searchTimer;
 
@@ -1248,6 +1393,8 @@ async function switchView(page, run) {
     directoryRequest++;
     directory.replaceChildren();
     wikiFind.value = "";
+  }
+  if (state.view === "wiki" || wikiPage || state.view === "ask" || page === "ask") {
     const url = new URL(location.href);
     url.searchParams.set("view",page);
     history.replaceState(null,"",url);
@@ -1255,7 +1402,7 @@ async function switchView(page, run) {
   const chatPage = Object.hasOwn(channels, page);
   const agentPage = [...byId("agentNav").querySelectorAll("button")].some(b => b.dataset.page === page);
   const setting = [...byId("settingsNav").querySelectorAll("button[data-page]")].find(b => b.dataset.page === page);
-  const primary = wikiPage ? "wiki" : agentPage ? "agent" : setting ? "connections" : page;
+  const primary = wikiPage ? "wiki" : agentPage ? "ask" : setting ? "connections" : page;
   state.view = wikiPage ? "wiki" : chatPage ? "chats" : page;
   if (!chatPage) {
     clearTimeout(searchTimer);
@@ -1279,6 +1426,7 @@ async function switchView(page, run) {
     else b.removeAttribute("aria-current");
   }
   for (const v of document.querySelectorAll(".view")) v.classList.toggle("active", v.id === state.view);
+  if (page === "ask") return openDirectChat();
   if (wikiPage) return showDirectory(page === "boss-wiki");
   await refresh();
   if (run && state.view === "chats" && state.channel === "agent" &&

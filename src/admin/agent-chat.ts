@@ -1,0 +1,65 @@
+import express from "express";
+import { config } from "../config.ts";
+import { estimateMessageTokens, estimatePromptTokens } from "../context-budget.ts";
+import { completeChat, type ChatMessage } from "../llm.ts";
+import { redactSensitive } from "../sensitive.ts";
+import { requireXhr } from "./request.ts";
+
+export const agentChat = express.Router();
+
+const maxLength = 4096;
+const maxTurns = 8;
+const consolePrompt = [
+  config.agent.systemPrompt,
+  "本輪是在 Yuni 管理控制台與同事直接對話。只根據本輪提供的文字和近期對話回答。可幫忙草擬回覆、整理資料和解答業務問題。",
+  "這裡不能查閱 WhatsApp、客戶或私人筆記，不能使用工具、發送訊息或更改設定。不要聲稱已執行操作。"
+].join("\n");
+
+function validText(value: unknown): value is string {
+  return typeof value === "string" && value.length <= maxLength && !!value.trim();
+}
+
+function buildPrompt(body: unknown): ChatMessage[] | null {
+  if (!body || typeof body !== "object" || !("text" in body) || !validText(body.text) ||
+      Object.keys(body).some(key => key !== "text" && key !== "history")) return null;
+  const history = "history" in body ? body.history : [];
+  if (!Array.isArray(history) || history.length > maxTurns || !history.every(turn =>
+    turn && typeof turn === "object" && Object.keys(turn).length === 2 &&
+    validText(turn.text) && validText(turn.reply))) return null;
+
+  const system: ChatMessage = {role:"system", content:consolePrompt};
+  const text = redactSensitive(body.text.trim());
+  if (!validText(text)) return null;
+  const current: ChatMessage = {role:"user", content:text};
+  const recent: ChatMessage[] = [];
+  let remaining = Math.floor(config.agent.contextWindowTokens * 0.85) - estimatePromptTokens([system,current]);
+  if (remaining < 0) return null;
+  for (const turn of history.slice().reverse()) {
+    const user: ChatMessage = {role:"user", content:redactSensitive(turn.text)};
+    const assistant: ChatMessage = {role:"assistant", content:redactSensitive(turn.reply)};
+    remaining -= estimateMessageTokens(user) + estimateMessageTokens(assistant);
+    if (remaining < 0) break;
+    recent.unshift(user,assistant);
+  }
+  return [system,...recent,current];
+}
+
+agentChat.post("/", (req,res,next) => {
+  if (requireXhr(req,res)) next();
+}, express.json({limit:(2 * maxTurns + 1) * maxLength * 6 + 1024}), async (req,res) => {
+  const prompt = buildPrompt(req.body);
+  if (!prompt) {
+    res.status(400).json({error:"Check the chat history or shorten your message. The limit is 4,096 characters."});
+    return;
+  }
+  try {
+    const result = await completeChat(prompt, undefined, undefined, undefined, {});
+    res.json({text:prompt.at(-1)!.content, reply:redactSensitive(result.text).slice(0,maxLength)});
+  } catch {
+    res.status(503).json({error:"Yuni couldn’t reply. Check Settings → AI models or try again."});
+  }
+});
+
+agentChat.use(((err, _req, res, _next) => {
+  res.status(err.status === 413 ? 413 : 400).json({error:"Invalid chat request. Start a new chat or shorten your message."});
+}) satisfies express.ErrorRequestHandler);

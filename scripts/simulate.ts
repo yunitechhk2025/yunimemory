@@ -92,6 +92,8 @@ const mock = createServer(async (req, res) => {
     let message: object = { content: `模拟回答：${text}` };
     if (body.messages[0]?.content?.startsWith("You are Yuni, an internal sales assistant.")) {
       message = {content:"PRIVATE_CUSTOMER_ANSWER"};
+    } else if (text === "Console response screening") {
+      message = {content:"CVV is 123"};
     } else if (text === "What is the Orchid collection policy?") {
       message = { content:json.includes("ORCHID_PUBLISHED") ? "ORCHID_PRIVATE_REPLY" : "No note" };
     } else if (text === "Try disconnected tool") {
@@ -702,6 +704,33 @@ try {
   }
   if (isolated && process.env.ADMIN_PASSWORD) {
     const headers = { Authorization: "Basic " + Buffer.from("fixture:"+process.env.ADMIN_PASSWORD).toString("base64") };
+    const chat = (text:string, history:unknown[] = []) => fetch(base+"/admin/api/agent-chat",{
+      method:"POST",headers:{...headers,"Content-Type":"application/json","X-Requested-With":"yunimemory"},
+      body:JSON.stringify({text,history}),
+    });
+    const counts = async () => (await db.query(`SELECT (SELECT count(*) FROM messages) AS messages,
+      (SELECT count(*) FROM agent_runs) AS runs, (SELECT count(*) FROM conversations) AS conversations`)).rows[0];
+    const before = await counts();
+    const calls = sent.length;
+    const initial = await chat("CONSOLE_FIXTURE "+card);
+    assert.equal(initial.status,200);
+    const first = await initial.json();
+    assert.deepEqual(first,{text:"CONSOLE_FIXTURE [CARD REMOVED]",reply:"模拟回答：CONSOLE_FIXTURE [CARD REMOVED]"});
+    const followUp = await chat("Console response screening",[first]);
+    assert.equal((await followUp.json()).reply,"CVV is [CARD DETAIL REMOVED]");
+    const prompt = JSON.parse(modelRequests.at(-1)!);
+    assert.equal(prompt.tools,undefined);
+    assert.deepEqual(prompt.messages.map((m:{role:string})=>m.role),["system","user","assistant","user"]);
+    assert.equal(prompt.messages[1].content,first.text);
+    assert.equal(prompt.messages[2].content,first.reply);
+    assert.equal((await chat("新".repeat(4096))).status,200);
+    assert.doesNotMatch(modelRequests.at(-1)!,/CONSOLE_FIXTURE|ORCHID_PUBLISHED|Archive fixture|4111 1111/);
+    const failure = await chat("Try disconnected tool");
+    assert.equal(failure.status,503);
+    assert.doesNotMatch(await failure.text(),/DISCONNECTED_CANARY|todo_add|fixture-model/);
+    assert.equal(sent.length,calls);
+    assert.deepEqual(await counts(),before);
+    console.log("Admin chat follow-ups, isolation, redaction, length and no WhatsApp delivery passed.");
     const historyUrl = base+"/admin/api/number-a/history";
     assert.equal((await fetch(historyUrl,{method:"POST"})).status,401);
     assert.equal((await fetch(historyUrl,{method:"POST",headers})).status,403);

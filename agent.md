@@ -233,11 +233,19 @@ The historical multi-phone manager, its general pairing and sync routes, and its
 
 ## Administration and deployment
 
+### Direct admin chat
+
+**Local revision, 22 December 2026.** AI Agent opens **Chat with Yuni** at `/admin/?view=ask`. WhatsApp chats remain under a separate read-only tab. Send a text question with Enter or Send. Shift + Enter inserts a line break. New chat and page reload clear the conversation. If no chat model is enabled, open Settings → AI models.
+
+The [admin chat endpoint](src/admin/agent-chat.ts) requires admin authentication and the dashboard request header. It accepts text up to 4,096 characters and up to eight recent question and answer pairs from this tab within the model budget. The server assigns the roles and screens the text and reply. It uses Yuni’s system prompt and configured model order. The shared admin login supplies no WhatsApp identity, so this path has no customer archive, private boss context, tools or outbound delivery. The app records model usage without saving console messages to chat history or agent runs.
+
+Desktop and mobile Chrome checks used a local model simulator for follow-ups, retry and reset. The local admin has no enabled chat model. Live provider replies and production deployment are unverified.
+
 **Local console, 22 December 2026.** Customers → ⋯ and Settings → WhatsApp connections → Manage phone open the same read-only Number A status and management dialog. Link phone is available when disconnected. The chat lists load the next 200 conversations near the end of the list. Both list APIs accept a zero-based offset after filtering and retain the 1,000-row response cap. This pagination applies to the conversation list. Each thread still opens the latest 500 messages. Agent runs link to Number B conversations. The authenticated Demo cases and Cloud history views remain at `/admin/?view=demo` and `/admin/?view=history` outside the main navigation. The local desktop and mobile checks loaded 202 chats. Simulated checks covered 1,202 chats and overlapping A and B chat IDs.
 
 | Entry point | Purpose |
 | --- | --- |
-| [admin.ts](src/admin.ts) and [admin.html](src/admin.html) | Basic-auth router and the plain HTML dashboard. Customers opens Number A. AI Agent groups Number B chats, learning, usage and scheduled briefs. Settings groups connections, staff permissions, models, transcription, Google and advanced diagnostics. Mutations use the dashboard request header. The chat viewer is read-only. Cloud media downloads also require admin auth. |
+| [admin.ts](src/admin.ts) and [admin.html](src/admin.html) | Basic-auth router and the plain HTML dashboard. Customers opens Number A. AI Agent groups direct console chat, Number B chats, learning, usage and scheduled briefs. Settings groups connections, staff permissions, models, transcription, Google and advanced diagnostics. Mutations use the dashboard request header. The chat viewer is read-only. Cloud media downloads also require admin auth. |
 | `/admin/google/connect` and `/admin/google/callback` | OAuth flow with a 10-minute, in-memory, one-use state. The exact registered callback must match the host, using HTTP on localhost and HTTPS otherwise. A Node restart clears outstanding state. |
 | [config.ts](src/config.ts) and [.env.example](.env.example) | Environment config. `DATABASE_URL` is mandatory. A business channel needs its phone ID, webhook verify token, and app secret to archive messages. Phone IDs and access tokens control routing and outbound work. Empty `ADMIN_PASSWORD` disables the admin router. |
 | [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), and [production Compose](deploy/docker-compose.prod.yml) | Node 22 runtime with `ffmpeg` in the app image. Local Compose starts PostgreSQL 17. Production mounts database, media and dedicated Number A auth volumes. Its app port binds to loopback, default 3920. |

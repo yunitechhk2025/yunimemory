@@ -1,3 +1,4 @@
+import { agentChat } from "./admin/agent-chat.ts";
 import { router as bossWiki } from "./admin/boss-wiki.ts";
 import { router as numberA } from "./admin/number-a.ts";
 import { watchChats } from "./admin/chat-updates.ts";
@@ -68,6 +69,7 @@ export function createAdminRouter(wakeWorker: () => void) {
 
   admin.use("/api/demo", demoAdmin);
   admin.use("/api/wiki", bossWiki);
+  admin.use("/api/agent-chat", agentChat);
   if (config.linked) admin.use("/api/number-a", numberA);
   admin.use(conversations, createSettingsRouter(wakeWorker));
 
