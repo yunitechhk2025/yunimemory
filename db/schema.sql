@@ -557,3 +557,26 @@ CREATE INDEX IF NOT EXISTS agent_runs_ready_idx ON agent_runs(id) WHERE delivery
 ALTER TABLE boss_numbers ADD COLUMN IF NOT EXISTS archive_grant uuid;
 ALTER TABLE boss_numbers ALTER COLUMN archive_grant SET DEFAULT gen_random_uuid();
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS archive_grant uuid;
+
+CREATE TABLE IF NOT EXISTS wiki_pages (
+  id bigserial PRIMARY KEY,
+  conversation_id bigint NOT NULL REFERENCES conversations(id),
+  granted_at timestamptz NOT NULL,
+  title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 80)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wiki_title_idx ON wiki_pages(conversation_id, granted_at, lower(title));
+
+CREATE TABLE IF NOT EXISTS wiki_versions (
+  id bigserial PRIMARY KEY,
+  page_id bigint NOT NULL REFERENCES wiki_pages(id) ON DELETE CASCADE,
+  source_id bigint NOT NULL REFERENCES messages(id),
+  body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 2000),
+  state text NOT NULL CHECK (state IN ('draft','published','rejected')),
+  author text NOT NULL CHECK (author IN ('boss','suggestion','admin')),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS wiki_versions_page_idx ON wiki_versions(page_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS wiki_origin_idx ON wiki_versions(source_id) WHERE author <> 'admin';
+CREATE INDEX IF NOT EXISTS wiki_source_idx ON wiki_versions(source_id);
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS boss_wiki_versions bigint[];
+ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS wiki_filtered boolean NOT NULL DEFAULT false;

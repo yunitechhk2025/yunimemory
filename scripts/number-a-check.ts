@@ -192,6 +192,19 @@ try {
     assert.deepEqual(Buffer.from(await part.arrayBuffer()),bytes.subarray(0,4));
     if (kind === "image") assert.match(row.content,/photo/);
   }
+  const mediaWiki = async () => (await (await get(wikiUrl)).json()).items as {
+    id:string; type:string; text:string; topic:number; media_status?:string; media_id?:string;
+  }[];
+  const inline = await mediaWiki();
+  for (const type of ["image","audio"]) {
+    const saved = files.find((file:{type:string}) => file.type===type);
+    const entry = inline.find(item => item.type===type && item.topic===(type==="image" ? 6 : 7));
+    assert.equal(entry?.media_status,"stored");
+    assert.equal(entry.media_id,saved.media_id);
+    assert.doesNotMatch(entry.text,/no readable content|unavailable/);
+    assert.equal((await get("media/"+entry.media_id)).status,200);
+  }
+  assert.doesNotMatch(JSON.stringify(inline),/media_path|mediaKey|data:image|data:audio|4111/);
   const legacyFile = (await pool.query("UPDATE linked_messages SET media_path=(SELECT media_path FROM linked_messages WHERE session_id=$1 AND wa_message_id='img') WHERE session_id='legacy' AND wa_message_id='one' RETURNING id",[numberASession])).rows[0];
   assert.equal((await get("media/"+legacyFile.id)).status,404);
   let fail = true;
@@ -231,6 +244,31 @@ try {
   const tooLarge = after.find((m:{media_status:string})=>m.media_status==="failed");
   assert.equal((await get("media/"+tooLarge.media_id)).status,404);
   assert.equal(after.filter((m:{media_status:string}) => m.media_status==="stored").length,3);
+  const photos = (await mediaWiki()).filter(item => item.topic===6);
+  assert.deepEqual(photos.map(item=>item.media_status),["stored","stored","preview","failed"]);
+  assert.equal(photos[2].media_id,preview.media_id);
+  assert.equal(photos[3].media_id,tooLarge.media_id);
+  await pool.query(`INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body)
+    VALUES ($1,'old-photo',$2,now(),'image',E'Keep this caption\n[Picture unavailable]'),
+           ($1,'old-voice',$2,now(),'audio','[Voice note unavailable]'),
+           ($1,'old-video',$2,now(),'video','[Attachment could not be safely processed]')`,[numberASession,jid]);
+  const missing = (await mediaWiki()).filter(item=>item.topic===0 && item.media_status==="unavailable");
+  assert.ok(missing.some(item=>item.type==="image" && item.text==="Keep this caption"));
+  assert.ok(missing.some(item=>item.type==="audio" && !item.text));
+  assert.ok(missing.some(item=>item.type==="video" && !item.text && !item.media_id));
+  const more = wikiUrl+"?media=image&offset=4";
+  assert.equal((await fetch(base+more)).status,401);
+  assert.equal((await get("chats/"+legacy.id+"/wiki?media=image")).status,404);
+  assert.equal((await get(wikiUrl+"?media=invalid")).status,400);
+  assert.equal((await get(wikiUrl+"?media=audio&offset=-1")).status,400);
+  assert.equal((await get(more+"&q="+"x".repeat(81))).status,400);
+  const additional = (await (await get(more)).json()).items;
+  assert.equal(additional.length,1);
+  assert.equal(additional[0].topic,6);
+  assert.equal(additional[0].topic_count,5);
+  assert.equal((await (await get(wikiUrl+"?media=audio&q=screen")).json()).items.length,1);
+  assert.equal((await (await get(wikiUrl+"?media=audio&q=caption")).json()).items.length,0);
+  await pool.query("DELETE FROM linked_messages WHERE session_id=$1 AND wa_message_id IN ('old-photo','old-voice','old-video')",[numberASession]);
   events!.emit("messages.upsert",{messages:[{...voice,key:{...voice.key,id:"mp4-audio"},message:{audioMessage:{mimetype:"audio/mp4"}}}]});
   await waitFor(async () => (await list()).some((m:{media_mime:string}) => m.media_mime==="audio/mp4"));
   events!.emit("messages.upsert",{messages:[{...voice,key:{...voice.key,id:"aac"},message:{audioMessage:{mimetype:"audio/aac"}}}]});
@@ -410,6 +448,29 @@ try {
     FROM linked_messages WHERE session_id=$1 AND chat_jid=$2`,[numberASession,jid]);
   assert.doesNotMatch((await humanChannelContext(turn.conversation_id,turn.trigger_message_id,customer))!,/Unresolved/);
   assert.doesNotMatch(JSON.stringify(await (await get(wikiUrl)).json()),/Unresolved/);
+  await pool.query(`INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body,from_me)
+    VALUES ($1,'old-orchid',$2,now()-interval '3 days','text',repeat('background ',50)||'Orchid pickup at Gate 8',true),
+           ($1,'future-orchid',$2,now()+interval '1 day','text','Orchid future canary',true),
+           ($1,'bad-audio',$2,now()-interval '2 minutes','audio','[Voice note unavailable]',false)`,[numberASession,jid]);
+  await pool.query("UPDATE messages SET text_body='Where is the Orchid pickup?' WHERE id=$1",[turn.trigger_message_id]);
+  const lookupContext = () => humanChannelContext(turn.conversation_id,turn.trigger_message_id,customer);
+  const brief = (await lookupContext())!;
+  assert.match(brief,/Gate 8/);
+  assert.doesNotMatch(brief,/unavailable|no readable content|future canary|Unresolved|media_path|legacy-private/i);
+  const facts = JSON.parse(brief);
+  assert.equal(facts.source,"Number A");
+  assert.equal(facts.evidence[0].speaker,"Staff");
+  assert.match(facts.evidence[0].excerpt,/Gate 8/);
+  assert.ok(facts.evidence[0].ref);
+  assert.equal((brief.match(/Thanks/g) ?? []).length,0);
+  assert.ok(brief.length<=3800);
+  const priorLimit = config.agent.humanHistoryLimit;
+  config.agent.humanHistoryLimit = 1;
+  assert.equal(JSON.parse((await lookupContext())!).evidence.length,1);
+  assert.match((await lookupContext())!,/Gate 8/);
+  config.agent.humanHistoryLimit = 0;
+  assert.equal(await lookupContext(),null);
+  config.agent.humanHistoryLimit = priorLimit;
   console.log("Number A pairing, read-only intake, isolation, admin and agent authorization passed.");
 } finally {
   await link.disconnect();

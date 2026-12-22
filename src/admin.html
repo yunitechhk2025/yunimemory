@@ -135,6 +135,29 @@
   #archivePanel button:disabled, #phoneDetails button:disabled {opacity:.55}
   #threadHead .sub {margin:2px 0}
   .back { display: none; margin-right: 8px; }
+  #wiki { overflow:auto; }
+  #wikiDirectory { width:min(1080px,100%); margin:0 auto; padding:clamp(14px,3vw,32px); }
+  #wikiDirectory h2 { margin:0 0 12px; font-size:22px; }
+  #wikiDirectory nav { border-bottom:1px solid var(--border); gap:20px; }
+  #wikiDirectory nav button { padding:8px 0; }
+  #wikiDirectory nav button.active { box-shadow:inset 0 -3px var(--accent); color:var(--accent); font-weight:600; }
+  #wikiIntro, #wikiNotice { color:#526170; }
+  #wikiDirectory .filters { padding:0 0 18px; border:0; gap:10px; }
+  #wikiFind { padding:10px 12px; font-size:16px; }
+  #wikiEntries { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,298px),1fr)); gap:12px; }
+  #wikiEntries.bossNotes { display:block; }
+  #wikiEntries article, .wikiEntry { background:white; border:1px solid var(--border); border-radius:10px; padding:16px; overflow-wrap:anywhere; }
+  .wikiEntry { display:flex; flex-direction:column; gap:4px; color:inherit; font:inherit; text-align:left; cursor:pointer; position:relative; padding-right:36px; }
+  .wikiEntry:hover, .wikiEntry:focus-visible { border-color:var(--accent); background:#f5faf9; }
+  .wikiEntry::after { content:"›"; position:absolute; right:16px; top:calc(50% - 16px); color:var(--accent); font-size:22px; }
+  .wikiEntry span { color:#526170; font-size:13px; }
+  .wikiEntry span:last-child { margin-top:auto; padding-top:8px; font-size:12px; }
+  #wikiEntries article { margin-bottom:12px; }
+  #wikiEntries h3 { margin:0 0 12px; }
+  #wikiEntries section { border-top:1px solid var(--border); margin-top:12px; padding-top:12px; }
+  #wikiEntries .noteBody { white-space:pre-wrap; margin:4px 0 12px; }
+  #wikiEntries blockquote { color:#526170; border-left:3px solid #c8dedb; padding-left:12px; }
+  #wikiMore { display:block; margin:18px auto; }
   #wikiButton { float:right; margin-left:10px; font-weight:600; padding:5px 10px; background:#e6f4f1; border-radius:7px; }
   #wikiDialog { width:min(620px,96vw); padding:0; max-height:90dvh; }
   #wikiDialog[open] { display:flex; flex-direction:column; }
@@ -149,8 +172,12 @@
   #wikiBody article { margin:10px 0; padding-left:12px; border-left:2px solid #c8dedb; }
   #wikiBody .sub { margin:0 0 3px; }
   #wikiBody .hint { background:#edf7f5; padding:12px; border-radius:8px; }
+  #wikiBody .moreMedia { padding:6px 0; font-weight:600; }
   #wikiBody .source { white-space:pre-wrap; }
-  #wikiBody img, #wikiBody audio { max-width:100%; max-height:260px; }
+  #wikiBody img, #wikiBody audio { display:block; max-width:100%; margin:6px 0; }
+  #wikiBody img { max-height:260px; border-radius:8px; }
+  #wikiBody audio { width:min(100%,360px); }
+  #wikiBody .note { color:#526170; font-size:13px; padding:6px 10px; background:#f4f6f7; border-radius:6px; margin:6px 0; }
   #wikiSettings label { display:block; margin-top:12px; }
   #wikiSettings .sub { margin:4px 0 10px 23px; }
   #wikiSettings .toolbar { flex-wrap:wrap; }
@@ -188,6 +215,7 @@
   </svg>Yuni Memory</h1>
   <nav aria-label="Main">
     <button data-page="customers" class="active">Customers</button>
+    <button data-page="wiki">Wiki</button>
     <button data-page="agent">AI Agent</button>
     <button data-page="connections">Settings</button>
   </nav>
@@ -290,6 +318,24 @@
     <div id="thread">
       <div id="threadHead"><span class="sub">Select a conversation</span></div>
       <div id="messages"><div class="empty">No conversation selected</div></div>
+    </div>
+  </section>
+
+  <section class="view" id="wiki">
+    <div id="wikiDirectory">
+      <h2>Wiki</h2>
+      <nav aria-label="Wiki">
+        <button id="wikiCustomers" data-page="wiki">Customer wiki</button>
+        <button data-page="boss-wiki">Boss notes</button>
+      </nav>
+      <p id="wikiIntro"></p>
+      <div class="filters">
+        <input type="search" id="wikiFind" aria-label="Search wiki">
+        <button class="link" id="wikiReload">Refresh</button>
+      </div>
+      <div id="wikiEntries"></div>
+      <div role="status" id="wikiNotice"></div>
+      <button class="link" id="wikiMore" hidden>Load more</button>
     </div>
   </section>
 
@@ -625,25 +671,41 @@ function senderLabel(m) {
   return "Business";
 }
 
-function renderMedia(m, staff) {
+function renderMedia(m, staff, inline = false) {
   const parts = [];
   const src = m.media_id ? location.origin + (staff ? "/admin/api/number-a/media/" : "/admin/media/") + m.media_id : null;
   if (m.media_id && m.media_status === "stored") {
-    if (m.media_kind === "image" || m.media_kind === "sticker") parts.push(el("a", { href: src, target: "_blank" }, el("img", { src, loading: "lazy", alt: m.media_kind })));
-    else if (m.media_kind === "audio") parts.push(el("audio", { src, controls: true, preload: "none" }));
-    else if (m.media_kind === "video") parts.push(el("video", { src, controls: true, preload: "none" }));
+    if (m.media_kind === "image" || m.media_kind === "sticker") {
+      const photo = el("img", { src, loading: "lazy", alt: m.media_kind });
+      const link = el("a", { href: src, target: "_blank" }, photo);
+      if (staff) photo.onerror = () => link.replaceWith(el("div",{class:"note"},"Photo unavailable · Could not load image"));
+      parts.push(link);
+    } else if (m.media_kind === "audio") {
+      const player = el("audio", { src, controls:true, preload:inline ? "metadata" : "none", "aria-label":"Voice note" });
+      if (staff) {
+        const unavailable = () => player.replaceWith(el("div",{class:"note"},"Voice note unavailable · No playable audio"));
+        player.onerror = unavailable;
+        player.onloadedmetadata = () => { if (player.duration === 0) unavailable(); };
+      }
+      parts.push(player);
+    } else if (m.media_kind === "video") parts.push(el("video", { src, controls: true, preload: "none" }));
     else parts.push(el("a", { href: src, target: "_blank" }, "📎 Open " + (m.media_kind || "file")));
     if (m.media_kind === "audio" && m.transcribe_error && m.content_source !== "transcript") parts.push(el("div", { class: "err" }, m.transcribe_error));
   } else if (staff && m.media_status === "preview" && src) {
-    parts.push(el("img", {src,loading:"lazy",alt:"Photo preview"}), el("div",{class:"note"},"Preview only · original unavailable"));
+    const preview = el("img",{src,loading:"lazy",alt:"Photo preview"});
+    const note = el("div",{class:"note"},"Preview only · original unavailable");
+    preview.onerror = () => { preview.remove(); note.textContent = "Photo unavailable · Could not load preview"; };
+    parts.push(preview,note);
   } else if (staff && m.media_id) {
     const label = m.media_kind === "image" ? "Photo" : "Voice note";
-    parts.push(el("div", {class:"note"}, label + " · " + (m.media_status === "pending" ? "Downloading…" : m.media_error || "Unavailable on this device")));
+    parts.push(el("div", {class:"note"}, m.media_status === "pending"
+      ? label + " · Downloading…"
+      : label + " unavailable · " + (m.media_error || "No saved copy")));
   } else if (m.media_id) {
     parts.push(el("div", { class: "note" }, "[" + m.media_kind + " — " + m.media_status + "]"));
     if (m.media_error) parts.push(el("div", { class: "err" }, m.media_error));
-  } else if (staff && m.type === "video" && m.media_status !== "analyzed") {
-    parts.push(el("div",{class:"note"},m.media_status === "pending" ? "Reading video…" : "Video · no analysis available"));
+  } else if (staff && m.type === "video") {
+    parts.push(el("div",{class:"note"},m.media_status === "pending" ? "Reading video…" : "Video unavailable · Original not archived"));
   } else if (!m.content) {
     parts.push(el("div", { class: "note" }, "[" + m.type + "]"));
   }
@@ -721,8 +783,7 @@ async function loadMessages(scrollToEnd) {
       el("div", { class: "bubble" },
         who ? el("div", { class: "who" }, who) : null,
         renderMedia(m, staff),
-        staff && m.media_id && m.content ? el("div", {}, m.content.replace(/(?:\n)?\[(Picture|Voice note) unavailable\]$/, "")) :
-          m.content ? el("div", {}, m.content) : null,
+        m.content ? el("div", {}, m.content) : null,
         m.content_source === "transcript" ? el("div", { class: "transcript" }, "🎙 transcript" + (m.transcript_language ? " (" + m.transcript_language + ")" : "")) : null,
         el("div", { class: "meta", title: fmtFull(m.sent_at) },
           fmtTime(m.sent_at),
@@ -1180,11 +1241,22 @@ function resetChats(channel) {
 }
 
 async function switchView(page, run) {
+  if (page === "wiki" && !linked) page = "boss-wiki";
+  const wikiPage = page === "wiki" || page === "boss-wiki";
+  if (state.view === "wiki" || wikiPage) {
+    clearTimeout(directoryTimer);
+    directoryRequest++;
+    directory.replaceChildren();
+    wikiFind.value = "";
+    const url = new URL(location.href);
+    url.searchParams.set("view",page);
+    history.replaceState(null,"",url);
+  }
   const chatPage = Object.hasOwn(channels, page);
   const agentPage = [...byId("agentNav").querySelectorAll("button")].some(b => b.dataset.page === page);
   const setting = [...byId("settingsNav").querySelectorAll("button[data-page]")].find(b => b.dataset.page === page);
-  const primary = agentPage ? "agent" : setting ? "connections" : page;
-  state.view = chatPage ? "chats" : page;
+  const primary = wikiPage ? "wiki" : agentPage ? "agent" : setting ? "connections" : page;
+  state.view = wikiPage ? "wiki" : chatPage ? "chats" : page;
   if (!chatPage) {
     clearTimeout(searchTimer);
     moreObserver.disconnect();
@@ -1207,6 +1279,7 @@ async function switchView(page, run) {
     else b.removeAttribute("aria-current");
   }
   for (const v of document.querySelectorAll(".view")) v.classList.toggle("active", v.id === state.view);
+  if (wikiPage) return showDirectory(page === "boss-wiki");
   await refresh();
   if (run && state.view === "chats" && state.channel === "agent" &&
       state.conversations.some(c => c.id === run.conversation_id)) await openConversation(run.conversation_id);
@@ -1255,10 +1328,103 @@ byId("search").addEventListener("input", () => {
     if (!list.childElementCount) list.textContent = "Could not load chats. Try again.";
   }), 250);
 });
+const bossWikiConfigured = "{{bossWikiConfigured}}" === "true";
+const directory = byId("wikiEntries");
+const wikiFind = byId("wikiFind");
+let directoryRequest = 0, directoryTimer, wikiCustomer;
+function bossEntry(page) {
+  const history = el("details",{},el("summary",{},"Source and version history"));
+  const versions = el("div",{});
+  history.append(versions);
+  history.ontoggle = async () => {
+    if (!history.open || !history.isConnected) {
+      versions.replaceChildren();
+      return;
+    }
+    versions.textContent = "Loading versions…";
+    try {
+      const rows = await api("wiki/" + page.id);
+      if (!history.isConnected || !history.open) return;
+      versions.replaceChildren(...rows.map(row => el("section",{},
+        el("div",{class:"sub"},row.state+" · "+row.author+" · "+fmtFull(row.created_at)),
+        el("div",{class:"noteBody"},row.body),
+        el("blockquote",{class:"noteBody"},row.source))));
+    } catch {
+      versions.textContent = "History unavailable. Refresh the list and try again.";
+    }
+  };
+  return el("article",{},
+    el("div",{class:"sub"},[page.label,"+"+page.wa_id,fmtFull(page.created_at)].filter(Boolean).join(" · ")),
+    el("h3",{},page.title),
+    page.published_body ? el("div",{},el("strong",{class:"ok"},"Published"),el("p",{class:"noteBody"},page.published_body))
+      : el("p",{class:"sub"},"No published version"),
+    page.state !== "published" ? el("div",{},el("strong",{class:"pending"},page.state==="draft" ? "Draft" : "Rejected revision"),
+      el("p",{class:"noteBody"},page.body)) : null,
+    history);
+}
+
+function customerEntry(row) {
+  const details = customerDetails(row);
+  return el("button",{class:"wikiEntry",onclick:()=>openWiki(row)},
+    el("strong",{},contactName(row)),details ? el("span",{},details) : null,
+    el("span",{},row.message_count + (row.message_count === 1 ? " message" : " messages") + " · " + fmtShort(row.last_message_at)));
+}
+
+async function loadDirectory(offset = 0) {
+  const request = ++directoryRequest;
+  const boss = state.bossWiki;
+  const size = 48;
+  const params = new URLSearchParams({q:wikiFind.value.trim(),offset,limit:size+1});
+  const status = byId("wikiNotice");
+  const more = byId("wikiMore");
+  more.hidden = true;
+  if (!offset) directory.replaceChildren();
+  status.textContent = "Loading…";
+  try {
+    const rows = await api((boss ? "wiki?" : "number-a/chats?") + params);
+    if (request !== directoryRequest) return;
+    directory.append(...rows.slice(0,size).map(boss ? bossEntry : customerEntry));
+    status.textContent = directory.childElementCount ? "" : params.get("q") ? "No matches. Try another search."
+      : boss && !bossWikiConfigured ? "Number B is not configured on this server. Boss notes are unavailable."
+      : boss ? "No saved notes for current bosses on Number B."
+      : "No saved customer chats yet. Check the Number A connection under Customers.";
+    more.hidden = rows.length <= size;
+    more.onclick = () => loadDirectory(offset+size);
+  } catch {
+    if (request !== directoryRequest) return;
+    status.replaceChildren("Could not load the wiki. ",el("button",{class:"link",onclick:()=>loadDirectory(offset)},"Try again"));
+  }
+}
+
+function showDirectory(boss) {
+  state.bossWiki = boss;
+  byId("wikiCustomers").hidden = !linked;
+  directory.classList.toggle("bossNotes",boss);
+  wikiFind.value = "";
+  wikiFind.placeholder = boss ? "Search titles, notes, boss names or numbers" : "Search customer names, numbers or messages";
+  wikiFind.setAttribute("aria-label",wikiFind.placeholder);
+  byId("wikiIntro").textContent = boss
+    ? "Read saved notes and their sources for current Number B bosses."
+    : "Choose a customer to see needs, quotes, decisions and follow-ups from Number A.";
+  byId("wiki").scrollTop = 0;
+  void loadDirectory();
+}
+wikiFind.oninput = () => {
+  clearTimeout(directoryTimer);
+  directoryRequest++;
+  directory.replaceChildren();
+  byId("wikiMore").hidden = true;
+  directoryTimer = setTimeout(() => loadDirectory(),250);
+};
+byId("wikiReload").onclick = () => { clearTimeout(directoryTimer); void loadDirectory(); };
+
 const wikiDialog = byId("wikiDialog");
 let wikiRequest = 0;
 function openWiki(conv) {
-  if (state.channel !== "human" || conv.id !== state.conversationId) return;
+  const fromDirectory = state.view === "wiki" && !state.bossWiki;
+  const fromChat = state.view === "chats" && state.channel === "human" && conv.id === state.conversationId;
+  if (!linked || !(fromDirectory || fromChat)) return;
+  wikiCustomer = conv.id;
   byId("wikiName").textContent = [contactName(conv),customerDetails(conv)].filter(Boolean).join(" · ");
   byId("wikiQuery").value = "";
   wikiDialog.showModal();
@@ -1266,6 +1432,8 @@ function openWiki(conv) {
 }
 byId("wikiClose").onclick = () => wikiDialog.close();
 wikiDialog.onclose = () => {
+  if (wikiDialog.open) return;
+  wikiCustomer = null;
   wikiRequest++;
   byId("wikiBody").replaceChildren();
   byId("wikiName").textContent = "";
@@ -1275,10 +1443,11 @@ byId("wikiSearch").onsubmit = event => { event.preventDefault(); void loadWiki()
 byId("wikiQuery").onsearch = () => { if (!byId("wikiQuery").value) void loadWiki(); };
 
 async function loadWiki() {
-  const id = state.conversationId;
+  const id = wikiCustomer;
+  if (!wikiDialog.open || !id) return;
   const request = ++wikiRequest;
   const body = byId("wikiBody");
-  const current = () => wikiDialog.open && state.channel === "human" && state.conversationId === id && request === wikiRequest;
+  const current = () => wikiDialog.open && wikiCustomer === id && request === wikiRequest;
   const q = byId("wikiQuery").value.trim();
   const base = "number-a/chats/" + id + "/";
   body.textContent = "Looking up saved messages…";
@@ -1295,30 +1464,56 @@ async function loadWiki() {
     }
     body.append(el("p",{class:"sub",style:"margin-top:12px"},"HKT · Topics group matching messages. Check the original before confirming a price or order."));
     function source(item) {
+      const media = el("div",{},item.media_id || item.type === "video" ? renderMedia(item,true,true) : []);
       const text = el("div",{},item.text);
       const view = el("button",{class:"link",onclick:async () => {
         view.disabled = true;
         try {
           const [m] = await api(base + "messages?message=" + item.id);
           if (!current()) return;
-          text.replaceChildren(...renderMedia(m,true), el("div",{class:"source"},m.content || ""));
+          if (m.media_status !== item.media_status || m.media_error) media.replaceChildren(...renderMedia(m,true,true));
+          text.replaceChildren(el("div",{class:"source"},m.content || ""));
           view.remove();
         } catch {
           view.textContent = "Retry source";
           view.disabled = false;
         }
       }},"View source");
-      return el("article",{},el("div",{class:"sub"},item.time+" · "+item.speaker+" · ",view),text);
+      return el("article",{},el("div",{class:"sub"},item.time+" · "+item.speaker+" · ",view),media,text);
     }
     for (const topic of [...page.sections.keys()].slice(1).concat(0)) {
       const matches = page.items.filter(item => item.topic === topic);
       if (!matches.length) continue;
-      const open = topic===0 ? page.items.length===matches.length : topic<=5 || !!q;
+      const open = topic===0 ? page.items.length===matches.length : topic<=5 || !!q ||
+        matches.some(item=>item.media_status==="stored" || item.media_status==="preview");
       const [first,...rest] = matches;
-      const older = rest.length && !q && topic!==0
+      const older = rest.length && !q && topic!==0 && topic!==6 && topic!==7
         ? el("details",{},el("summary",{},"Earlier messages ("+rest.length+")"),rest.map(source))
         : rest.map(source);
-      body.append(el("details",{open},el("summary",{},page.sections[topic]),source(first),older));
+      const section = el("details",{open},el("summary",{},page.sections[topic]),source(first),older);
+      body.append(section);
+      if ((topic===6 || topic===7) && first.topic_count > matches.length) {
+        const seen = new Set(matches.map(item => item.id));
+        let offset = matches.length;
+        const more = el("button",{class:"link moreMedia",onclick:async () => {
+          more.disabled = true;
+          try {
+            const params = new URLSearchParams({media:first.type,offset,q});
+            const {items} = await api(base+"wiki?"+params);
+            if (!current()) return;
+            for (const item of items) {
+              if (!seen.has(item.id)) more.before(source(item));
+              seen.add(item.id);
+            }
+            offset += items.length;
+            if (!items.length || offset >= items[0].topic_count) more.remove();
+            else more.textContent = "Show more ("+(items[0].topic_count-offset)+")";
+          } catch {
+            more.textContent = "Retry loading media";
+          } finally { more.disabled = false; }
+        }},"Show more ("+(first.topic_count-offset)+")");
+        section.append(more);
+      }
     }
   } catch {
     if (current()) body.textContent = "Could not load this customer’s wiki. Try searching again.";

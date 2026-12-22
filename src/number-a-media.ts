@@ -8,7 +8,7 @@ import { fileTypeFromBuffer } from "file-type";
 import { notifyChats } from "./admin/chat-updates.ts";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
-import { MAX_STORED_MEDIA_BYTES, MAX_PROMPT_IMAGE_BYTES, PROMPT_IMAGES } from "./local-media.ts";
+import { MAX_STORED_MEDIA_BYTES, MAX_PROMPT_IMAGE_BYTES, PROMPT_IMAGES, unavailableMediaMessage } from "./local-media.ts";
 import { numberADigits, numberASession } from "./number-a.ts";
 import { redactSensitive } from "./sensitive.ts";
 import { describeWikiPhoto, listRoutes } from "./llm.ts";
@@ -25,6 +25,19 @@ export const numberAScope = `
   FROM linked_chats c JOIN linked_sessions s ON s.id=c.session_id
   JOIN linked_messages m ON m.session_id=c.session_id AND m.chat_jid=c.jid
   WHERE s.id=$1 AND s.phone=$2 AND NOT c.is_group`;
+export const adminMediaFields = `
+  CASE WHEN m.raw_type IN ('audio','image') THEN m.id END AS media_id,
+  m.raw_type AS media_kind,
+  CASE WHEN m.media_state='pending' AND m.media_attempt_at<now()-interval '5 minutes' THEN 'failed'
+       ELSE coalesce(m.media_state,'unavailable') END AS media_status`;
+
+export function readableMediaText(type:string, content:string|null) {
+  if (!["image","audio","video"].includes(type)) return content;
+  const marker = unavailableMediaMessage(type);
+  if (!content || content === marker) return "";
+  return content.endsWith("\n"+marker) ? content.slice(0,-marker.length-1) : content;
+}
+
 export const retryableVideo = `(m.raw_type='video' AND m.visual_note IS NULL AND m.visual_attempts < 3
   AND (m.visual_attempt_at IS NULL OR m.visual_attempt_at < now()-interval '5 minutes')
   AND EXISTS (SELECT 1 FROM app_settings WHERE key=$1 || '.wiki.video' AND value=1))`;

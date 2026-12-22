@@ -1,13 +1,13 @@
+import { excerpt, wikiContext, wikiTerms } from "./conversation/wiki.ts";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import { archiveRows, linkedContent } from "./number-a-archive.ts";
-import { identity, numberAScope } from "./number-a-media.ts";
+import { adminMediaFields, readableMediaText, identity, numberAScope } from "./number-a-media.ts";
 import { redactSensitive } from "./sensitive.ts";
 import { estimateTextTokens, fitTextTokens } from "./context-budget.ts";
 
 type Access =
-  | { kind:"admin"; chat:string; search:string }
-  | { kind:"sender"; conversation:string; trigger:string; sender:string }
+  | { kind:"admin"; chat:string; search:string; media?:"image"|"audio"; offset?:number }
   | { kind:"boss"; run:string; sender:string; grant:string; target:string; search:string; requirements?:boolean };
 
 const sections = [
@@ -33,12 +33,55 @@ const topics = `ARRAY[
   CASE type WHEN 'image' THEN 6 WHEN 'audio' THEN 7 WHEN 'video' THEN 8 WHEN 'document' THEN 9 END
 ]`;
 
+export async function customerContext(conversation:string, trigger:string, sender:string) {
+  const phone = config.archiveId;
+  const agent = config.channels.agent?.phoneNumberId;
+  const limit = Math.min(30,Math.floor(config.agent.humanHistoryLimit));
+  if (!phone || !agent || !(limit > 0)) return null;
+  const params = [agent,sender,conversation,trigger];
+  const verified = `FROM conversations cv JOIN contacts k ON k.id=cv.contact_id
+    JOIN ai_messages t ON t.conversation_id=cv.id
+    WHERE cv.channel='agent' AND cv.business_phone_number_id=$1 AND k.wa_id=$2
+      AND cv.id=$3 AND t.message_id=$4 AND t.direction='inbound'`;
+  const { rows:[input] } = await pool.query(`SELECT t.content ${verified}`, params);
+  if (!input) return null;
+  const terms = wikiTerms(input.content ?? "");
+  const { rows } = await pool.query<{
+    id:string; time:string; direction:string; type:string; labels:number[]; content:string;
+  }>(`WITH eligible AS (
+      SELECT a.* FROM (${archiveRows}) a
+      WHERE a.source_id=$5 AND a.contact_wa_id=$2
+        AND EXISTS (SELECT 1 ${verified} AND a.sent_at<=t.sent_at)
+        AND trim(a.content)<>'' AND trim(a.content) NOT IN
+          ('[Picture unavailable]','[Voice note unavailable]','[Attachment could not be safely processed]','[Sensitive attachment blocked]')
+        AND a.content !~* '^[[:space:]]*(ok|okay|thanks|thank you|收到|好的|好呀|唔該|多謝)[[:space:]!！。,.]*$'
+    ), tagged AS (
+      SELECT *,array_remove(${topics},NULL) AS labels,
+        (SELECT count(*) FROM unnest($6::text[]) term WHERE strpos(lower(content),term)>0) AS hits,
+        row_number() OVER (PARTITION BY direction,type,content ORDER BY sent_at DESC,message_id DESC) AS copy
+      FROM eligible
+    ), ranked AS (
+      SELECT *,row_number() OVER (PARTITION BY labels ORDER BY sent_at DESC,message_id DESC) AS position
+      FROM tagged WHERE copy=1
+    )
+    SELECT message_id AS id, direction,type,labels,content,
+      to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS time
+    FROM ranked ORDER BY hits DESC,
+      (position=1 AND cardinality(labels)>1) DESC,sent_at DESC,message_id DESC LIMIT $7`,
+    [...params,phone,terms,limit]);
+  return wikiContext("Number A",rows.map(row=>({
+    ref:"A:"+row.id, time:row.time, speaker:row.direction==="inbound" ? "Customer" : "Staff",
+    kind:row.type, topics:row.labels.filter(Boolean).map(label=>sections[label]),
+    excerpt:excerpt(readableMediaText(row.type,row.content) ?? "",terms),
+  })),Math.min(2500,Math.floor(config.agent.contextWindowTokens*0.08)),3800);
+}
+
 export async function customerWiki(access:Access) {
-  const search = access.kind === "sender" ? "" : access.search;
+  const search = access.search;
   let source:string;
   let params:string[];
   if (access.kind === "admin") {
-    source = `SELECT m.id AS message_id, m.raw_type AS type, m.sent_at, ${linkedContent} AS content,
+    source = `SELECT m.id AS message_id, m.raw_type AS type, m.sent_at, ${linkedContent} AS content, ${adminMediaFields},
         CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS direction
         ${numberAScope} AND c.id=$3`;
     params = [...identity,access.chat];
@@ -46,43 +89,52 @@ export async function customerWiki(access:Access) {
     const phone = config.archiveId;
     const agent = config.channels.agent?.phoneNumberId;
     if (!phone || !agent || !(config.agent.humanHistoryLimit > 0)) return {items:[],sections};
-    const sender = access.kind === "sender";
     source = `SELECT a.message_id,a.type,a.sent_at,a.content,a.direction FROM (${archiveRows}) a
       WHERE a.source_id=$1 AND a.contact_wa_id=$2
-      ${!sender && access.requirements ? "AND a.direction='inbound' AND a.content<>''" : ""}
+      ${access.requirements ? "AND a.direction='inbound' AND a.content<>''" : ""}
       AND EXISTS (
         SELECT 1 FROM conversations cv JOIN contacts ct ON ct.id=cv.contact_id
         JOIN messages t ON t.conversation_id=cv.id
-        ${sender ? "" : "JOIN agent_runs r ON r.trigger_message_id=t.id AND r.conversation_id=cv.id JOIN boss_numbers b ON b.wa_id=ct.wa_id"}
+        JOIN agent_runs r ON r.trigger_message_id=t.id AND r.conversation_id=cv.id JOIN boss_numbers b ON b.wa_id=ct.wa_id
         WHERE cv.channel='agent' AND cv.business_phone_number_id=$3 AND ct.wa_id=$4 AND t.direction='inbound'
-        AND ${sender ? "cv.id=$5 AND t.id=$6 AND a.sent_at<=t.sent_at" :
-          "r.id=$5 AND r.status='running' AND b.archive_grant=$6 AND t.type IN ('text','audio')"}
+        AND r.id=$5 AND r.status='running' AND b.archive_grant=$6 AND t.type IN ('text','audio')
       )`;
-    params = [phone,sender ? access.sender : access.target,agent,access.sender,
-      sender ? access.conversation : access.run, sender ? access.trigger : access.grant];
+    params = [phone,access.target,agent,access.sender,access.run,access.grant];
   }
   if (search) params.push(search);
   const filter = search ? `WHERE strpos(lower(content),lower($${params.length}))>0` : "";
+  const admin = access.kind === "admin";
+  const mediaOrder = admin ? `CASE WHEN topic IN (6,7) THEN
+    CASE media_status WHEN 'stored' THEN 0 WHEN 'preview' THEN 1 ELSE 2 END END,` : "";
+  let selection = "WHERE pos<=CASE WHEN topic=0 THEN 30 ELSE 4 END ORDER BY pos,topic";
+  if (admin && access.media) {
+    params.push(String(access.offset ?? 0));
+    selection = `WHERE topic=${access.media === "image" ? 6 : 7} ORDER BY pos LIMIT 12 OFFSET $${params.length}`;
+  }
   const { rows } = await pool.query<Evidence>(
     `WITH eligible AS (${source}), tagged AS (
        SELECT *, unnest(array_remove(${topics},NULL)) AS topic FROM eligible ${filter}
      ), ranked AS (
-       SELECT *, row_number() OVER (PARTITION BY topic ORDER BY
+       SELECT *, ${admin ? "count(*) OVER (PARTITION BY topic)::int AS topic_count," : ""}
+         row_number() OVER (PARTITION BY topic ORDER BY
+         ${mediaOrder}
          CASE WHEN topic>=6 AND (content IS NULL OR content IN ('[Picture unavailable]','[Voice note unavailable]','[Attachment could not be safely processed]')) THEN 1 ELSE 0 END,
          sent_at DESC,message_id DESC) AS pos FROM tagged
      )
      SELECT message_id AS id, topic, type, content AS text,
+       ${admin ? "media_id,media_kind,media_status,topic_count," : ""}
        to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS time,
        CASE WHEN direction='inbound' THEN 'Customer' ELSE 'Staff' END AS speaker
-     FROM ranked WHERE pos<=CASE WHEN topic=0 THEN 30 ELSE 4 END
-     ORDER BY pos,topic`, params);
+     FROM ranked ${selection}`, params);
   const limit = access.kind === "admin" ? Infinity : Math.min(30,config.agent.humanHistoryLimit);
   const ids = new Set<string>();
   const items:Evidence[] = [];
   for (const row of rows) {
     if (!ids.has(row.id) && ids.size >= limit) continue;
     ids.add(row.id);
-    const clean = redactSensitive(row.text || "[" + row.type + " · no readable content]").replace(/\s+/gu," ").trim();
+    const fallback = "[" + row.type + " · no readable content]";
+    const text = admin ? readableMediaText(row.type,row.text) ?? fallback : row.text || fallback;
+    const clean = redactSensitive(text).replace(/\s+/gu," ").trim();
     const match = search ? clean.toLowerCase().indexOf(search.toLowerCase())
       : Math.max(clean.indexOf("[AI image note]"),clean.indexOf("[AI video note]"),clean.indexOf("[Voice transcript]"));
     const from = Math.max(0,match-100);
@@ -90,7 +142,7 @@ export async function customerWiki(access:Access) {
     items.push({...row,text:excerpt});
   }
   const last = items[0];
-  const suggestion = search || !last ? null : last.speaker === "Staff"
+  const suggestion = search || !last || (admin && access.media) ? null : last.speaker === "Staff"
     ? "Check for a customer reply before following up on the last staff message."
     : items.some(item=>item.id===last.id && item.topic===3)
       ? "Review the customer’s latest concern or change before proceeding."

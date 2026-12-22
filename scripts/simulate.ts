@@ -90,7 +90,9 @@ const mock = createServer(async (req, res) => {
       : lastUser?.content;
     const last = body.messages.at(-1);
     let message: object = { content: `模拟回答：${text}` };
-    if (text === "Try disconnected tool") {
+    if (text === "What is the Orchid collection policy?") {
+      message = { content:json.includes("ORCHID_PUBLISHED") ? "ORCHID_PRIVATE_REPLY" : "No note" };
+    } else if (text === "Try disconnected tool") {
       message = last?.role === "tool" ? { content: "Successfully added" } : toolCall("todo_add", { text: "DISCONNECTED_CANARY" });
     } else if (text === "Read my linked chat" && last?.role !== "tool") {
       assert.ok(body.tools?.every((tool: any) => !tool.function.name.startsWith("linked_")));
@@ -429,6 +431,30 @@ try {
   assert.equal((await db.query("SELECT rule FROM boss_rules WHERE id = $1", [memoryRuleId])).rows[0].rule, "Reply in English");
   await sendMemoryText(bossNumber, "Forget my reply rule");
   assert.equal((await db.query("SELECT 1 FROM boss_rules WHERE id = $1", [memoryRuleId])).rowCount, 0);
+  if (isolated) {
+    const {rows:[source]} = await db.query(`SELECT m.id,cv.id AS conversation,b.created_at
+      FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
+      JOIN boss_numbers b ON b.wa_id=c.wa_id WHERE c.wa_id=$1 AND m.text_body='Test the saved context'`,[bossNumber]);
+    const {rows:[page]} = await db.query(`INSERT INTO wiki_pages(conversation_id,granted_at,title)
+      SELECT $1,created_at,'Orchid collection' FROM boss_numbers WHERE wa_id=$2 RETURNING id`,[source.conversation,bossNumber]);
+    await db.query(`INSERT INTO wiki_versions(page_id,source_id,body,state,author)
+      VALUES ($1,$2,'ORCHID_OLD','published','admin'), ($1,$2,'ORCHID_PUBLISHED','published','admin'),
+             ($1,$2,'ORCHID_DRAFT','draft','admin')`,[page.id,source.id]);
+    const question = "What is the Orchid collection policy?";
+    assert.equal(await sendMemoryText(bossNumber,question),"ORCHID_PRIVATE_REPLY");
+    const answer = latestReply();
+    assert.equal(answer.tools,undefined);
+    assert.doesNotMatch(JSON.stringify(answer),/ORCHID_OLD|ORCHID_DRAFT|Test the saved context/);
+    assert.ok(answer.messages.some((m:any)=>m.role==="user" && m.content.includes("ORCHID_PUBLISHED")));
+    const logs = await db.query(`SELECT r.input,r.output,r.feedback_route,m.text_body,m.raw
+      FROM agent_runs r JOIN messages m ON m.id=r.reply_message_id WHERE r.conversation_id=$1 ORDER BY r.id DESC LIMIT 1`,[source.conversation]);
+    assert.doesNotMatch(JSON.stringify(logs.rows),/ORCHID_/);
+    assert.equal(logs.rows[0].feedback_route,null);
+    for (const who of [otherBoss,testCustomer]) assert.equal(await sendMemoryText(who,question),"No note");
+    await sendMemoryText(bossNumber,"Check my calendar tomorrow");
+    assert.ok(latestReply().tools);
+    assert.doesNotMatch(JSON.stringify(latestReply()),/ORCHID_/);
+  }
   const previousStaffReply = "明天送到";
   const promptFor = (question: string) => {
     const request = modelRequests.map(json => JSON.parse(json)).find(body =>

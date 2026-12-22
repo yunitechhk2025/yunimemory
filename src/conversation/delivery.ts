@@ -1,13 +1,19 @@
+import { currentWikiVersions } from "../boss-wiki.ts";
 import type { ArchiveResult } from "./archive.ts";
 import { config } from "../config.ts";
 import { pool } from "../db.ts";
 import { sendText } from "../integrations/whatsapp.ts";
 
-export async function deliverPrepared(id: string, send = sendText, archive?: ArchiveResult): Promise<void> {
+type WikiReply = {runId:string; versions:string[]; text:string};
+
+export async function deliverPrepared(id: string, send = sendText, privateReply?: ArchiveResult | WikiReply): Promise<void> {
+  const archive = privateReply && "grant" in privateReply ? privateReply : undefined;
+  const wiki = privateReply && "versions" in privateReply ? privateReply : undefined;
   const channel = config.channels.agent;
   if (!channel) return;
-  const allowed = !archive || (archive.runId === id && archive.phone === config.archiveId &&
-    Boolean(archive.grant) && config.agent.humanHistoryLimit > 0);
+  const allowed = !privateReply || (privateReply.runId === id && (archive
+    ? archive.phone === config.archiveId && Boolean(archive.grant) && config.agent.humanHistoryLimit > 0
+    : Boolean(wiki?.versions.length)));
   const { rows: [run] } = await pool.query(
     `UPDATE agent_runs r SET delivery_state = 'sending'
      FROM conversations cv JOIN contacts c ON c.id = cv.contact_id
@@ -19,11 +25,14 @@ export async function deliverPrepared(id: string, send = sendText, archive?: Arc
        AND c.wa_id = r.delivery_recipient AND r.delivery_deadline > clock_timestamp()
        AND (r.delivery_source IN ('boss-api', 'demo-api')) =
            EXISTS (SELECT 1 FROM boss_numbers b WHERE b.wa_id = c.wa_id)
+       AND (($5::bigint[] IS NULL AND r.boss_wiki_versions IS NULL) OR
+         (r.delivery_source='boss-api' AND r.boss_wiki_versions=$5 AND m.source='webhook'
+           AND m.type IN ('text','audio') AND $5 <@ ${currentWikiVersions}))
        AND (($3::uuid IS NULL AND r.archive_grant IS NULL) OR
          (r.delivery_source='boss-api' AND r.archive_grant=$3 AND EXISTS (
            SELECT 1 FROM boss_numbers b WHERE b.wa_id=c.wa_id AND b.archive_grant=$3)))
      RETURNING r.conversation_id, r.output, r.delivery_source, r.delivery_recipient`,
-    [id, channel.phoneNumberId, archive?.grant ?? null, allowed],
+    [id, channel.phoneNumberId, archive?.grant ?? null, allowed, wiki?.versions ?? null],
   );
   if (!run) {
     await pool.query(
@@ -33,7 +42,7 @@ export async function deliverPrepared(id: string, send = sendText, archive?: Arc
     return;
   }
   try {
-    const sent = await send(channel, run.delivery_recipient, archive?.text ?? run.output);
+    const sent = await send(channel, run.delivery_recipient, privateReply?.text ?? run.output);
     if (!sent.waMessageId) throw new Error("Missing WhatsApp message ID");
     await pool.query(
       `WITH saved AS (
@@ -46,7 +55,7 @@ export async function deliverPrepared(id: string, send = sendText, archive?: Arc
          delivery_state = 'sent', reply_message_id = saved.id, finished_at = now(),
          latency_ms = (extract(epoch FROM now() - created_at) * 1000)::int
        FROM saved WHERE agent_runs.id = $1`,
-      [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(archive ? {} : sent.request), archive ? "archive-api" : run.delivery_source],
+      [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(privateReply ? {} : sent.request), wiki ? "wiki-api" : archive ? "archive-api" : run.delivery_source],
     );
   } catch {
     await pool.query(

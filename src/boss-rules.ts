@@ -56,6 +56,7 @@ export async function loadBossRuleTurn(conversationId: string, afterId: string, 
          AND r.finished_at >= now() - interval '15 minutes'
      ) AS awaiting_rule FROM ai_messages
      WHERE conversation_id = $1 AND direction = 'inbound' AND message_id <= $3
+       AND NOT EXISTS (SELECT 1 FROM wiki_versions v WHERE v.source_id=ai_messages.message_id)
        AND (message_id > $2 OR message_id = (
          SELECT max(id) FROM messages WHERE conversation_id = $1 AND direction = 'inbound' AND id <= $2
            AND sent_at >= now() - interval '15 minutes'

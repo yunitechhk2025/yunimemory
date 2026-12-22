@@ -2,6 +2,7 @@ process.env.WA_HUMAN_SOURCE = "cloud";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 test("HTTP routes can run without a worker or database and protect admin assets", async () => {
@@ -45,11 +46,13 @@ test("HTTP routes can run without a worker or database and protect admin assets"
     assert.ok(html.includes('role: "switch", "aria-checked": String(r.archive_enabled)'));
     const primary = html.match(/<header>([\s\S]*?)<\/header>/)?.[1] ?? "";
     assert.deepEqual([...primary.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(match => match[1]),
-      ["Customers", "AI Agent", "Settings"]);
+      ["Customers", "Wiki", "AI Agent", "Settings"]);
     assert.doesNotMatch(primary, /Demo cases|Cloud history|Boss &amp; Google/);
     assert.doesNotMatch(html.match(/<aside>([\s\S]*?)<\/aside>/)?.[1] ?? "", /Disconnect|Refresh names|Cloud history/);
     assert.match(html, /id="phoneDetails"/);
     assert.match(html, /id="wikiDialog"/);
+    assert.match(html, /data-page="wiki">Wiki</);
+    assert.match(html, /data-page="boss-wiki">Boss notes</);
     assert.match(html, /id="wikiPhotos" type="checkbox" disabled/);
     assert.match(html, /id="wikiVideos" type="checkbox" disabled/);
     assert.match(html, /<link rel="icon"[^>]+data:image\/svg\+xml/);
@@ -59,7 +62,33 @@ test("HTTP routes can run without a worker or database and protect admin assets"
     assert.doesNotMatch(html, /Request history|Business App coexistence/);
     assert.doesNotMatch(html, /id="reply(?:Form|Text)"|Reply as the human number/);
     const inline = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1];
-    assert(inline?.includes(`from "${scriptPath}"`));
+    assert(inline && inline.includes(`from "${scriptPath}"`));
+
+    const wikiSource = inline.slice(inline.indexOf("function source(item)"),inline.indexOf("for (const topic of"));
+    assert.match(wikiSource.split("onclick:")[0], /renderMedia\(item,\s*true,\s*true\)/);
+    const mediaSource = inline.slice(inline.indexOf("function renderMedia("),inline.indexOf("async function openConversation("));
+    const render = runInNewContext("("+mediaSource+")", {
+      location:{origin},
+      el:(tag:string,attrs:object,child:unknown) => ({tag,attrs,child}),
+    });
+    const saved = {media_status:"stored", media_id:"123"};
+    const [photo] = render({...saved,media_kind:"image"},true,true);
+    assert.equal(photo.child.tag,"img");
+    assert.equal(photo.child.attrs.src,origin+"/admin/api/number-a/media/123");
+    const [player] = render({...saved,media_kind:"audio"},true,true);
+    assert.equal(player.tag,"audio");
+    assert.equal(player.attrs.src,photo.child.attrs.src);
+    assert.equal(player.attrs.controls,true);
+    assert.equal(player.attrs.preload,"metadata");
+    let label = "";
+    player.replaceWith = (node:{child:string}) => { label=node.child; };
+    player.duration = 0;
+    player.onloadedmetadata();
+    assert.match(label,/No playable audio/);
+    for (const [type,name] of [["image","Photo"],["audio","Voice note"],["video","Video"]]) {
+      const [note] = render({type,media_kind:type,media_id:type==="video" ? null : "123",media_status:"failed"},true,true);
+      assert.ok(note.child.startsWith(name+" unavailable"));
+    }
 
     const script = await fetch(origin + scriptPath, { headers: auth });
     assert.equal(script.status, 200);

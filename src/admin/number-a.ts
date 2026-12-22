@@ -8,7 +8,7 @@ import { numberADisplay } from "../number-a.ts";
 import { numberALink } from "../number-a-link.ts";
 import { limit, offset, requireXhr } from "./request.ts";
 
-import { numberAScope as scope, identity, storedFile, previewPath, retryableVideo, visualSettings, setVisualSettings } from "../number-a-media.ts";
+import { numberAScope as scope, identity, adminMediaFields, readableMediaText, storedFile, previewPath, retryableVideo, visualSettings, setVisualSettings } from "../number-a-media.ts";
 
 export const router = express.Router();
 
@@ -111,7 +111,10 @@ router.get("/chats/:id/wiki", async (req,res) => {
   if (!/^[1-9]\d{0,17}$/.test(req.params.id)) return res.sendStatus(400);
   const search = typeof req.query.q === "string" ? req.query.q.trim() : "";
   if (search.length > 80) return res.sendStatus(400);
-  const wiki = await customerWiki({ kind:"admin", chat:req.params.id, search });
+  const { media, offset: start = "0" } = req.query;
+  if (media !== undefined && media !== "image" && media !== "audio") return res.sendStatus(400);
+  if (typeof start !== "string" || !/^\d{1,9}$/.test(start)) return res.sendStatus(400);
+  const wiki = await customerWiki({ kind:"admin", chat:req.params.id, search, media, offset:Number(start) });
   if (!wiki.items.length && !search) return res.sendStatus(404);
   res.json(wiki);
 });
@@ -122,15 +125,13 @@ router.get("/chats/:id/messages", async (req, res) => {
   if (message !== undefined && (typeof message !== "string" || !/^[1-9]\d{0,17}$/.test(message))) return res.sendStatus(400);
   const { rows } = await pool.query(
     `SELECT m.id AS message_id, m.sent_at, ${linkedContent} AS content, m.raw_type AS type,
-            CASE WHEN m.raw_type IN ('audio','image') THEN m.id END AS media_id,
-            m.raw_type AS media_kind, m.media_mime, m.media_error, ${retryableVideo} AS retry_video,
-            CASE WHEN m.media_state='pending' AND m.media_attempt_at<now()-interval '5 minutes' THEN 'failed'
-                 ELSE coalesce(m.media_state,'unavailable') END AS media_status,
+            ${adminMediaFields}, m.media_mime, m.media_error, ${retryableVideo} AS retry_video,
             m.transcript_error AS transcribe_error,
             CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS direction,
             CASE WHEN m.from_me THEN 'staff' ELSE 'customer' END AS sender_type
      ${scope} AND c.id=$3 AND ($5::bigint IS NULL OR m.id=$5) ORDER BY m.sent_at DESC,m.id DESC LIMIT $4`,
     [...identity, req.params.id, limit(req.query.limit, 500, 5000),message ?? null]);
   if (!rows.length) return res.sendStatus(404);
+  for (const row of rows) row.content = readableMediaText(row.type,row.content);
   res.json(rows.reverse());
 });

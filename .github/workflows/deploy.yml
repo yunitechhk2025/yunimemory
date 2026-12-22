@@ -224,6 +224,26 @@ jobs:
                 const state = phone.ok ? await phone.json() : null;
                 if (!state?.phase || "qr" in state) throw new Error("Number A status check failed");
                 console.log("Number A link state: " + state.phase);
+                for (const path of ["/admin/api/number-a/chats?limit=1", "/admin/api/wiki?limit=1"]) {
+                  const url = new URL(path, phone.url);
+                  const denied = await fetch(url, { redirect: "error" });
+                  await denied.body?.cancel();
+                  if (denied.status !== 401) throw new Error("Expected private wiki directory");
+                  const directory = await fetch(url, {
+                    headers: { Authorization: `Basic ${credentials}` }, redirect: "error",
+                  });
+                  const rows = directory.ok ? await directory.json() : null;
+                  if (!Array.isArray(rows) || rows.length > 1) throw new Error("Wiki directory check failed");
+                  if (path.includes("number-a") && rows.length) {
+                    const page = await fetch(new URL("/admin/api/number-a/chats/" + rows[0].id + "/wiki", phone.url), {
+                      headers: { Authorization: `Basic ${credentials}` }, redirect: "error",
+                    });
+                    if (!page.ok || !(await page.json()).items?.length) throw new Error("Customer wiki page unavailable");
+                    console.log("Customer wiki page verified.");
+                  }
+                  if (path.startsWith("/admin/api/wiki")) console.log("Boss wiki contains notes: " + Boolean(rows.length));
+                }
+                console.log("Authenticated and anonymous wiki directory checks passed.");
                 const wikiUrl = new URL("/admin/api/number-a/wiki-settings", phone.url);
                 const anonymous = await fetch(wikiUrl, { redirect: "error" });
                 await anonymous.body?.cancel();

@@ -89,6 +89,10 @@ async function readPage(options: HistoryOptions, after: string, through: string,
        AND ($5 OR m.source IS DISTINCT FROM 'boss-api')
        AND m.source IS DISTINCT FROM 'demo-api'
        AND m.source IS DISTINCT FROM 'archive-api'
+       AND m.source IS DISTINCT FROM 'wiki-api'
+       AND NOT EXISTS (SELECT 1 FROM wiki_versions v WHERE v.source_id=m.id)
+       AND NOT EXISTS (SELECT 1 FROM agent_runs r JOIN wiki_versions v ON v.source_id=r.trigger_message_id
+         WHERE r.conversation_id=m.conversation_id AND r.reply_message_id=m.id)
        AND COALESCE(a.content,'') !~* '^[[:space:]]*/(archive|wiki)([[:space:]]|$)'
        AND (m.id = $8 OR m.direction <> 'inbound' OR COALESCE(m.text_body, '') !~* '^[[:space:]]*/demo([[:space:]]|$)')
      ORDER BY a.message_id ${descending ? "DESC" : "ASC"} LIMIT $4`,
@@ -152,10 +156,17 @@ function retainRecent(entries: HistoryEntry[], budget: number): HistoryEntry[] {
   return firstTooLarge === -1 ? entries : entries.slice(0, firstTooLarge);
 }
 
+const staleWikiSummary = `EXISTS (
+  SELECT 1 FROM wiki_versions v JOIN messages m ON m.id=v.source_id
+  WHERE m.conversation_id=conversation_summaries.conversation_id AND m.id<=conversation_summaries.through_message_id
+    AND (NOT conversation_summaries.wiki_filtered OR v.created_at>=conversation_summaries.updated_at)
+)`;
+
 async function readSummary(options: HistoryOptions): Promise<Summary | undefined> {
   const { rows } = await pool.query<Summary>(
     `SELECT through_message_id, summary FROM conversation_summaries
-     WHERE conversation_id = $1 AND audience = $2 AND through_message_id < $3`,
+     WHERE conversation_id = $1 AND audience = $2 AND through_message_id < $3
+       AND NOT ${staleWikiSummary}`,
     [options.conversationId, options.boss ? "boss" : "customer", options.triggerMessageId],
   );
   return rows[0];
@@ -209,11 +220,11 @@ async function compactPrefix(
       const text = fitTextTokens(redactSensitive(result), summaryTokens).trim();
       if (!text) break;
       const saved = await pool.query(
-        `INSERT INTO conversation_summaries (conversation_id, audience, through_message_id, summary)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO conversation_summaries (conversation_id, audience, through_message_id, summary, wiki_filtered)
+         VALUES ($1, $2, $3, $4, true)
          ON CONFLICT (conversation_id, audience) DO UPDATE
-           SET through_message_id = EXCLUDED.through_message_id, summary = EXCLUDED.summary, updated_at = now()
-         WHERE conversation_summaries.through_message_id = $5 RETURNING through_message_id`,
+           SET through_message_id = EXCLUDED.through_message_id, summary = EXCLUDED.summary, updated_at = now(), wiki_filtered = true
+         WHERE conversation_summaries.through_message_id = $5 OR ($5=0 AND ${staleWikiSummary}) RETURNING through_message_id`,
         [options.conversationId, options.boss ? "boss" : "customer", watermark, text, after],
       );
       summary = { through_message_id: watermark, summary: text };

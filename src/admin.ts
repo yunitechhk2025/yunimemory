@@ -1,3 +1,4 @@
+import { router as bossWiki } from "./admin/boss-wiki.ts";
 import { router as numberA } from "./admin/number-a.ts";
 import { watchChats } from "./admin/chat-updates.ts";
 // Viewer for the stored conversations, served at /admin.
@@ -18,6 +19,7 @@ const page = (await readFile(new URL("./admin.html", import.meta.url), "utf8"))
   .replaceAll("{{numberADisplay}}", numberADisplay)
   .replace("{{agentConfig}}", config.channels.agent?.phoneNumberId && config.channels.agent.accessToken
     ? "Cloud API configured" : "Cloud API setup incomplete")
+  .replace("{{bossWikiConfigured}}", String(Boolean(config.channels.agent?.phoneNumberId)))
   .replace("{{source}}", config.linked ? "linked" : "cloud");
 const caseScript = await readFile(new URL("./admin/cases.js", import.meta.url), "utf8");
 
@@ -65,6 +67,7 @@ export function createAdminRouter(wakeWorker: () => void) {
   });
 
   admin.use("/api/demo", demoAdmin);
+  admin.use("/api/wiki", bossWiki);
   if (config.linked) admin.use("/api/number-a", numberA);
   admin.use(conversations, createSettingsRouter(wakeWorker));
 

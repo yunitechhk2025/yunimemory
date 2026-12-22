@@ -4,6 +4,7 @@ Yuni Memory records WhatsApp conversations and runs Yuni's customer and boss ass
 
 ## Start here
 
+- After every revision, refresh the local Yuni Memory app before reporting completion. Identify the checkout serving the app, reload or restart it as needed using its existing local configuration, and verify that the updated page or endpoint works. Preserve local data and linked sessions. Report any refresh or verification failure.
 - See the [LLM Wiki](llm-wiki.md) for the task-to-code graph, channel definitions, and verification map.
 
 - Run from the repository root. Use Node.js 22.18+ and npm. Node runs the TypeScript entry point directly, so keep ESM `.ts` imports and erasable TypeScript syntax. Use `npm run check` to type-check and run the standalone and isolated integration tests.
@@ -13,6 +14,7 @@ Yuni Memory records WhatsApp conversations and runs Yuni's customer and boss ass
 
 ## Invariants
 
+- Design both wikis for Yuni’s agent first. Give the agent compact, question-relevant evidence with source, speaker, time and uncertainty. Keep the human viewer useful for verification. Preserve sender, conversation and boss-grant boundaries.
 - WaChi is a separate vendor app. Link the existing Number A WhatsApp Business phone in the Yuni Memory admin console. Only Number B uses Yuni Memory’s Meta app in production. Keep WaChi out of Yuni Memory setup and deployment.
 - Number A (**+852 6611 6071**, linked in Admin → Customers) is a read-only customer data source. Staff send messages directly in WhatsApp, and Yuni Memory archives their replies. Number B (**+852 5361 5061**, `WA_AGENT_PHONE_NUMBER_ID`) is the agent conversation and the only number Yuni Memory uses for outbound messages, reactions, and typing. Authorized users set rules and workflows through their agent conversation.
 - Maintain a source-linked sales wiki for Number A. Yuni can use text, pictures, voice and video within the existing sender and boss permissions. Keep linked visual processing opt-in, exclude video originals from storage, and keep private lookup replies out of model history and diagnostics.
