@@ -1,3 +1,4 @@
+import { archiveRows } from "../number-a-archive.ts";
 import { archiveCommand, archiveHelp } from "./archive.ts";
 // Answers users on the agent WhatsApp number with an LLM.
 import { replyPreferences } from "../reply-preferences.ts";
@@ -84,7 +85,7 @@ function textPrompt(prompt: ChatMessage[], pictureMarker: string): ChatMessage[]
 
 /** The same customer's recent chat with staff on the human number, as background for the agent. */
 function archiveEnabled() {
-  return Boolean(config.channels.human?.phoneNumberId && config.agent.humanHistoryLimit > 0);
+  return Boolean(config.archiveId && config.agent.humanHistoryLimit > 0);
 }
 
 function archiveCapability(turn: RuleTurn, granted: boolean) {
@@ -114,23 +115,21 @@ function archiveCapability(turn: RuleTurn, granted: boolean) {
   }
 }
 
-async function humanChannelContext(conversationId: string, upToMessageId: string, waId: string): Promise<string | null> {
+export async function humanChannelContext(conversationId: string, upToMessageId: string, waId: string): Promise<string | null> {
   if (!archiveEnabled()) return null;
   const { rows } = await pool.query(
     `SELECT a.direction, a.type, a.content,
             to_char(a.sent_at AT TIME ZONE 'Asia/Hong_Kong', 'YYYY-MM-DD HH24:MI') AS time
-     FROM ai_messages a
-     JOIN conversations cv ON cv.id = a.conversation_id
-     WHERE a.channel = 'human'
-       AND cv.business_phone_number_id = $4 AND a.contact_wa_id = $5
+     FROM (${archiveRows}) a
+     WHERE a.source_id = $4 AND a.contact_wa_id = $5
        AND EXISTS (
          SELECT 1 FROM conversations b JOIN messages trigger_msg ON trigger_msg.conversation_id=b.id
          WHERE b.id=$1 AND b.channel='agent' AND b.business_phone_number_id=$6
-           AND b.contact_id=cv.contact_id AND trigger_msg.id=$2 AND trigger_msg.direction='inbound'
+           AND b.contact_id=(SELECT id FROM contacts WHERE wa_id=$5) AND trigger_msg.id=$2 AND trigger_msg.direction='inbound'
            AND a.sent_at <= trigger_msg.sent_at
        )
      ORDER BY a.sent_at DESC, a.message_id DESC LIMIT $3`,
-    [conversationId, upToMessageId, config.agent.humanHistoryLimit, config.channels.human?.phoneNumberId, waId, config.channels.agent?.phoneNumberId],
+    [conversationId, upToMessageId, config.agent.humanHistoryLimit, config.archiveId, waId, config.channels.agent?.phoneNumberId],
   );
   if (rows.length === 0) return null;
   let remaining = Math.min(2500, Math.floor(config.agent.contextWindowTokens * 0.08));

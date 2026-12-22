@@ -11,3 +11,9 @@ const alias = new RegExp(String.raw`(?<!\d)(?:\+?852[\s-]*)?${local.slice(0, 4)}
 export function normalizeNumberAAlias(text: string): string {
   return text.replace(alias, "Number A");
 }
+
+export const numberASession = "number-a-" + numberADigits;
+
+export function isNumberADevice(jid?: string | null): boolean {
+  return new RegExp("^" + numberADigits + "(:[0-9]+)?@s[.]whatsapp[.]net$").test(jid ?? "");
+}

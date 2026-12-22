@@ -1,3 +1,4 @@
+process.env.WA_HUMAN_SOURCE = "cloud";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 

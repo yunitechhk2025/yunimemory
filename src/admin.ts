@@ -1,3 +1,4 @@
+import { router as numberA } from "./admin/number-a.ts";
 import { watchChats } from "./admin/chat-updates.ts";
 // Viewer for the stored conversations, served at /admin.
 import { learningReport, setDefault } from "./learning.ts";
@@ -14,7 +15,8 @@ import { pool } from "./db.ts";
 import { usageReport } from "./usage.ts";
 
 const page = (await readFile(new URL("./admin.html", import.meta.url), "utf8"))
-  .replace("{{numberADisplay}}", numberADisplay);
+  .replaceAll("{{numberADisplay}}", numberADisplay)
+  .replace("{{source}}", config.linked ? "linked" : "cloud");
 const caseScript = await readFile(new URL("./admin/cases.js", import.meta.url), "utf8");
 
 function digest(value: string): Buffer {
@@ -61,6 +63,7 @@ export function createAdminRouter(wakeWorker: () => void) {
   });
 
   admin.use("/api/demo", demoAdmin);
+  if (config.linked) admin.use("/api/number-a", numberA);
   admin.use(conversations, createSettingsRouter(wakeWorker));
 
   admin.get("/api/stats", async (_req, res) => {

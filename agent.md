@@ -8,14 +8,12 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 
 ## Number A and Number B
 
-- **Number A · +852 6611 6071.** Yuni Memory reads and archives customer and staff conversations. Staff reply directly in WhatsApp, and the worker archives their echoes.
+- **Number A · +852 6611 6071.** Yuni Memory reads and archives customer and staff conversations. Staff reply directly in WhatsApp, and the companion archives their replies.
 - **Number B · +852 5361 5061.** Users chat with Yuni and authorized users teach it standing rules, workflows, and preferences. Yuni Memory sends replies, typing indicators, and reactions through Number B.
 
-**Number A change pending, 22 December 2026.** The new customer line is +852 6611 6071. The [Number A app](https://developers.facebook.com/apps/1184718277589674/use_cases/customize/wa-configurations-v2/?business_id=1368077698074949&use_case_enum=WHATSAPP_BUSINESS_MESSAGING) showed the correct `/webhook/human` callback and the previous line +852 6307 6218. The new line was absent. Both account subscriptions were off. The app subscribed to `messages` only among the three relevant fields, with `smb_message_echoes` and `history` off. [Deployed revision 3c38bcd](https://github.com/yunitechhk2025/yunimemory/actions/runs/50651180434) predates this change.
+**22 December 2026 · Local implementation on `change/number-a-66116071`.** Number A is an existing WhatsApp Business phone. Set it up in **Admin → Chats → A · Staff → Link phone**. On +852 6611 6071, open WhatsApp Business → Linked devices → Link a device and scan the private code. Check that a harmless incoming message and a staff reply both appear once. Staff continue replying on their phones. Keep WaChi separate. No Meta setup is needed for A.
 
-Verify the new line in Meta, preserving Business App access for staff. Use its Meta Phone Number ID for `WA_HUMAN_PHONE_NUMBER_ID` and verify the A credential has access to that ID before deploying. An empty token in the deploy workflow can leave the old token on the host. Check the new account subscription in Yuni Memory’s A app and verify an inbound message and staff echo before claiming live capture. Keep Number B separate. Historical snapshots below refer to their original deployments.
-
-Local verification on 22 December 2026 in `change/number-a-66116071` passed `npm run check` with disposable PostgreSQL and mock providers. The Number A filter follows the active phone ID. Admins can still find former chats under All. The worker leaves former media jobs untouched. Webhooks and replay reject an inconsistent A display number, and history requires both the ID and display number. No live messages or history requests were sent.
+The latest deployment checked was [3c38bcd](https://github.com/yunitechhk2025/yunimemory/actions/runs/50651180434). It predates this console change. Earlier Meta registration and subscription observations do not establish that the phone is linked. Local testing with a simulated phone and disposable PostgreSQL verified wrong-phone rejection, reconnect, duplicate intake, isolation from historical phones, screened messages, and admin and agent access. Live pairing and message delivery remain unverified.
 
 The read-only release removes the dashboard composer and reply endpoint for Number A. Number B can use recent Number A records for the same WhatsApp sender. Cross-customer access is off by default. An admin can grant or revoke Number A search per existing boss in Boss & Google via authenticated XHR POST /admin/api/boss/:waId/archive with a boolean enabled. Removing a boss removes the grant. A new grant has a new UUID. Number B processes a standalone /archive command directly without Google or model tools. Only the configured Number A line, one exact international customer number and an optional literal keyword are eligible. The lookup returns up to eight recent screened messages (also capped by AGENT_HUMAN_HISTORY_LIMIT), with each excerpt limited to 380 UTF-16 units. The original inbound command remains in the admin archive. Chat history and summaries exclude commands and private lookup replies. Results stay in memory until the worker claims delivery with the same permission. Number B logs only a placeholder for the response. A restart skips undelivered private results. Send the command again if needed. Revocation cannot recall a message already dispatched.
 
@@ -23,9 +21,9 @@ On 21 December 2026 the isolated delivery and two-number tests exercised grant, 
 
 ### Number A sync and live updates
 
-Admin → Chats → Number A shows the read-only archive. Signed new deliveries trigger an authenticated event stream at /admin/api/chat-updates after normalization commits. It sends only an invalidation signal. The admin page reloads its authorized views and retains a ten-second polling fallback. The inbox stores only screened, allowlisted fields. History changes are accepted only for the configured A ID and matching display number, and the message direction must match the customer thread. Replay uses the same validator. Historical messages use the existing WhatsApp ID deduplication and never trigger replies. The normal 5 MB webhook limit applies.
+Production Compose selects `WA_HUMAN_SOURCE=linked` and a dedicated `number_a_auth` volume. [The link controller](src/number-a-link.ts) restores only the Number A session. Admin status omits QR data. The dashboard requests a code through authenticated XHR while the pairing dialog is open. Disconnect stops recording and retains saved conversations. If the phone still lists the companion, unlink it there too.
 
-The authenticated, XHR-guarded POST /admin/api/number-a/history checks Meta’s phone identity and coexistence flag before requesting an import. Request history only during qualifying Business App onboarding with sharing approved and the history webhook enabled. Meta acceptance is not proof of delivery. The production deploy can use the legacy WhatsApp credential only for the matching Number A ID and app secret. Do not use the Number B token as a fallback.
+[The recorder](src/linked-device.ts) handles direct messages and recent history that WhatsApp shares. It excludes groups, broadcasts and view-once media. Captions, screened PDF text and configured voice transcripts can be saved. Picture and video originals are unavailable on this path. Each message is deduplicated within the session. Authenticated admin chat updates refresh the list. Number B can use the [scoped archive](src/number-a-archive.ts) only with a resolved phone identity and existing permissions. Earlier Cloud chats remain under Cloud history. The separate Cloud fixture mode uses `WA_HUMAN_SOURCE=cloud` and `WA_HUMAN_PHONE_NUMBER_ID`.
 
 21 December 2026: On ce4e1a9, an empty signed public webhook returned 200, but production had no retained events matching A. Meta reported Cloud API without Business App coexistence. App-level messages were subscribed, history and staff echoes were absent. Account-level subscriptions could not be read (100/2388339). Check Meta account access and test an actual inbound message before claiming end-to-end capture. Earlier history discarded by sanitization cannot be recovered by replay. Local signed fixture checks cover screened history, duplicate delivery and admin notification.
 
@@ -47,7 +45,11 @@ The authenticated, XHR-guarded POST /admin/api/number-a/history checks Meta’s 
 
 ```mermaid
 flowchart LR
-    Meta["Meta Cloud API webhooks"] --> Server["Express webhook routes"]
+    Phone["Number A · WhatsApp Business"] --> Companion["Read-only companion"]
+    Companion --> Archive[("Scoped linked messages")]
+    Admin --> Archive
+    Archive -->|"Authorized customer context"| Agent
+    Meta["Number B · Meta Cloud API webhooks"] --> Server["Express webhook routes"]
     Server --> Filter["Local text screening"]
     Filter --> Events[("Sanitized webhook_events")]
     Events --> Worker["Ingest and worker loop"]
@@ -99,9 +101,9 @@ Summaries in `conversation_summaries` cover one conversation and audience throug
 
 Verified locally on 15 December 2026 with disposable PostgreSQL and mock providers. The checks covered 65 verbatim messages below budget, the exact 60% boundary, partial compaction and resume, pending PDFs, history isolation, WhatsApp redelivery, dashboard diagnostics and large tool results. The two-number media simulation also passed.
 
-Both Cloud API numbers apply local text redaction. The human number archives screened content for staff. The agent number supplies screened text to the model. Number A is read-only in Yuni Memory. Staff reply directly through WhatsApp, and the worker screens and archives their message echoes. Number B is the only channel allowed to issue Graph message, reaction, or typing calls.
+Both channels apply local text redaction. The human number archives screened content for staff. The agent number supplies screened text to the model. Number A is read-only in Yuni Memory. Staff reply directly through WhatsApp, and the companion screens and archives their replies. Number B is the only channel allowed to issue Graph message, reaction, or typing calls.
 
-Cloud voice notes and images are archived for both numbers. Configured transcription sends audio to Gemini or a Whisper-compatible API. The agent can send up to three recent JPEG, PNG, or WebP pictures up to 5 MiB each to a vision-capable chat route. The code screens captions and returned transcripts as text. [local-media.ts](src/local-media.ts) continues to screen PDF text through Poppler, up to 20 pages. PDFs with no readable text, unsupported files, failed scans, and files above 8 MiB get a placeholder.
+Cloud voice notes and images are archived for Number B. Configured transcription sends audio to Gemini or a Whisper-compatible API. The agent can send up to three recent JPEG, PNG, or WebP pictures up to 5 MiB each to a vision-capable chat route. The code screens captions and returned transcripts as text. [local-media.ts](src/local-media.ts) continues to screen PDF text through Poppler, up to 20 pages. PDFs with no readable text, unsupported files, failed scans, and files above 8 MiB get a placeholder.
 
 ### WhatsApp video input
 
@@ -133,7 +135,7 @@ flowchart LR
 | `message_status_events` | Delivery history dedupes by WhatsApp message ID, status, and occurrence time. Receipts may arrive independently of the stored message. |
 | `media`, `transcripts`, `ai_messages` | One Cloud media row per message and one transcript per media/model. The view selects the latest transcript and falls back to body, caption, or button text. Screened PDFs add text or a placeholder to the message body. Cloud voice and picture originals are retained in the media archive. |
 | `agent_runs` | One run per batch trigger with prompt, reply, status, error, latency, usage, and optional reply-message link. |
-| `linked_sessions`, `linked_chats`, `linked_messages`, `linked_jid_aliases` | Chats are keyed by session and JID. Linked messages dedupe by session and WhatsApp message ID. These legacy tables are retained separately from Cloud conversations. |
+| `linked_sessions`, `linked_chats`, `linked_messages`, `linked_jid_aliases` | Chats are keyed by session and JID. Linked messages dedupe by session and WhatsApp message ID. These tables are retained separately from Cloud conversations. |
 | `linked_logout_alerts` | Historical companion logout tracking. The alert scheduler is inactive. |
 | `boss_numbers`, `boss_rules`, `google_account`, `todos` | Allowlisted senders, per-boss standing rules, a shared Google OAuth account, and a shared to-do list. |
 | `brief_settings`, `brief_deliveries` | Schedule toggles and one delivery record per brief kind, boss WhatsApp ID, and Hong Kong date. |
@@ -174,7 +176,7 @@ Rules are persisted in PostgreSQL per boss WhatsApp number, loaded for subsequen
 
 ## Legacy linked-phone archive
 
-The running application archives the two configured WhatsApp Business Cloud API numbers. The companion process, pairing and sync routes, dashboard tab, and boss chat tools have been disconnected from the app. Deployment retains the old database tables and the unmounted auth volume. The dashboard omits old diagnostic inputs that include tool turns and linked-chat instructions. Replies already sent to business chats and summaries may contain earlier excerpts. Database records and backups are subject to a separate retention decision.
+The historical multi-phone manager, its general pairing and sync routes, and its boss chat tools remain disabled. Deployment retains the old database tables and the unmounted auth volume. The dashboard omits old diagnostic inputs that include tool turns and linked-chat instructions. Replies already sent to business chats and summaries may contain earlier excerpts. Database records and backups are subject to a separate retention decision.
 
 ## Administration and deployment
 
@@ -183,7 +185,7 @@ The running application archives the two configured WhatsApp Business Cloud API 
 | [admin.ts](src/admin.ts) and [admin.html](src/admin.html) | Basic-auth router and the plain HTML dashboard. Tabs cover chats, webhook errors and replay, agent runs, usage, models, and Boss & Google. Mutations use the dashboard request header. The chat viewer is read-only. Cloud media downloads also require admin auth. |
 | `/admin/google/connect` and `/admin/google/callback` | OAuth flow with a 10-minute, in-memory, one-use state. The exact registered callback must match the host, using HTTP on localhost and HTTPS otherwise. A Node restart clears outstanding state. |
 | [config.ts](src/config.ts) and [.env.example](.env.example) | Environment config. `DATABASE_URL` is mandatory. A business channel needs its phone ID, webhook verify token, and app secret to archive messages. Phone IDs and access tokens control routing and outbound work. Empty `ADMIN_PASSWORD` disables the admin router. |
-| [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), and [production Compose](deploy/docker-compose.prod.yml) | Node 22 runtime with `ffmpeg` in the app image. Local Compose starts PostgreSQL 17. Production mounts the database and media volumes. Its app port binds to loopback, default 3920. |
+| [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), and [production Compose](deploy/docker-compose.prod.yml) | Node 22 runtime with `ffmpeg` in the app image. Local Compose starts PostgreSQL 17. Production mounts database, media and dedicated Number A auth volumes. Its app port binds to loopback, default 3920. |
 | [deploy.sh](deploy/deploy.sh), [host Nginx templates](deploy/nginx/host/), and [Deploy workflow](.github/workflows/deploy.yml) | GitHub Actions can deploy on pushes to `main` or on manual dispatch over SSH. Host Nginx terminates TLS and proxies to the app, with Certbot webroot provisioning as needed. The deployment checks local and origin HTTPS health, then the workflow checks public health. The active host-Nginx script requires `MTLS=off`. |
 | [Diagnose Nginx](.github/workflows/diagnose-nginx.yml) and [Report deploy host](.github/workflows/report-deploy-host.yml) | Manual operations workflows for inspecting the host and app routing. |
 
@@ -200,12 +202,12 @@ The command runs type checking, the standalone tests, the Demo Cases integration
 
 If Docker is unavailable, set `YUNI_TEST_DATABASE_URL` to a dedicated local PostgreSQL server with database creation permission, using a `postgresql://` URL at `127.0.0.1`. The harness creates and drops its own uniquely named databases. For quick checks, run `npm run test:unit` or `npm run typecheck`. To run only the integration checks, use `npm run test:integration`.
 
-For manual app development, use [.env.example](.env.example) to configure a local `.env`, then run `docker compose up -d db` and `npm run dev`. The manual `npm run simulate` command targets the configured app and expects the Graph, model and speech routes to point to its mock at `http://localhost:4010`. Use a disposable database and dummy credentials with that command.
+For manual app development, use [.env.example](.env.example) to configure a local `.env`, then run `docker compose up -d db` and `npm run dev`. The manual `npm run simulate` command requires `WA_HUMAN_SOURCE=cloud`, targets the configured app and expects the Graph, model and speech routes to point to its mock at `http://localhost:4010`. Use a disposable database and dummy credentials with that command.
 
 ## Current gaps and failure boundaries
 
 - The company facts section in [agent-system.md](prompts/agent-system.md) is a placeholder.
-- Text PDFs contribute screened text. The human number archives pictures, and the agent number can read them through a vision model. Drive PDF text uses the Google tool path.
+- Text PDFs contribute screened text. The linked phone stores screened captions, and the agent number can read them through a vision model. Drive PDF text uses the Google tool path.
 - Batch claims prevent automatic re-sends for an already claimed trigger. A process exit after a run claim can leave it in `running`. Briefs also claim before Graph sends and remove the claim on a caught send error. A process exit between claim and send can leave a brief recorded as sent. These are separate database and provider operations.
 - The boss tool registry selects the definitions offered to the model. The dispatcher uses a shared runner. Once a tool has been invoked, the route runner stops on failure to avoid repeating writes.
 

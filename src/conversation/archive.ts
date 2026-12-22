@@ -1,3 +1,4 @@
+import { archiveRows } from "../number-a-archive.ts";
 import { config } from "../config.ts";
 import { pool } from "../db.ts";
 import { redactSensitive } from "../sensitive.ts";
@@ -15,7 +16,7 @@ export async function archiveCommand(runId: string, run: {
      HAVING bool_or(content ~* '^[[:space:]]*/archive([[:space:]]|$)')`,
     [run.conversationId, run.afterId, run.triggerMessageId]);
   if (!batch) return;
-  const phone = config.channels.human?.phoneNumberId;
+  const phone = config.archiveId;
   const denied = "Number A search is unavailable for this account. 此帳號未獲授權或查閱功能未啟用。";
   if (!phone || !(config.agent.humanHistoryLimit > 0)) return denied;
   const match = batch.size === 1 && /^\/archive[ \t]+\+?([1-9][0-9]{5,14})(?:[ \t]+([^\r\n]{1,80}))?$/iu.exec(batch.command.trim());
@@ -32,8 +33,8 @@ export async function archiveCommand(runId: string, run: {
   const [, target, keyword = ""] = match;
   const { rows } = await pool.query(
     `SELECT a.direction, a.content, to_char(a.sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS time
-     FROM ai_messages a JOIN conversations cv ON cv.id=a.conversation_id
-     WHERE cv.business_phone_number_id=$1 AND cv.channel='human' AND a.contact_wa_id=$2
+     FROM (${archiveRows}) a
+     WHERE a.source_id=$1 AND a.contact_wa_id=$2
        AND EXISTS (SELECT 1 FROM boss_numbers WHERE wa_id=$3 AND archive_grant=$4)
        AND a.content <> '' AND strpos(lower(a.content),lower($5))>0
      ORDER BY a.sent_at DESC,a.message_id DESC LIMIT $6`,

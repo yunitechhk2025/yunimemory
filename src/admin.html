@@ -13,7 +13,7 @@
   body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang HK", "Microsoft JhengHei", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
   header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
   header h1 { font-size: 16px; margin: 0; }
-  nav { display: flex; gap: 4px; }
+  nav { flex-wrap:wrap; display: flex; gap: 4px; }
   nav button { border: 0; background: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; color: var(--muted); }
   nav button.active { background: var(--accent); color: #fff; }
   main { flex: 1; min-height: 0; display: flex; }
@@ -39,8 +39,8 @@
   .tag.agent { background: #dbeafe; color: #1e40af; }
 
   #thread { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  #threadHeadHead { padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); min-height: 52px; }
-  #threadHead .subHead .sub { color: var(--muted); font-size: 12px; }
+  #threadHead { padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); min-height: 52px; }
+  #threadHead .sub { color: var(--muted); font-size: 12px; }
   #messages { flex: 1; overflow-y: auto; padding: 16px; background: #efeae2; }
   .empty { color: var(--muted); text-align: center; margin-top: 60px; }
   .day { text-align: center; margin: 14px 0 8px; }
@@ -78,6 +78,34 @@
   th.handle, td.handle { width: 28px; padding-right: 0; text-align: center; }
   body.reordering, body.reordering * { cursor: grabbing; user-select: none; }
 
+  nav details {position:relative}
+  nav details summary {padding:6px 12px; color:#475569; cursor:pointer}
+  nav details div {position:absolute; right:0; z-index:4; top:100%; display:grid; min-width:176px; padding:6px; border-radius:10px; background:white; box-shadow:0 5px 24px #1c364a24}
+  nav details button {text-align:left}
+  nav details button:hover:not(.active) {background:var(--bg)}
+  #messages:has(.guide) {display:grid; place-items:center; background:#f6f8f9}
+  .guide {max-width:465px; padding:20px; color:#475569; line-height:1.6}
+  .guide strong {color:var(--accent); font-size:12px; letter-spacing:1.2px}
+  .guide h2 {color:var(--text); font-size:24px; margin:8px 0 12px; line-height:1.25}
+  .guide ol {padding:16px 0 0; margin:20px 0 0; border-top:1px solid var(--border); list-style:none; counter-reset:item}
+  .guide li {display:flex; gap:12px; align-items:center; margin:12px 0}
+  .guide li::before {content:counter(item); counter-increment:item; padding:3px 0; width:26px; flex:none; border-radius:20px; background:#d9f0eb; color:#11645c; font-weight:600; text-align:center}
+  .channels {display:flex; gap:4px; margin:14px 12px 4px; padding:4px; background:#eef2f4; border-radius:10px}
+  .channels button {font:inherit; font-size:13px; background:none; border:0; padding:8px 4px; color:#475569; flex:1; border-radius:7px; cursor:pointer}
+  .channels button[aria-pressed=true] {background:white; box-shadow:0 1px 3px #17293622; font-weight:600; color:#115e59}
+  #archivePanel {padding:14px 16px 10px; border-bottom:1px solid var(--border)}
+  #archivePanel .sub {margin:4px 0 8px}
+  #phoneState {display:block; margin:6px 0; font-size:13px; font-weight:600}
+  #phoneState::before {content:""; display:inline-block; width:8px; height:8px; background:currentColor; border-radius:50%; margin-right:6px}
+  .primary {background:var(--accent); color:white; padding:8px 14px; border:0; border-radius:7px; cursor:pointer; font:inherit; font-weight:600}
+  dialog {border:0; border-radius:16px; padding:24px; color:var(--text); width:min(420px,95vw); box-shadow:0 12px 80px #102b3a33}
+  dialog::backdrop {background:#11293666}
+  dialog h2 {margin:0 0 8px; font-size:19px}
+  dialog ol {padding-left:20px; line-height:1.8}
+  #phoneCode {display:block; max-width:100%; margin:auto}
+  #phoneCode[hidden] {display:none}
+  #archivePanel button:disabled {opacity:.55}
+  #threadHead .sub {margin:2px 0}
   .back { display: none; margin-right: 8px; }
   @media (max-width: 760px) {
     #chats aside { width: 100%; }
@@ -92,32 +120,41 @@
   <h1>Yuni Memory</h1>
   <nav>
     <button data-view="chats" class="active">Chats</button>
-    <button data-view="events">Webhook events</button>
-    <button data-view="runs">Agent runs</button>
-    <button data-view="learning">Learning</button>
-    <button data-view="usage">Usage</button>
-    <button data-view="models">Models</button>
-    <button data-view="google">Boss &amp; Google</button>
     <button data-view="demo">Demo cases</button>
+    <button data-view="google">Boss &amp; Google</button>
+    <details id="more"><summary>More</summary><div>
+      <button data-view="learning">Learning</button>
+      <button data-view="models">Models</button>
+      <button data-view="usage">Usage</button>
+      <button data-view="runs">Agent runs</button>
+      <button data-view="events">Webhook events</button>
+    </div></details>
   </nav>
 </header>
 <main>
   <section class="view active" id="chats">
     <aside>
-      <div class="filters">
-        <input id="search" type="search" placeholder="Search name, number, text…">
-        <select id="channel">
-          <option value="">All</option>
-          <option value="human">Number A</option>
-          <option value="agent">Number B</option>
-        </select>
+      <div class="channels" role="group" aria-label="Conversation source">
+        <button data-channel="human" aria-pressed="true">A · Staff</button>
+        <button data-channel="agent" aria-pressed="false">B · Agent</button>
+        <button data-channel="" aria-pressed="false">Cloud history</button>
       </div>
-      <div id="archivePanel" style="padding:10px" hidden>
+      <div id="archivePanel">
         <b>Number A · {{numberADisplay}}</b>
-        <p class="sub">New chats appear when WhatsApp delivers them. History import requires Business App coexistence and history sharing.</p>
-        <button id="syncHistory">Request history</button>
-        <p role="status" id="syncResult" class="sub"></p>
+        <span id="phoneState" role="status">Checking connection…</span>
+        <div class="sub" id="phoneStats"></div>
+        <button class="primary" id="pairPhone" hidden>Link phone</button>
+        <button class="link" id="unlinkPhone" hidden>Disconnect</button>
       </div>
+      <div class="filters"><input id="search" type="search" placeholder="Search name, number or message…" aria-label="Search conversations"></div>
+      <dialog id="pairDialog" aria-labelledby="pairTitle">
+        <h2 id="pairTitle">Link {{numberADisplay}}</h2>
+        <p>Yuni will save direct chats and staff replies for customer context. Groups are excluded. Keep replying in WhatsApp Business.</p>
+        <ol><li>Open WhatsApp Business on Number A.</li><li>Go to <b>Linked devices → Link a device</b>.</li><li>Scan the code below. Keep it private.</li></ol>
+        <img id="phoneCode" alt="WhatsApp linking code" hidden>
+        <p id="pairStatus" role="status">Preparing code…</p>
+        <button class="link" id="closePair">Close</button>
+      </dialog>
       <div id="convList"></div>
     </aside>
     <div id="thread">
@@ -164,7 +201,7 @@
       <div class="card">
         <h2>Speech to text</h2>
         <p class="sub">Voice notes stay stored as audio. An enabled Gemini model transcribes them (no separate key). If Gemini is off or that call fails, text is added with an OpenAI-compatible <code>/audio/transcriptions</code> call (default Whisper). Saving here overrides <code>TRANSCRIBE_*</code> without a redeploy. Leave the key blank to keep the current one.</p>
-        <p class="sub">Human-number voice notes cannot be downloaded while <code>WA_HUMAN_ACCESS_TOKEN</code> is empty, so they cannot be transcribed. Agent-number notes use <code>WA_AGENT_ACCESS_TOKEN</code>.</p>
+        <p class="sub">Linked phone voice notes use the transcription provider configured here. Number B downloads use <code>WA_AGENT_ACCESS_TOKEN</code>.</p>
         <form id="sttForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
           <input id="sttBase" required placeholder="https://api.openai.com/v1" style="flex:1;min-width:240px">
           <input id="sttModel" required placeholder="whisper-1" value="whisper-1" style="width:150px">
@@ -289,7 +326,8 @@
 <script type="module">
 import { setupCases } from "/admin/assets/cases.js";
 
-const state = { view: "chats", conversationId: null, conversations: [] };
+const linked = "{{source}}" === "linked";
+const state = { channel: "human", view: "chats", conversationId: null, conversations: [] };
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -354,16 +392,16 @@ async function loadConversations() {
   const request = ++latestList;
   const params = new URLSearchParams();
   const q = document.getElementById("search").value.trim();
-  const channel = document.getElementById("channel").value;
+  const channel = state.channel;
   document.getElementById("archivePanel").hidden = channel !== "human";
   if (q) params.set("q", q);
   if (channel) params.set("channel", channel);
-  const result = await api("conversations?" + params);
+  const result = await api((linked && channel === "human" ? "number-a/chats?" : "conversations?") + params);
   if (request !== latestList) return;
   state.conversations = result;
   const list = document.getElementById("convList");
   if (!state.conversations.length) {
-    list.replaceChildren(el("div", { class: "empty" }, "No conversations"));
+    list.replaceChildren(el("div", { class: "empty" }, q ? "No matching chats" : linked && channel === "human" ? "Saved staff chats will appear here." : "No conversations"));
     return;
   }
   list.replaceChildren(...state.conversations.map((c) => {
@@ -426,7 +464,8 @@ async function loadMessages(scrollToEnd) {
   const box = document.getElementById("messages");
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const request = ++latestThread;
-  const rows = await api("conversations/" + id + "/messages");
+  const staff = linked && state.channel === "human";
+  const rows = await api((staff ? "number-a/chats/" : "conversations/") + id + "/messages");
   if (request !== latestThread) return;
   if (id !== state.conversationId) return;
 
@@ -436,7 +475,7 @@ async function loadMessages(scrollToEnd) {
       el("b", {}, contactName(conv)), " ",
       conv.channel ? el("span", { class: "tag " + conv.channel }, conv.channel) : null,
       el("div", { class: "sub" },
-        "+" + conv.wa_id,
+        conv.wa_id ? "+" + conv.wa_id : "Phone number unavailable",
         conv.business_display_number ? " · to " + conv.business_display_number : "",
         " · " + conv.message_count + " messages"),
       ...(conv.channel === "human" ? [el("div", { class: "sub" }, conv.retired_human
@@ -459,8 +498,8 @@ async function loadMessages(scrollToEnd) {
       nodes.push(el("div", { class: "day" }, el("span", {}, day)));
       lastDay = day;
     }
-    const who = senderLabel(m);
-    const rawLink = el("button", { class: "link", title: "Show raw JSON", onclick: async (e) => {
+    const who = staff && m.direction === "inbound" ? "Customer" : senderLabel(m);
+    const rawLink = staff ? null : el("button", { class: "link", title: "Show raw JSON", onclick: async (e) => {
       const bubble = e.target.closest(".bubble");
       const existing = bubble.querySelector("pre");
       if (existing) { existing.remove(); return; }
@@ -896,6 +935,9 @@ async function loadGoogle() {
 
 function switchView(view) {
   state.view = view;
+  const more = document.getElementById("more");
+  more.open = false;
+  more.querySelector("summary").textContent = more.querySelector('[data-view="' + view + '"]')?.textContent || "More";
   for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b.dataset.view === view);
   for (const v of document.querySelectorAll(".view")) v.classList.toggle("active", v.id === view);
   refresh();
@@ -903,7 +945,7 @@ function switchView(view) {
 
 async function refresh() {
   try {
-    if (state.view === "chats") { await loadConversations(); await loadMessages(false); }
+    if (state.view === "chats") { if (state.channel === "human") void phoneStatus(); await loadConversations(); await loadMessages(false); }
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
     if (state.view === "learning") await loadLearning();
@@ -919,24 +961,93 @@ async function refresh() {
 for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => switchView(b.dataset.view));
 let searchTimer;
 document.getElementById("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadConversations, 250); });
-document.getElementById("syncHistory").addEventListener("click", async event => {
-  const button = event.currentTarget;
-  const status = document.getElementById("syncResult");
-  if (!confirm("Request the one-time Number A history import? Confirm history sharing and the history webhook are enabled before continuing.")) return;
-  button.disabled = true;
-  status.textContent = "Checking Number A with Meta…";
+const byId = id => document.getElementById(id);
+document.addEventListener("click", event => { if (!byId("more").contains(event.target)) byId("more").open = false; });
+function showGuide(connected) {
+  if (state.channel !== "human" || state.conversationId !== null) return;
+  byId("threadHead").textContent = "Staff conversations";
+  byId("messages").replaceChildren(el("div", {class:"guide"},
+    el("strong", {}, "WHATSAPP BUSINESS  /  READ ONLY"),
+    el("h2", {}, connected ? "Number A is connected" : "Keep replying on your phone"),
+    el("p", {}, "Yuni saves direct customer messages and staff replies in one thread per customer. Groups and status updates are excluded."),
+    connected ? el("p", {}, "Select a chat to review it. Only recent history shared by WhatsApp can appear here.") :
+    el("ol", {},
+      el("li", {}, "Choose Link phone to display a private QR code."),
+      el("li", {}, "On {{numberADisplay}}, open WhatsApp Business and choose Linked devices → Link a device."),
+      el("li", {}, "Scan the code. Check that a new customer message and a staff reply both appear here."))));
+}
+const dialog = byId("pairDialog");
+const pairButton = byId("pairPhone");
+const unlinkButton = byId("unlinkPhone");
+const code = byId("phoneCode");
+const labels = { offline:"Disconnected", connected:"Connected · read only", connecting:"Connecting…", qr:"Ready to scan",
+  retrying:"Reconnecting…", wrong_phone:"Wrong phone · link Number A only", failed:"Connection failed" };
+let statusRequest = 0;
+function clearCode() { code.hidden = true; code.removeAttribute("src"); }
+dialog.onclose = clearCode;
+byId("closePair").onclick = () => dialog.close();
+async function phoneStatus() {
+  const indicator = byId("phoneState");
+  if (!linked) { indicator.textContent = "Cloud archive · read only"; return; }
+  const seq = ++statusRequest;
   try {
-    status.textContent = (await post("number-a/history")).message;
-  } catch (error) {
-    status.textContent = error.message;
-    button.disabled = false;
+    const data = await api("number-a/status");
+    if (seq !== statusRequest) return;
+    const phase = data.phase;
+    showGuide(phase === "connected");
+    indicator.textContent = labels[phase];
+    indicator.className = phase === "connected" ? "ok" : "pending";
+    byId("phoneStats").textContent = data.chats + " chats · " +
+      (data.last_saved ? "Last saved " + fmtFull(data.last_saved) : "No messages saved yet") +
+      (data.warning ? " · Some messages could not be saved." : "");
+    pairButton.hidden = ["connected","retrying","connecting"].includes(phase);
+    pairButton.textContent = phase === "qr" ? "Show code" : "Link phone";
+    unlinkButton.hidden = !["connected","retrying","connecting","qr","failed"].includes(phase);
+    unlinkButton.textContent = ["connecting","qr"].includes(phase) ? "Cancel linking" : "Disconnect";
+    if (!dialog.open) return;
+    if (phase === "connected") { dialog.close(); refresh(); return; }
+    if (phase !== "qr") clearCode();
+    byId("pairStatus").textContent = phase === "qr" ? "Recent history depends on what WhatsApp shares." : labels[phase];
+    if (phase === "qr") {
+      const { qr } = await post("number-a/code");
+      if (seq !== statusRequest || !dialog.open) return;
+      if (qr) { code.src = qr; code.hidden = false; } else clearCode();
+    }
+  } catch {
+    if (seq !== statusRequest) return;
+    clearCode();
+    indicator.textContent = byId("pairStatus").textContent = "Connection status unavailable";
+    indicator.className = "fail";
   }
-});
-document.getElementById("channel").addEventListener("change", () => {
+}
+pairButton.onclick = async () => {
+  pairButton.disabled = true;
+  try {
+    await post("number-a/pair");
+    byId("pairStatus").textContent = "Preparing code…";
+    dialog.showModal();
+    await phoneStatus();
+  } catch (error) { alert(error.message); }
+  finally { pairButton.disabled = false; }
+};
+unlinkButton.onclick = async () => {
+  if (!confirm("Stop recording Number A? Saved chats will remain available.")) return;
+  unlinkButton.disabled = true;
+  try { await del("number-a/link"); await phoneStatus(); }
+  catch (error) { alert(error.message); }
+  finally { unlinkButton.disabled = false; }
+};
+setInterval(() => { if (dialog.open && !document.hidden) void phoneStatus(); }, 2000);
+for (const tab of document.querySelectorAll("[data-channel]")) tab.addEventListener("click", () => {
+  state.channel = tab.dataset.channel;
+  for (const item of document.querySelectorAll("[data-channel]")) item.setAttribute("aria-pressed", String(item === tab));
+  byId("search").value = "";
+  byId("convList").replaceChildren();
+  state.signature = null;
   state.conversationId = null;
   document.getElementById("chats").classList.remove("open");
   document.getElementById("threadHead").textContent = "Select a conversation";
-  document.getElementById("messages").replaceChildren();
+  document.getElementById("messages").replaceChildren(el("div",{class:"empty"},"Select a conversation"));
   refresh();
 });
 document.getElementById("failedOnly").addEventListener("change", loadEvents);

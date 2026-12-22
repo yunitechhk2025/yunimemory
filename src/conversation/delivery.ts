@@ -6,7 +6,7 @@ import { sendText } from "../integrations/whatsapp.ts";
 export async function deliverPrepared(id: string, send = sendText, archive?: ArchiveResult): Promise<void> {
   const channel = config.channels.agent;
   if (!channel) return;
-  const allowed = !archive || (archive.runId === id && archive.phone === config.channels.human?.phoneNumberId &&
+  const allowed = !archive || (archive.runId === id && archive.phone === config.archiveId &&
     Boolean(archive.grant) && config.agent.humanHistoryLimit > 0);
   const { rows: [run] } = await pool.query(
     `UPDATE agent_runs r SET delivery_state = 'sending'

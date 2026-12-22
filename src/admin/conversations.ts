@@ -11,6 +11,7 @@ let requestingHistory = false;
 
 router.post("/api/number-a/history", async (req, res) => {
   if (!requireXhr(req, res)) return;
+  if (config.linked) return res.sendStatus(404);
   if (requestingHistory) {
     res.status(409).json({ error: "A history request is already in progress." });
     return;

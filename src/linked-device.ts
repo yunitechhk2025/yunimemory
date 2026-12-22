@@ -1,3 +1,5 @@
+import { isNumberADevice, numberADigits, numberASession } from "./number-a.ts";
+import { notifyChats } from "./admin/chat-updates.ts";
 // Read-only WhatsApp companions. Several phones can be linked at once.
 // Each one has its own Baileys socket, QR, and auth directory on the
 // linked_auth volume. The original single-phone files stay in the auth
@@ -149,7 +151,7 @@ function sessionLogger(id: string): QuietLogger {
     info() {},
     warn() {},
     error(obj, msg) {
-      console.error(`linked device ${id}: ${safeError(msg ?? obj)}`);
+      if (id !== numberASession) console.error(`linked device ${id}: ${safeError(msg ?? obj)}`);
     },
   };
   return logger;
@@ -194,7 +196,7 @@ function logLinked(id: string, err: unknown): void {
   console.error(`linked device ${id}: ${safeError(err)}`);
 }
 
-function disconnectCode(err: unknown): number | undefined {
+export function disconnectCode(err: unknown): number | undefined {
   if (!err || typeof err !== "object" || !("output" in err)) return undefined;
   const code = (err as { output?: { statusCode?: number } }).output?.statusCode;
   return typeof code === "number" ? code : undefined;
@@ -293,7 +295,7 @@ function sessionAuthDir(id: string): string {
   return dir;
 }
 
-function sealReadOnly(sock: WASocket): void {
+export function sealReadOnly(sock: WASocket): void {
   const refuse = (): Promise<never> => Promise.reject(new Error("Linked device is read-only"));
   const target = sock as unknown as Record<string, unknown>;
   for (const name of BLOCKED_METHODS) {
@@ -1016,14 +1018,15 @@ function rememberContact(session: Session, contact: Partial<Contact>): void {
   }).catch((err) => logLinked(session.id, err));
 }
 
-async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
+async function storeMessage(session: Session, msg: WAMessage, source?: WASocket): Promise<void> {
   const waId = msg.key.id;
   const rawJid = msg.key.remoteJid;
-  const download = waId ? takeDownload(session.id, waId) : undefined;
+  const download = waId && !source ? takeDownload(session.id, waId) : undefined;
   if (!waId || !rawJid || ignoredJid(rawJid) || session.removed) {
     return;
   }
   const chatJid = await resolveChatJid(session, rawJid, msg.key.remoteJidAlt);
+  if (source && (isNumberADevice(chatJid) || !isNumberADevice(source.user?.id))) return;
 
   const content = extractMessageContent(msg.message) ?? undefined;
   const contentType = getContentType(content);
@@ -1052,15 +1055,19 @@ async function storeMessage(session: Session, msg: WAMessage): Promise<void> {
     [session.id, waId, chatJid, senderJid, senderName, sentAt(msg), textOf(content), rawTypeOf(contentType, msg.messageStubType), fromMe],
   );
   const id = inserted.rows[0]?.id;
+  if (id && session.id === numberASession) notifyChats();
   const media = linkedMedia(content);
   if (id && media) {
-    const result = download ?? Promise.resolve(unavailableMediaMessage(media.kind));
+    const result = source && (canScreenMedia(media.kind) || media.kind === "audio")
+      ? withMediaSlot(() => readLinkedMedia(source, session.id, msg, media))
+      : download ?? Promise.resolve(unavailableMediaMessage(media.kind));
     void result.then(async (screened) => {
       if (session.removed) return;
       await pool.query(
-        "UPDATE linked_messages SET text_body = concat_ws(chr(10), text_body, $2::text) WHERE id = $1",
-        [id, screened],
+        "UPDATE linked_messages SET text_body = concat_ws(chr(10), text_body, $2::text) WHERE id = $1 AND session_id = $3",
+        [id, screened, session.id],
       );
+      if (session.id === numberASession) notifyChats();
     }).catch((err) => logLinked(session.id, err));
   }
 }
@@ -2471,5 +2478,59 @@ export async function linkedDeviceView(query?: string | null, sessionFilter?: st
       phone_label: chat.phoneLabel,
       not_saved: chat.notSaved,
     })),
+  };
+}
+
+export function numberARecorder(sock: WASocket, current: () => boolean, onError: () => void) {
+  const session = createSession(numberASession);
+  session.live = sock;
+  session.meJid = sock.user?.id ?? null;
+  session.phone = numberADigits;
+  let ready = false;
+  const verified = () => current() && isNumberADevice(sock.user?.id);
+  const direct = (jid?: string | null) => !!jid && /^[1-9]\d{5,19}(:\d+)?@(s\.whatsapp\.net|lid)$/.test(jid)
+    && !isNumberADevice(jid) && jid !== sock.user?.lid;
+  let tail = Promise.resolve();
+  function queue(job: () => Promise<void>) {
+    if (!verified()) return tail;
+    tail = tail.then(async () => {
+      if (!verified()) return;
+      if (!ready) {
+        await ensureSessionRow(numberASession, numberADigits);
+        ready = true;
+      }
+      await job();
+    }).catch(onError);
+    return tail;
+  }
+  return {
+    mapping(lid: string, pn: string) {
+      return queue(async () => {
+        if (direct(lid) && isLidJid(lid) && direct(pn) && barePnJid(pn)) {
+          const existing = await pool.query("SELECT 1 FROM linked_chats WHERE session_id=$1 AND jid=$2", [numberASession, lid]);
+          if (existing.rowCount) await foldChat(numberASession, lid, barePnJid(pn)!);
+        }
+      });
+    },
+    record(messages: WAMessage[]) {
+      return queue(async () => {
+        for (const msg of messages) {
+          if (!verified()) return;
+          const key = msg.key;
+          if (!key?.id || !direct(key.remoteJid) || !msg.message || typeof key.fromMe !== "boolean") continue;
+          if (key.remoteJidAlt && !direct(key.remoteJidAlt)) continue;
+          if (msg.broadcast || msg.key.participant || msg.participant) continue;
+          const body = msg.message.ephemeralMessage?.message ?? msg.message;
+          if (body.viewOnceMessage || body.viewOnceMessageV2 || body.viewOnceMessageV2Extension ||
+              body.groupStatusMessage || body.groupStatusMessageV2 || body.imageMessage?.viewOnce ||
+              body.videoMessage?.viewOnce || body.audioMessage?.viewOnce) continue;
+          try {
+            await storeMessage(session, msg, sock);
+          } catch {
+            onError();
+          }
+        }
+      });
+    },
   };
 }

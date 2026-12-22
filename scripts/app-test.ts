@@ -1,3 +1,4 @@
+process.env.WA_HUMAN_SOURCE = "cloud";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -39,6 +40,8 @@ test("HTTP routes can run without a worker or database and protect admin assets"
     assert.match(page.headers.get("content-security-policy") ?? "", /script-src 'self'/);
     const html = await page.text();
     assert.ok(html.includes("Number A · +852 6611 6071"));
+    assert.match(html, /Link phone/);
+    assert.doesNotMatch(html, /Request history|Business App coexistence/);
     assert.doesNotMatch(html, /id="reply(?:Form|Text)"|Reply as the human number/);
     const inline = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1];
     assert(inline?.includes(`from "${scriptPath}"`));

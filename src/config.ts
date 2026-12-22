@@ -1,3 +1,4 @@
+import { numberASession } from "./number-a.ts";
 import { readFileSync } from "node:fs";
 
 function required(name: string): string {
@@ -52,11 +53,16 @@ function contextWindowTokens(): number {
 const graphBase = (process.env.GRAPH_BASE_URL || "https://graph.facebook.com").replace(/\/$/, "");
 const graphVersion = process.env.GRAPH_API_VERSION;
 
+const linked = process.env.WA_HUMAN_SOURCE !== "cloud";
+const human = linked ? undefined : channel("human", "WA_HUMAN");
+
 export const config = {
+  linked,
+  archiveId: linked ? numberASession : human?.phoneNumberId,
   port: Number(process.env.PORT || 3000),
   databaseUrl: required("DATABASE_URL"),
   channels: {
-    human: channel("human", "WA_HUMAN"),
+    human,
     agent: channel("agent", "WA_AGENT"),
   } as Record<ChannelName, ChannelConfig | undefined>,
   graphUrl: graphVersion ? `${graphBase}/${graphVersion}` : graphBase,
