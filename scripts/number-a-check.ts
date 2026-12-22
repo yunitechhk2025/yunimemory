@@ -450,6 +450,26 @@ try {
   assert.equal(sends,0);
   const fullName = await askVoice("What did Morgan Chan send me?");
   assert.ok(fullName && typeof fullName==="object" && fullName.text.includes("需要藍色樣板"));
+  const firstNameQuery = "what did morgan send me recently";
+  await pool.query("UPDATE linked_chats SET notify_name=NULL WHERE session_id=$1 AND jid=$2",[numberASession,jid]);
+  const firstNameReply = await askConsole(firstNameQuery);
+  assert.equal(firstNameReply.private,true);
+  assert.equal(firstNameReply.reply,fullName.text);
+  assert.doesNotMatch(firstNameReply.reply,/STAFF_ONLY|legacy-private|fixture-token-abc987/);
+  const spokenFirstName = await askVoice(firstNameQuery);
+  assert.ok(spokenFirstName && typeof spokenFirstName==="object" && spokenFirstName.grant);
+  assert.equal(spokenFirstName.text,fullName.text);
+  assert.equal((await askConsole("morgan发了什么消息给我")).reply,direct.text);
+  for (const [verified,notify] of [["Morgan Lee",null],["Different name","Morgan Lee"]]) {
+    await pool.query("INSERT INTO linked_chats(session_id,jid,verified_name,notify_name) VALUES ($1,'88776655@lid',$2,$3)",
+      [numberASession,verified,notify]);
+    const clarification = (await askConsole(firstNameQuery)).reply;
+    assert.match(clarification,/full saved name/);
+    assert.doesNotMatch(clarification,/Morgan Chan|需要藍色樣板/);
+    assert.equal(await askVoice(firstNameQuery),clarification);
+    assert.equal((await askConsole("What did Morgan Chan send me?")).reply,fullName.text);
+    await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
+  }
   assert.match(String(await askVoice("What did Morg send me?")),/full saved name/);
   const recent = await askVoice("可以知道我最近联系的客户的信息吗");
   assert.ok(recent && typeof recent==="object" && recent.grant);

@@ -2,7 +2,7 @@ import { completeChat } from "../llm.ts";
 import { pool } from "../db.ts";
 import { config } from "../config.ts";
 import { numberADigits, numberASession } from "../number-a.ts";
-import { archiveRows, customerDisplayName, maskLoginPair } from "../number-a-archive.ts";
+import { archiveRows, maskLoginPair } from "../number-a-archive.ts";
 import { redactSensitive } from "../sensitive.ts";
 import { customerWiki, requirementsBrief, wikiBrief } from "../sales-wiki.ts";
 import { wikiTerms } from "./wiki.ts";
@@ -73,18 +73,19 @@ export async function resolveCustomer(a:CustomerAccess, input:string) {
   const params:unknown[] = [config.archiveId,numberADigits,input];
   const {rows} = await pool.query(`
     SELECT c.phone_digits,c.jid=c.phone_digits||'@s.whatsapp.net' AS canonical,
-      trim(c.saved_name) AS saved_name, ${customerDisplayName} AS display,
+      trim(c.saved_name) AS saved_name,
       lower(trim(c.saved_name))=lower($3) AS exact,
-      lower(split_part(trim(c.saved_name),' ',1))=lower($3) AS first_name
+      lower(substring(c.saved_name from '[^[:space:]]+'))=lower($3) AS first_name
     FROM linked_chats c JOIN linked_sessions s ON s.id=c.session_id
     WHERE s.id=$1 AND s.phone=$2 AND NOT c.is_group AND ${permission(a,params)}
-      AND lower($3) IN (lower(trim(c.saved_name)),lower(split_part(trim(c.saved_name),' ',1)),
-        lower(trim(c.verified_name)),lower(trim(c.notify_name)))
+      AND lower($3) IN (lower(trim(c.saved_name)),lower(substring(c.saved_name from '[^[:space:]]+')),
+        lower(trim(c.verified_name)),lower(substring(c.verified_name from '[^[:space:]]+')),
+        lower(trim(c.notify_name)),lower(substring(c.notify_name from '[^[:space:]]+')))
     LIMIT 2`,params);
   if (rows.length!==1) return;
   const [row] = rows;
-  const corroborated = row.first_name && /^[\p{L}]{2,}$/u.test(input) && row.display?.trim().toLowerCase()===input.toLowerCase();
-  if (!(row.exact || corroborated) || !row.canonical || !/^[1-9][0-9]{5,14}$/u.test(row.phone_digits)) return;
+  const firstName = row.first_name && /^\p{L}{2,}$/u.test(input);
+  if (!(row.exact || firstName) || !row.canonical || !/^[1-9][0-9]{5,14}$/u.test(row.phone_digits)) return;
   return {phone:row.phone_digits as string,label:short(row.saved_name,60)};
 }
 
