@@ -716,7 +716,11 @@ try {
     assert.equal(initial.status,200);
     const first = await initial.json();
     assert.deepEqual(first,{text:"CONSOLE_FIXTURE [CARD REMOVED]",reply:"模拟回答：CONSOLE_FIXTURE [CARD REMOVED]"});
-    const followUp = await chat("Console response screening",[first]);
+    const blocked = await chat("Which customers did I contact recently?");
+    assert.equal(blocked.status,409);
+    const followUp = await chat("Console response screening",[first,
+      {text:"Morgan发了什么消息给我",reply:"PRIVATE_CONSOLE_SENTINEL"}]);
+    assert.doesNotMatch(modelRequests.at(-1)!,/PRIVATE_CONSOLE_SENTINEL|Morgan发了/);
     assert.equal((await followUp.json()).reply,"CVV is [CARD DETAIL REMOVED]");
     const prompt = JSON.parse(modelRequests.at(-1)!);
     assert.equal(prompt.tools,undefined);

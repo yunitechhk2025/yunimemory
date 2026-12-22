@@ -1,6 +1,10 @@
 import { config } from "./config.ts";
 import { numberADigits } from "./number-a.ts";
 
+export function maskLoginPair(text:string) {
+  return text.replace(/^\s*[^\s@]+@[^\s@]+\.[^\s@]+\s+(?=\S*(?:[0-9]|[^\p{L}\s]))\S{8,}\s*$/u,"[LOGIN DETAILS HIDDEN]");
+}
+
 export const customerDisplayName = "coalesce(c.verified_name,c.notify_name,c.saved_name)";
 
 export const linkedContent = `NULLIF(concat_ws(chr(10), NULLIF(

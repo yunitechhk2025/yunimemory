@@ -346,12 +346,12 @@
           <path d="M8 9.5 16 18l8-8.5M16 18v6" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <h3>How can I help?</h3>
-        <p>Ask a business question, draft a customer reply or paste notes for a summary.</p>
+        <p>Ask about recent customers or include a customer’s name to check their Number A chat.</p>
       </div>
       <div id="askLog" role="log" aria-label="Chat with Yuni"></div>
     </div>
     <form id="askForm" autocomplete="off">
-      <div id="askNotice" hidden>Enable an AI model to start chatting. <button type="button" class="link" data-page="models">Open AI models</button></div>
+      <div id="askNotice" hidden>You can look up recent customers and messages. Enable an AI model for analysis and general chat. <button type="button" class="link" data-page="models">Open AI models</button></div>
       <div id="askStatus" role="status"></div>
       <div id="askBox">
         <textarea id="askInput" rows="1" maxlength="4096" aria-label="Message Yuni" aria-describedby="askHint" placeholder="Message Yuni…" required></textarea>
@@ -359,7 +359,7 @@
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 14V2m-5 5 5-5 5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       </div>
-      <p id="askHint">This chat clears on reload. Yuni can’t read or send WhatsApp messages here.<span> Shift + Enter for a new line.</span></p>
+      <p id="askHint">Number A is read-only. Nothing is sent to WhatsApp. Reload clears this chat.<span> Shift + Enter for a new line.</span></p>
     </form>
   </section>
   <section class="view active" id="chats">
@@ -1287,7 +1287,7 @@ let asking = false;
 function updateComposer() {
   askInput.style.height = "auto";
   askInput.style.height = askInput.scrollHeight + "px";
-  byId("askSend").disabled = asking || !askInput.value.trim() || !byId("askNotice").hidden;
+  byId("askSend").disabled = asking || !askInput.value.trim();
   byId("askNew").hidden = asking || !askLog.childElementCount;
 }
 
@@ -1323,7 +1323,7 @@ askInput.onkeydown = event => {
 byId("askForm").onsubmit = async event => {
   event.preventDefault();
   const text = askInput.value.trim();
-  if (asking || !text || !byId("askNotice").hidden) return;
+  if (asking || !text) return;
   asking = true;
   askInput.readOnly = true;
   askInput.value = "";
@@ -1334,8 +1334,12 @@ byId("askForm").onsubmit = async event => {
   try {
     const turn = await post("agent-chat",{text,history:askHistory});
     pending.querySelector("p").textContent = turn.text;
-    askHistory.push(turn);
-    if (askHistory.length > 8) askHistory.shift();
+    if (turn.private) {
+      askHistory.length = 0;
+    } else {
+      askHistory.push(turn);
+      if (askHistory.length > 8) askHistory.shift();
+    }
     askStatus.textContent = "";
     showTurn(false,turn.reply);
   } catch (err) {

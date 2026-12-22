@@ -1,13 +1,14 @@
 import { excerpt, wikiContext, wikiTerms } from "./conversation/wiki.ts";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
-import { archiveRows, linkedContent } from "./number-a-archive.ts";
+import { archiveRows, linkedContent, maskLoginPair } from "./number-a-archive.ts";
 import { adminMediaFields, readableMediaText, identity, numberAScope } from "./number-a-media.ts";
 import { redactSensitive } from "./sensitive.ts";
 import { estimateTextTokens, fitTextTokens } from "./context-budget.ts";
 
 type Access =
   | { kind:"admin"; chat:string; search:string; media?:"image"|"audio"; offset?:number }
+  | { kind:"console"; target:string; search:string; requirements?:boolean; question?:string }
   | { kind:"boss"; run:string; sender:string; grant:string; target:string; search:string; requirements?:boolean; question?:string };
 
 const sections = [
@@ -72,7 +73,7 @@ export async function customerContext(conversation:string, trigger:string, sende
   return wikiContext("Number A",rows.map(row=>({
     ref:"A:"+row.id, time:row.time, speaker:row.direction==="inbound" ? "Customer" : "Staff",
     kind:row.type, topics:row.labels.filter(Boolean).map(label=>sections[label]),
-    excerpt:excerpt(readableMediaText(row.type,row.content) ?? "",terms),
+    excerpt:excerpt(maskLoginPair(readableMediaText(row.type,row.content) ?? ""),terms),
   })),Math.min(2500,Math.floor(config.agent.contextWindowTokens*0.08)),3800);
 }
 
@@ -85,6 +86,12 @@ export async function customerWiki(access:Access) {
         CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS direction
         ${numberAScope} AND c.id=$3`;
     params = [...identity,access.chat];
+  } else if (access.kind==="console") {
+    if (!config.linked || !config.adminPassword || !(config.agent.humanHistoryLimit>0)) return {items:[],sections};
+    source = `SELECT a.message_id,a.type,a.sent_at,a.content,a.direction FROM (${archiveRows}) a
+      WHERE a.source_id=$1 AND a.contact_wa_id=$2
+      ${access.requirements ? "AND a.direction='inbound' AND a.content<>''" : ""}`;
+    params = [identity[0],access.target];
   } else {
     const phone = config.archiveId;
     const agent = config.channels.agent?.phoneNumberId;
@@ -103,7 +110,7 @@ export async function customerWiki(access:Access) {
   }
   if (search) params.push(search);
   const filter = search ? `WHERE strpos(lower(content),lower($${params.length}))>0` : "";
-  const terms = access.kind==="boss" && access.question ? wikiTerms(access.question) : [];
+  const terms = access.kind!=="admin" && access.question ? wikiTerms(access.question) : [];
   const relevance = terms.length ? `row_number() OVER (ORDER BY sent_at DESC,message_id DESC) AS recency,
     (SELECT count(*) FROM unnest($${params.push(terms)}::text[]) term WHERE strpos(lower(content),term)>0) AS hits,` : "";
   const admin = access.kind === "admin";
@@ -137,7 +144,7 @@ export async function customerWiki(access:Access) {
     if (!ids.has(row.id) && ids.size >= limit) continue;
     ids.add(row.id);
     const fallback = "[" + row.type + " · no readable content]";
-    const text = admin ? readableMediaText(row.type,row.text) ?? fallback : row.text || fallback;
+    const text = admin ? readableMediaText(row.type,row.text) ?? fallback : maskLoginPair(row.text || fallback);
     if (terms.length) {
       items.push({...row,text:excerpt(text,terms)});
       continue;

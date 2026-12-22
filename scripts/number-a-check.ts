@@ -334,6 +334,17 @@ try {
     assert.doesNotMatch(JSON.stringify(record),/4111|fixture-key|media_path/);
     assert.equal((await (await get("chats?q=blue%20sample")).json()).length,1);
     assert.equal((await change(false)).status,200);
+    const adminAnswer = await fetch(base+"../agent-chat",{method:"POST",
+      headers:{...auth,"Content-Type":"application/json","X-Requested-With":"yunimemory"},
+      body:JSON.stringify({text:"What is customer Fixture saved name’s budget?",
+        history:[{text:"Unrelated question",reply:"SENTINEL_OTHER_THREAD"}]})});
+    assert.equal(adminAnswer.status,200);
+    assert.equal((await adminAnswer.json()).private,true);
+    const privatePrompt = JSON.parse(requests.at(-1)!);
+    assert.equal(privatePrompt.tools,undefined);
+    assert.equal(privatePrompt.messages.length,2);
+    assert.match(JSON.stringify(privatePrompt),/HKD 300/);
+    assert.doesNotMatch(JSON.stringify(privatePrompt),/SENTINEL_OTHER_THREAD|legacy-private|4111 1111/);
     assert.equal(sends,0);
   } finally {
     vision.close();
@@ -408,10 +419,35 @@ try {
   const visible = await (await get("chats?q=morgan")).json();
   assert.equal(visible[0].profile_name,"Morgan");
   assert.equal(visible[0].saved_name,"Morgan Chan");
+  await pool.query(`INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body)
+    VALUES ($1,'sample-sensitive',$2,now(),'text','fixture@example.com fixture-token-abc987')`,[numberASession,jid]);
   const direct = await askVoice("morgan发了什么消息给我");
   assert.ok(direct && typeof direct==="object" && !direct.analysis);
   assert.match(direct.text,/Morgan Chan[\s\S]*需要藍色樣板/);
   assert.doesNotMatch(direct.text,/STAFF_ONLY|legacy-private/);
+  const askConsole = async (text:string) => {
+    const response = await fetch(base+"../agent-chat",{method:"POST",
+      headers:{...auth,"Content-Type":"application/json","X-Requested-With":"yunimemory"},
+      body:JSON.stringify({text})});
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get("cache-control"),"no-store");
+    return response.json();
+  };
+  const counts = async () => (await pool.query(`SELECT (SELECT count(*) FROM messages) AS messages,
+    (SELECT count(*) FROM agent_runs) AS runs, (SELECT count(*) FROM conversations) AS conversations`)).rows[0];
+  const originalCounts = await counts();
+  const simulated = await askConsole("morgan发了什么消息给我");
+  assert.equal(simulated.private,true);
+  assert.equal(simulated.reply,direct.text);
+  assert.doesNotMatch(simulated.reply,/fixture-token-abc987/);
+  assert.match(simulated.reply,/LOGIN DETAILS HIDDEN/);
+  assert.match((await askConsole("/wiki +"+customer+" 藍色")).reply,/需要藍色樣板/);
+  assert.match((await askConsole("/archive +"+customer+" 藍色")).reply,/需要藍色樣板/);
+  assert.match((await askConsole("number a 信息")).reply,/最近的客戶對話/);
+  assert.match((await askConsole("可以知道我最近联系的客户的信息吗")).reply,/Morgan/);
+  assert.match((await askConsole("幫我總結下 Morgan 嘅要求呀。")).reply,/需要藍色樣板/);
+  assert.deepEqual(await counts(),originalCounts);
+  assert.equal(sends,0);
   const fullName = await askVoice("What did Morgan Chan send me?");
   assert.ok(fullName && typeof fullName==="object" && fullName.text.includes("需要藍色樣板"));
   assert.match(String(await askVoice("What did Morg send me?")),/full saved name/);
@@ -428,6 +464,7 @@ try {
   assert.ok(question && typeof question==="object" && question.analysis);
   assert.match(question.analysis.evidence,/HKD 300/);
   assert.doesNotMatch(question.analysis.evidence,/legacy-private/);
+  assert.doesNotMatch(question.analysis.evidence,/fixture-token-abc987/);
   assert.equal(await question.analysis.authorize(),true);
   await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[other]);
   assert.equal(await question.analysis.authorize(),false);
@@ -438,6 +475,7 @@ try {
   assert.equal(await question.analysis.authorize(),false);
   await pool.query("INSERT INTO linked_chats(session_id,jid,saved_name) VALUES ($1,'88776655@lid','Morgan Lam')",[numberASession]);
   assert.match(String(await askVoice("morgan发了什么消息给我")),/完整.*電話/);
+  assert.match((await askConsole("morgan发了什么消息给我")).reply,/完整.*電話/);
   await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
   await askVoice("number a 信息");
   const {rows:[batch]} = await pool.query(`WITH t AS (

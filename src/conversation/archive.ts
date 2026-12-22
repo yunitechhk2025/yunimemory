@@ -1,7 +1,7 @@
 import { customerRequest, customerQuestion } from "./requirements.ts";
-import { recentCustomers, resolveCustomer, customerMessages, customerEvidence } from "./customer-chats.ts";
-import { customerWiki, requirementsBrief, wikiBrief } from "../sales-wiki.ts";
-import { archiveRows } from "../number-a-archive.ts";
+import { recentCustomers, resolveCustomer, customerMessages, customerEvidence, customerRequirements, consoleReader, type CustomerAccess } from "./customer-chats.ts";
+import { customerWiki, wikiBrief } from "../sales-wiki.ts";
+import { archiveRows, maskLoginPair } from "../number-a-archive.ts";
 import { config } from "../config.ts";
 import { pool } from "../db.ts";
 import { redactSensitive } from "../sensitive.ts";
@@ -56,7 +56,7 @@ export async function archiveCommand(runId: string, run: {
   const phone = config.archiveId;
   const denied = "Number A search is unavailable for this account. 此帳號未獲授權或查閱功能未啟用。";
   if (!phone || !(config.agent.humanHistoryLimit > 0)) return denied;
-  const match = explicit && single && /^\/(archive|wiki)[ \t]+\+?([1-9][0-9]{5,14})(?:[ \t]+([^\r\n]{1,80}))?$/iu.exec(single);
+
   const { rows: [access] } = await pool.query(
     `SELECT b.archive_grant FROM boss_numbers b JOIN contacts c ON c.wa_id=b.wa_id
      JOIN conversations cv ON cv.contact_id=c.id JOIN messages m ON m.conversation_id=cv.id
@@ -77,53 +77,71 @@ export async function archiveCommand(runId: string, run: {
     if (rows.length>1 && !(rows.length===2 && source && (questions.length===1 || open))) {
       return chinese ? "請每次查詢一位客戶或一個問題。" : "Please ask one Number A question at a time.";
     }
-    if (request?.kind==="recent" || (source && !questions.length && !open)) {
-      return result(await recentCustomers(scope,Boolean(chinese),request?.kind==="recent" ? request.direction : undefined));
-    }
-    const named = request && "target" in request ? request : undefined;
-    const input = named?.target ?? open?.target;
-    const contact = input ? await resolveCustomer(scope,input) : undefined;
-    if (!contact) {
-      return chinese
-        ? "Number A 未能確認是哪一位客戶。請提供完整姓名或完整國際電話號碼，例如 /wiki +852XXXXXXXX。"
-        : "I couldn’t identify one Number A customer. Please give the full saved name or send /wiki with the full international phone number.";
-    }
-    const target = contact.phone;
-    const heading = `Number A · ${contact.label} …${target.slice(-4)} · HKT\n`;
-    if (named?.kind==="requirements") {
-      const page = await customerWiki({kind:"boss",run:runId,sender:run.waId,grant:scope.grant,
-        target,search:"",requirements:true});
-      const title = named.chinese ? "近期客戶要求摘錄" : "Recent customer request excerpts";
-      return result(heading+title+"\n"+requirementsBrief(page.items,named.chinese));
-    }
-    if (named) return result(heading+await customerMessages(scope,target,named.chinese,named.kind==="messages"));
-    if (!open) return archiveHelp;
-    const analysis = await customerEvidence(scope,target,open.text);
-    if (!analysis.evidence) return result(heading+(chinese?"未找到可查證的訊息。":"No readable messages found."));
-    return {...result(heading),analysis};
+    const reply = await customerLookup(scope,request,open,Boolean(chinese));
+    return typeof reply==="string" ? reply : {...result(reply.text),analysis:reply.analysis};
   }
 
+  const reply = await archiveByPhone(scope,single);
+  return reply===archiveHelp ? reply : result(reply);
+}
+
+export async function archiveByPhone(scope:CustomerAccess,single?:string) {
+  const match = single && /^\/(archive|wiki)[ \t]+\+?([1-9][0-9]{5,14})(?:[ \t]+([^\r\n]{1,80}))?$/iu.exec(single);
   if (!match) return archiveHelp;
+  const phone = config.archiveId;
+  if (!phone || !(config.agent.humanHistoryLimit>0)) return archiveHelp;
+  if (scope===consoleReader && (!config.linked || !config.adminPassword)) return archiveHelp;
   const [, command, target, keyword = ""] = match;
   if (command.toLowerCase() === "wiki") {
-    const page = await customerWiki({kind:"boss",run:runId,sender:run.waId,grant:access.archive_grant,target,search:keyword});
+    const page = await customerWiki(scope===consoleReader
+      ? {kind:"console",target,search:keyword}
+      : {kind:"boss",run:scope.runId,sender:scope.sender,grant:scope.grant,target,search:keyword});
     const brief = wikiBrief(page.items,2800,3650);
     const text = `Number A · Customer wiki · …${target.slice(-4)} · HKT\n` +
       (page.suggestion ? "Suggested follow-up · "+page.suggestion+"\n" : "") + (brief || "No matching messages. 沒有符合的訊息。");
-    return { runId, grant:access.archive_grant, phone, text };
+    return text;
   }
+  const params:unknown[] = [phone,target,keyword,Math.min(8,config.agent.humanHistoryLimit)];
+  if (scope!==consoleReader) params.push(scope.sender,scope.grant);
   const { rows: messages } = await pool.query(
     `SELECT a.direction, a.content, to_char(a.sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS time
      FROM (${archiveRows}) a
      WHERE a.source_id=$1 AND a.contact_wa_id=$2
-       AND EXISTS (SELECT 1 FROM boss_numbers WHERE wa_id=$3 AND archive_grant=$4)
-       AND a.content <> '' AND strpos(lower(a.content),lower($5))>0
-     ORDER BY a.sent_at DESC,a.message_id DESC LIMIT $6`,
-    [phone, target, run.waId, access.archive_grant, keyword, Math.min(8, config.agent.humanHistoryLimit)]);
+       ${scope===consoleReader ? "" : "AND EXISTS (SELECT 1 FROM boss_numbers WHERE wa_id=$5 AND archive_grant=$6)"}
+       AND a.content <> '' AND strpos(lower(a.content),lower($3))>0
+     ORDER BY a.sent_at DESC,a.message_id DESC LIMIT $4`,params);
   const lines = messages.reverse().map(row => {
-    const body = redactSensitive(row.content).replace(/\s+/gu, " ").trim();
+    const body = redactSensitive(maskLoginPair(row.content)).replace(/\s+/gu, " ").trim();
     return `${row.time} ${row.direction === "inbound" ? "客戶" : "店員"} · ${body.length > 380 ? body.slice(0, 379) + "…" : body}`;
   });
   const text = `Number A · …${target.slice(-4)} · HKT\n` + (lines.join("\n") || "No matching messages. 沒有符合的訊息。");
-  return { runId, grant: access.archive_grant, phone, text };
+  return text;
+}
+
+
+export async function customerLookup(scope:CustomerAccess,request:ReturnType<typeof customerRequest>,
+  open:ReturnType<typeof customerQuestion>,chinese:boolean):Promise<string|Pick<ArchiveResult,"text"|"analysis">> {
+  const result = (text:string) => ({text});
+  if (request?.kind==="recent" || (request?.kind==="source" && !open)) {
+    return result(await recentCustomers(scope,chinese,request?.kind==="recent" ? request.direction : undefined));
+  }
+  const named = request && "target" in request ? request : undefined;
+  const input = named?.target ?? open?.target;
+  const contact = input ? await resolveCustomer(scope,input) : undefined;
+  if (!contact) {
+    return chinese
+      ? "Number A 未能確認是哪一位客戶。請提供完整姓名或完整國際電話號碼，例如 /wiki +852XXXXXXXX。"
+      : "I couldn’t identify one Number A customer. Please give the full saved name or send /wiki with the full international phone number.";
+  }
+  const target = contact.phone;
+  const heading = `Number A · ${contact.label} …${target.slice(-4)} · HKT\n`;
+  if (named?.kind==="requirements") {
+    const title = named.chinese ? "近期客戶要求摘錄" : "Recent customer request excerpts";
+    return result(heading+title+"\n"+await customerRequirements(scope,target,named.chinese));
+  }
+  if (named) return result(heading+await customerMessages(scope,target,named.chinese,named.kind==="messages"));
+  if (!open) return archiveHelp;
+  const analysis = await customerEvidence(scope,target,open.text);
+  if (!analysis.evidence) return result(heading+(chinese?"未找到可查證的訊息。":"No readable messages found."));
+  return {text:heading,analysis};
 }

@@ -1,3 +1,7 @@
+import { archiveByPhone, customerLookup } from "../conversation/archive.ts";
+import { customerRequest, customerQuestion, privateRequest } from "../conversation/requirements.ts";
+import { consoleReader, answerCustomerQuestion } from "../conversation/customer-chats.ts";
+import { plainWhatsApp } from "../plain-whatsapp.ts";
 import express from "express";
 import { config } from "../config.ts";
 import { estimateMessageTokens, estimatePromptTokens } from "../context-budget.ts";
@@ -12,7 +16,7 @@ const maxTurns = 8;
 const consolePrompt = [
   config.agent.systemPrompt,
   "本輪是在 Yuni 管理控制台與同事直接對話。只根據本輪提供的文字和近期對話回答。可幫忙草擬回覆、整理資料和解答業務問題。",
-  "這裡不能查閱 WhatsApp、客戶或私人筆記，不能使用工具、發送訊息或更改設定。不要聲稱已執行操作。"
+  "客戶資料另由 Number A 唯讀查詢處理。如要查閱客戶對話，請用戶提供完整姓名及問題。本輪沒有提供客戶紀錄。不能使用工具、發送訊息或更改設定。"
 ].join("\n");
 
 function validText(value: unknown): value is string {
@@ -35,6 +39,7 @@ function buildPrompt(body: unknown): ChatMessage[] | null {
   let remaining = Math.floor(config.agent.contextWindowTokens * 0.85) - estimatePromptTokens([system,current]);
   if (remaining < 0) return null;
   for (const turn of history.slice().reverse()) {
+    if (privateRequest(turn.text)) continue;
     const user: ChatMessage = {role:"user", content:redactSensitive(turn.text)};
     const assistant: ChatMessage = {role:"assistant", content:redactSensitive(turn.reply)};
     remaining -= estimateMessageTokens(user) + estimateMessageTokens(assistant);
@@ -53,6 +58,25 @@ agentChat.post("/", (req,res,next) => {
     return;
   }
   try {
+    const text = String(prompt.at(-1)!.content);
+    const request = customerRequest(text);
+    const open = request ? undefined : customerQuestion(text);
+    if (request || open || privateRequest(text)) {
+      if (!config.linked || !(config.agent.humanHistoryLimit>0)) {
+        res.status(409).json({error:"Number A customer search is disabled."});
+        return;
+      }
+      const chinese = Boolean(request?.chinese ?? open?.chinese);
+      const lookup = request || open ? await customerLookup(consoleReader,request,open,chinese)
+        : await archiveByPhone(consoleReader,text);
+      let reply = typeof lookup==="string" ? lookup : lookup.text;
+      if (typeof lookup!=="string" && lookup.analysis) {
+        const answer = await answerCustomerQuestion(lookup.analysis);
+        reply += answer.text;
+      }
+      res.json({text,reply:redactSensitive(plainWhatsApp(reply)).slice(0,maxLength),private:true});
+      return;
+    }
     const result = await completeChat(prompt, undefined, undefined, undefined, {});
     res.json({text:prompt.at(-1)!.content, reply:redactSensitive(result.text).slice(0,maxLength)});
   } catch {
