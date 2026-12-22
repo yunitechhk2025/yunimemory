@@ -8,7 +8,7 @@ import { estimateTextTokens, fitTextTokens } from "./context-budget.ts";
 type Access =
   | { kind:"admin"; chat:string; search:string }
   | { kind:"sender"; conversation:string; trigger:string; sender:string }
-  | { kind:"boss"; run:string; sender:string; grant:string; target:string; search:string };
+  | { kind:"boss"; run:string; sender:string; grant:string; target:string; search:string; requirements?:boolean };
 
 const sections = [
   "Recent activity", "Customer needs", "Pricing & quotes", "Concerns & changes",
@@ -48,7 +48,9 @@ export async function customerWiki(access:Access) {
     if (!phone || !agent || !(config.agent.humanHistoryLimit > 0)) return {items:[],sections};
     const sender = access.kind === "sender";
     source = `SELECT a.message_id,a.type,a.sent_at,a.content,a.direction FROM (${archiveRows}) a
-      WHERE a.source_id=$1 AND a.contact_wa_id=$2 AND EXISTS (
+      WHERE a.source_id=$1 AND a.contact_wa_id=$2
+      ${!sender && access.requirements ? "AND a.direction='inbound' AND a.content<>''" : ""}
+      AND EXISTS (
         SELECT 1 FROM conversations cv JOIN contacts ct ON ct.id=cv.contact_id
         JOIN messages t ON t.conversation_id=cv.id
         ${sender ? "" : "JOIN agent_runs r ON r.trigger_message_id=t.id AND r.conversation_id=cv.id JOIN boss_numbers b ON b.wa_id=ct.wa_id"}
@@ -115,4 +117,23 @@ export function wikiBrief(items:Evidence[], budget:number, maxChars = 3800) {
     budget -= estimateTextTokens(line) + 1;
   }
   return lines.join("\n");
+}
+
+export function requirementsBrief(items: Evidence[], chinese: boolean) {
+  const labels = chinese
+    ? ["近期訊息", "需求", "價錢及預算", "更改及疑問", "決定", "時間及跟進", "圖片", "語音", "影片", "文件"]
+    : sections;
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  const recent: string[] = [];
+  for (const item of items) {
+    if (item.speaker !== "Customer" || seen.has(item.text) || !item.text || /^\[[^\]]+\]$/u.test(item.text)) continue;
+    const tags = items.filter(row => row.id === item.id && row.topic !== 0).map(row => labels[row.topic]);
+    seen.add(item.text);
+    const body = item.text.length > 240 ? item.text.slice(0,239) + "…" : item.text;
+    const line = `${item.time} · ${tags.join(" / ") || labels[0]}\n「${body}」`;
+    (tags.length ? lines : recent).push(line);
+  }
+  const missing = chinese ? "未能從近期紀錄確認具體要求。" : "No clear requirements found in recent records.";
+  return lines.length ? lines.slice(0,6).join("\n") : [missing, ...recent.slice(0,2)].join("\n");
 }

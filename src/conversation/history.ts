@@ -1,3 +1,4 @@
+import { privateRequest } from "./requirements.ts";
 import { config } from "../config.ts";
 import { ESTIMATED_IMAGE_TOKENS, estimateMessageTokens, estimateTextTokens, fitTextTokens } from "../context-budget.ts";
 import { pool } from "../db.ts";
@@ -117,6 +118,7 @@ async function latestEntries(options: HistoryOptions, after: string, budget: num
   for (;;) {
     const rows = await readPage(options, after, cursor, true);
     for (const row of rows) {
+      if (row.direction === "inbound" && privateRequest(row.content)) continue;
       const image = Boolean(entries.length < IMAGE_LOOKBACK && images < MAX_PROMPT_IMAGES && row.direction === "inbound"
         && row.type === "image" && options.canUseImage?.(row));
       const text = textFor(row);
@@ -176,6 +178,7 @@ async function compactPrefix(
     let watermark = after;
     for (const row of rows) {
       if (row.pending_media) break;
+      if (row.direction === "inbound" && privateRequest(row.content)) continue;
       const metadata = {
         time: row.sent_at.toISOString(),
         speaker: row.direction === "inbound" ? "customer" : row.sender_type === "staff" ? "staff" : "assistant",

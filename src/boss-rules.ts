@@ -1,3 +1,4 @@
+import { privateRequest } from "./conversation/requirements.ts";
 import { feedback } from "./feedback-styles.ts";
 import { pool } from "./db.ts";
 import type { Tools } from "./llm.ts";
@@ -63,7 +64,7 @@ export async function loadBossRuleTurn(conversationId: string, afterId: string, 
     [conversationId, afterId, triggerId],
   );
   const content = (row: typeof rows[number]) =>
-    row.type === "text" || row.type === "audio" ? row.content?.trim() ?? "" : "";
+    (row.type === "text" || row.type === "audio") && !privateRequest(row.content) ? row.content?.trim() ?? "" : "";
   const messages = rows.filter((row) => BigInt(row.message_id) > BigInt(afterId)).map(content);
   return { messages, preceding: rows[1] ? content(rows[1]) || null : null, awaitingRule: rows[0]?.awaiting_rule ?? false };
 }

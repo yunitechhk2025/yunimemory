@@ -70,7 +70,8 @@ const mock = createServer(async (req, res) => {
     ] }));
   } else if (url.endsWith("/audio/transcriptions")) {
     voiceRequests.push(await readBody(req));
-    res.end(JSON.stringify({ text: voiceRequests.at(-1)?.includes("archive-question")
+    res.end(JSON.stringify({ text: voiceRequests.at(-1)?.includes("requirements-question")
+      ? "幫我總結下 +" + humanCustomer + " 嘅要求呀。" : voiceRequests.at(-1)?.includes("archive-question")
       ? "你可唔可以睇到 Number A 嘅客戶資料？" : "Voice test CVV is 123" }));
   } else if (url.endsWith("/chat/completions")) {
     const json = await readBody(req);
@@ -115,7 +116,8 @@ const mock = createServer(async (req, res) => {
     if (url.startsWith("/download/")) {
       res.setHeader("content-type", mime);
       if (url.includes("MEDIA_VIDEO_OVERSIZE")) res.setHeader("content-length", 16 * 1024 * 1024 + 1);
-      res.end(txt ? Buffer.from("Sample fabric quantity 3 · "+card) : video ? videoBytes : image ? pictureBytes : Buffer.from(url.includes("MEDIA_ARCHIVE") ? "OggS-local-test-archive-question" : "OggS-local-test"));
+      res.end(txt ? Buffer.from("Sample fabric quantity 3 · "+card) : video ? videoBytes : image ? pictureBytes : Buffer.from(url.includes("MEDIA_REQUIREMENTS") ?
+        "OggS-local-test-requirements-question" : url.includes("MEDIA_ARCHIVE") ? "OggS-local-test-archive-question" : "OggS-local-test"));
     } else {
       res.end(JSON.stringify({ url: `${mockOrigin}/download/${url.split("/").at(-1)}`, mime_type: mime }));
     }
@@ -510,6 +512,24 @@ try {
     assert.match(await sendMemoryText(testCustomer,command),/unavailable/);
     assert.match(await sendMemoryText(otherBoss,command),/unavailable/);
     assert.match(await sendMemoryText(bossNumber,"/archive 123"),/完整/);
+    const beforeVoice = sent.length;
+    await postWebhook({ channel: "agent", payload: envelope(agentPhone, "85230000001", "messages", {
+      messages: [{ from: bossNumber, id: `wamid.requirements.voice.${run}`, timestamp: String(Math.floor(Date.now()/1000)),
+        type: "audio", audio: { id: `MEDIA_REQUIREMENTS_${run}`, mime_type: "audio/ogg", voice: true } }],
+    }) });
+    const voiceAnswer = () => sent.slice(beforeVoice).find(item => item.body.type === "text" && item.body.to === bossNumber);
+    for (let i=0; i<80 && !voiceAnswer(); i++) await new Promise(resolve => setTimeout(resolve,250));
+    assert.match(voiceAnswer()?.body.text.body ?? "", /近期客戶要求摘錄[\s\S]+我的订单/);
+    assert.doesNotMatch(voiceAnswer()?.body.text.body ?? "", /明天送到|RETIRED_ARCHIVE_CANARY/);
+    const summary = "幫我總結下 FixtureCanary 嘅要求呀。";
+    assert.match(await sendMemoryText(otherBoss,summary), /權限/);
+    assert.match(await sendMemoryText(otherBoss,"什麼意思"), /管理員/);
+    await db.query(`UPDATE agent_runs SET status='failed', error='Tool execution stopped before completion',
+      output='I couldn''t verify the last action. Please check its status before retrying.'
+      WHERE id=(SELECT max(id) FROM agent_runs WHERE delivery_recipient=$1)`,[otherBoss]);
+    assert.match(await sendMemoryText(otherBoss,"什麼意思"), /工具出錯/);
+    assert.match(await sendMemoryText(bossNumber,summary), /完整.*電話/);
+    assert.match(await sendMemoryText(bossNumber,"Summarize +" + humanCustomer + "’s requirements"), /我的订单/);
     const wikiCommand = "/wiki +" + humanCustomer;
     assert.match(await sendMemoryText(otherBoss,wikiCommand), /unavailable/);
     const wiki = await sendMemoryText(bossNumber,wikiCommand);
@@ -532,7 +552,7 @@ try {
     assert.match(await sendMemoryText(bossNumber,wikiCommand),/unavailable/);
     const after = "What is my next appointment today?";
     await sendMemoryText(bossNumber,after);
-    assert.doesNotMatch(promptFor(after),/明天送到|我的订单|\/(archive|wiki) \+85291110000/);
+    assert.doesNotMatch(promptFor(after),/FixtureCanary|明天送到|我的订单|\/(archive|wiki) \+85291110000/);
     assert.ok(sent.every(entry => entry.phoneId === agentPhone));
   }
   if (isolated && process.env.GEMINI_VIDEO_API_KEY) {

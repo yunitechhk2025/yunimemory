@@ -15,6 +15,8 @@ import { pool, applySchema } from "../src/db.ts";
 import { createNumberALink } from "../src/number-a-link.ts";
 import { numberADigits, numberASession } from "../src/number-a.ts";
 import { humanChannelContext } from "../src/conversation/agent.ts";
+import { loadBossRuleTurn } from "../src/boss-rules.ts";
+import { buildConversationPrompt } from "../src/conversation/history.ts";
 import { archiveCommand } from "../src/conversation/archive.ts";
 
 const database = new URL(config.databaseUrl);
@@ -328,6 +330,39 @@ try {
   assert.match(highlights.text,/HKD 300/);
   assert.doesNotMatch(highlights.text,/legacy-private/);
   assert.match((await humanChannelContext(turn.conversation_id,turn.trigger_message_id,customer))!,/red sample/);
+  const {rows:[spoken]} = await pool.query(`
+    WITH c AS (INSERT INTO contacts(wa_id) VALUES ($1) RETURNING id),
+    cv AS (INSERT INTO conversations(contact_id,business_phone_number_id,channel) SELECT id,$2,'agent' FROM c RETURNING id),
+    m AS (INSERT INTO messages(wa_message_id,conversation_id,direction,type,sent_at,raw,source)
+          SELECT 'voice-lookup',id,'inbound','audio',now(),'{}','webhook' FROM cv RETURNING id,conversation_id),
+    a AS (INSERT INTO media(message_id,wa_media_id,kind,status) SELECT id,'voice-lookup','audio','stored' FROM m RETURNING id),
+    t AS (INSERT INTO transcripts(media_id,model,text) SELECT id,'fixture',$3 FROM a)
+    INSERT INTO agent_runs(conversation_id,trigger_message_id,status) SELECT conversation_id,id,'running' FROM m
+    RETURNING id,conversation_id,trigger_message_id`,[other,config.channels.agent!.phoneNumberId,"請幫我總結下 Fixture Saved Name 嘅要求呀。"]);
+  const voiceRun = {conversationId:spoken.conversation_id,triggerMessageId:spoken.trigger_message_id,waId:other,afterId:"0"};
+  const lookup = () => archiveCommand(spoken.id,voiceRun);
+  await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1)",[other]);
+  assert.match(String(await lookup()),/權限/);
+  await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[other]);
+  await pool.query(`INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body,from_me)
+    VALUES ($1,'needs',$2,now(),'text','需要藍色樣板',false),($1,'promise',$2,now(),'text','明天送到 STAFF_ONLY',true)`,[numberASession,jid]);
+  const digest = await lookup();
+  assert.ok(digest && typeof digest === "object" && digest.grant);
+  assert.match(digest.text,/需要藍色樣板/);
+  assert.doesNotMatch(digest.text,/STAFF_ONLY|legacy-private|confirmed/);
+  assert.match(String(await archiveCommand(spoken.id,{...voiceRun,waId:customer})),/權限/);
+  await pool.query("INSERT INTO linked_chats(session_id,jid,saved_name) VALUES ($1,'88776655@lid','Fixture saved name')",[numberASession]);
+  const ambiguous = await lookup();
+  assert.match(String(ambiguous),/完整.*電話/);
+  await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
+  await pool.query("UPDATE transcripts SET text='幫我總結下 Verified shop 嘅要求呀。' WHERE media_id=(SELECT id FROM media WHERE message_id=$1)",[spoken.trigger_message_id]);
+  assert.equal(await lookup(),ambiguous);
+  await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[other]);
+  const {rows:[follow]} = await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw)
+    VALUES ('remember-lookup',$1,'inbound','text','記住',now(),'{}') RETURNING id`,[spoken.conversation_id]);
+  assert.equal((await loadBossRuleTurn(spoken.conversation_id,spoken.trigger_message_id,follow.id)).preceding,null);
+  const history = await buildConversationPrompt({conversationId:spoken.conversation_id,triggerMessageId:follow.id,instructions:[],boss:true});
+  assert.doesNotMatch(JSON.stringify(history.prompt),/Verified shop|需要藍色樣板/);
   await link.disconnect();
   await link.restore();
   assert.equal(attempts,3);
