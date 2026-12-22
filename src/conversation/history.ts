@@ -1,4 +1,4 @@
-import { privateRequest } from "./requirements.ts";
+import { privateRequest, outsideArchiveLookup } from "./requirements.ts";
 import { config } from "../config.ts";
 import { ESTIMATED_IMAGE_TOKENS, estimateMessageTokens, estimateTextTokens, fitTextTokens } from "../context-budget.ts";
 import { pool } from "../db.ts";
@@ -89,6 +89,7 @@ async function readPage(options: HistoryOptions, after: string, through: string,
        AND ($5 OR m.source IS DISTINCT FROM 'boss-api')
        AND m.source IS DISTINCT FROM 'demo-api'
        AND m.source IS DISTINCT FROM 'archive-api'
+       AND (a.direction<>'inbound' OR ${outsideArchiveLookup})
        AND m.source IS DISTINCT FROM 'wiki-api'
        AND NOT EXISTS (SELECT 1 FROM wiki_versions v WHERE v.source_id=m.id)
        AND NOT EXISTS (SELECT 1 FROM agent_runs r JOIN wiki_versions v ON v.source_id=r.trigger_message_id
@@ -122,7 +123,7 @@ async function latestEntries(options: HistoryOptions, after: string, budget: num
   for (;;) {
     const rows = await readPage(options, after, cursor, true);
     for (const row of rows) {
-      if (row.direction === "inbound" && privateRequest(row.content)) continue;
+      if (row.direction === "inbound" && privateRequest(row.content,Boolean(options.boss))) continue;
       const image = Boolean(entries.length < IMAGE_LOOKBACK && images < MAX_PROMPT_IMAGES && row.direction === "inbound"
         && row.type === "image" && options.canUseImage?.(row));
       const text = textFor(row);
@@ -189,7 +190,7 @@ async function compactPrefix(
     let watermark = after;
     for (const row of rows) {
       if (row.pending_media) break;
-      if (row.direction === "inbound" && privateRequest(row.content)) continue;
+      if (row.direction === "inbound" && privateRequest(row.content,Boolean(options.boss))) continue;
       const metadata = {
         time: row.sent_at.toISOString(),
         speaker: row.direction === "inbound" ? "customer" : row.sender_type === "staff" ? "staff" : "assistant",

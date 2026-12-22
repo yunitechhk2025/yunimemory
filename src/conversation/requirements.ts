@@ -1,3 +1,5 @@
+import { normalizeNumberAAlias } from "../number-a.ts";
+
 export function requirementsRequest(content: string | null) {
   if (!content || content.length > 180) return;
   const text = content.trim().replace(/[。！!？?.]+$/u, "").trim();
@@ -8,6 +10,80 @@ export function requirementsRequest(content: string | null) {
   return { target, chinese: Boolean(zh) };
 }
 
-export function privateRequest(content: string | null) {
-  return /^\s*\/(?:archive|wiki)(?:\s|$)/iu.test(content ?? "") || Boolean(requirementsRequest(content));
+type CustomerRequest =
+  | { kind:"source" | "recent"; chinese:boolean; direction?:"inbound"|"outbound" }
+  | { kind:"messages" | "chat" | "requirements"; target:string; chinese:boolean };
+
+const source = /^(?:在|從|从|查)?\s*(?:number\s*a(?![a-z])|a號碼|a号码|號碼\s*a|号码\s*a|whatsapp)(?:\s*(?:的|嘅|上|入面|里面|裡面))?[\s:：,，]*/iu;
+const otherService = /\b(?:gmail|google|drive|e-?mail|outlook|slack|calendar)\b|郵件|邮件|電郵|电邮|雲端硬碟|云端硬盘|日曆|日历/iu;
+
+export function customerRequest(content: string | null): CustomerRequest | undefined {
+  if (!content || content.length > 300) return;
+  const raw = normalizeNumberAAlias(content.trim().replace(/[。！!？?.]+$/u,"").trim());
+  const chinese = /\p{Script=Han}/u.test(raw);
+  if (source.test(raw) && /^(?:信息|訊息|消息|資料|资料|messages?|info)?$/iu.test(raw.replace(source,""))) {
+    return {kind:"source",chinese};
+  }
+  const text = raw.replace(source,"").replace(/^(?:信息|訊息|消息)\s*[\n:：,，]\s*/u,"")
+    .replace(/\s+(?:on|from|in) (?:whatsapp|number\s*a)$/iu,"").trim();
+  const requirements = requirementsRequest(text);
+  if (requirements) return {kind:"requirements",...requirements};
+  if (otherService.test(text) || /[\r\n]/u.test(text)) return;
+  const compact = text.replace(/\s+/gu,"");
+  if (/(?:最近|近期|最新|剛剛|刚刚)/u.test(compact) && /客[户戶人]/u.test(compact)
+      && /(?:联[系络]|聯[繫絡]|接觸|接触|搵|找|對話|对话|聊天|訊息|消息|信息|名單|名单|資料|资料|客[戶户人][嗎吗呀啊呢]?$)/u.test(compact)
+      && !/(?:提醒|安排|建立|新增|刪除|删除|發送|发送|記住|记住)/u.test(compact)) {
+    const contact = /(?:联[系络]|聯[繫絡]|搵|找)(?:了|過|过|咗)?/u;
+    return {kind:"recent",chinese,direction:!contact.test(compact) ? undefined :
+      /^(?:我|我們|我们|我哋)/u.test(compact.split(contact)[1]) ? "inbound" : "outbound"};
+  }
+  if (/^(?:(?:please |can (?:you|i) )?(?:show (?:me )?|list |see |tell me (?:about )?)?(?:my |our |the )?(?:recent|latest|last) (?:customer|client)(?:s| chats| messages| contacts)|(?:(?:which|what) (?:customers|clients)|who) (?:(?:did (?:i|we) |have (?:i|we) )(?:recently )?(?:contact|message|contacted|messaged)|(?:contacted|messaged) (?:me|us))(?: recently| last)?|(?:customers|clients) (?:i|we) (?:recently )?contacted(?: recently)?)$/iu.test(text)) {
+    return {kind:"recent",chinese,direction:/ (?:me|us)(?: recently| last)?$/iu.test(text) ? "inbound" :
+      /\b(?:contact|message|contacted|messaged)\b/iu.test(text) ? "outbound" : undefined};
+  }
+
+  const zh = text.replace(/^(?:請|请|麻煩|麻烦)?\s*(?:幫我|帮我)?\s*(?:查一下|看一下|睇下|看看|查看|查下)?\s*(?:客戶|客户)?\s*/u,"");
+  const incoming = /^(.{1,80}?)\s*(?:最近|剛剛|刚刚|之前|最後|最后)?\s*(?:(?:給|给|向|俾|畀)我(?:們|们|哋)?)?\s*(?:發|发|傳|传|講|讲|說|说|回覆|回复|send)(?:了|過|过|咗)?\s*(?:(?:給|给|俾|畀)我)?\s*(?:什麼|什么|哪些|咩|乜嘢)(?:樣的|样的|嘅)?\s*(?:消息|信息|訊息|讯息|嘢|內容|内容|話|话)?\s*(?:(?:給|给|俾|畀)我)?(?:呀|啊|呢|嗎|吗)?$/iu.exec(zh)
+    ?? /^(?:what(?: messages?)? (?:did|has) (.{1,80}?) (?:recently )?(?:send|sent|say|said|write|written|tell|text|message)(?: (?:to )?(?:me|us))?(?: recently| last)?)$/iu.exec(text)
+    ?? /^(?:please )?(?:(?:show|give|list|read|find)(?: me)? )?(?:the )?(?:(?:latest|recent|last) )?messages? from (.{1,80})$/iu.exec(text);
+  const chat = /^(.{1,80}?)\s*(?:嘅|的)\s*(?:聊天[記记][錄录]|[對对][話话]|消息|訊息|信息)$/u.exec(zh)
+    ?? /^(?:show (?:me )?)?(?:my |our |the )?(?:chat|conversation|chat history) with (.{1,80})$/iu.exec(text);
+  const target = (incoming ?? chat)?.[1].trim().replace(/^(?:customer|client) /iu,"");
+  if (!target || /^(?:我|你|佢|他|她|我哋|我们|我們|客戶|客户|i|you|they|he|she|we|my|his|her|their)$/iu.test(target)) return;
+  return {kind:incoming ? "messages" : "chat",target,chinese};
 }
+
+export function privateRequest(content: string | null, boss = true) {
+  return /^\s*\/(?:archive|wiki)(?:\s|$)/iu.test(content ?? "") || Boolean(customerRequest(content)) || (boss && Boolean(customerQuestion(content)));
+}
+
+export function customerQuestion(content:string|null) {
+  if (!content || content.length>500 || /\bcustomer (?:service|support)\b/iu.test(content) || otherService.test(content) || /^\s*\//u.test(content)) return;
+  const text = normalizeNumberAAlias(content.trim());
+  if (/\b(?:draft|remind|create|delete|remember|schedule|forget)\b|記住|记住|提醒|安排會議|安排会议|刪除|删除|草稿|發送|发送|发消息|發消息/iu.test(text)) return;
+  const explicit = /客[戶户人]|\b(?:customers?|clients?)\b|number\s*a(?![a-z])|whatsapp/iu.test(text);
+  if (/^(?:can you (?:read|access|see|check)|(?:請問|请问)?你?(?:而家|现在|現在)?(?:能不能|可唔可以|可不可以|可以|能否|能|睇唔睇到|讀唔讀到))/iu.test(text)
+      && /number\s*a(?![a-z])|whatsapp|a號碼|a号码/iu.test(text)) return;
+  const query = text.replace(source,"").replace(/[。！!？?.]+$/u,"").trim();
+  const zh = query.replace(/^(?:請問|请问|請|请|麻煩|麻烦)?\s*(?:幫我|帮我|我想知道)?\s*(?:查一下|看一下|睇下|看看|查看|查下|總結|总结|分析|介紹|介绍|關於|关于)?\s*(?:一下|下)?\s*(?:客戶|客户|客人)?\s*/u,"");
+  const subject =
+    /^(.{1,80}?)\s*(?:的|嘅)?\s*(?:預算|预算|報價|报价|價錢|价格|付款|訂單|订单|交貨|交货|跟進|跟进|進度|进度|要求|需求|資料|资料|情況|情况|需要|想要|想買|想买|想做|有沒|有没|有冇|幾時|什么时候|什麼時候|幾多|幾錢|最近|之前|上次|說過|说过|講過|確認|确认|回覆|回复|同意|決定|决定|有咩|有什麼|有什么|係邊個|是谁|是誰)/u.exec(zh)
+    ?? /^(?:what(?:'s| is| was| are| were)? |how much (?:is |was )?|tell me about |summari[zs]e |show me )?(?:the )?(?:customer |client )?(.{1,80}?)['’]s (?:budget|needs?|orders?|quote|price|status|details|payment|delivery|requests?|history|requirements?|concerns?|deadline|latest|next steps?)/iu.exec(query)
+    ?? /^(?:(?:what|when|how|how much|which \w+) )?(?:did|does|has|is|was|will|would|can) (?:customer |client )?(.{1,80}?) (?:agree|need|want|ask|request|say|tell|decide|confirm|pay|paid|reply|respond|order|book|change|cancel|accept|expect|mention|looking|interested|waiting|discuss|approve|send|sent|complain)\w*\b/iu.exec(query)
+    ?? /^(?:tell me about|summari[zs]e|what do we know about|how (?:do|should) (?:i|we) follow up with|what did (?:we|i) (?:offer|promise|quote|tell)|what did (?:we|i) discuss with) (?:customer |client )?(.{1,80})$/iu.exec(query)
+    ?? /^(?:客戶|客户|客人|customer |client )\s*(.{1,80})$/iu.exec(query);
+  const target = subject?.[1].trim();
+  if (target && /^(?:你|我|佢|她|他|我們|我们|我哋|你們|你们|my|your|our|the|i|us|you|he|she|it|we|they|this|that|your staff)$/iu.test(target)) return;
+  if (!target && !explicit) return;
+  const phones = text.match(/\+[1-9](?:[ -]?[0-9]){5,14}/gu);
+  const conflict = phones && (phones.length!==1 || phones[0]!==target);
+  return {text,target:conflict ? undefined : target,chinese:/\p{Script=Han}/u.test(text)};
+}
+
+export const outsideArchiveLookup = `NOT EXISTS (
+  SELECT 1 FROM agent_runs lookup
+  WHERE lookup.conversation_id=a.conversation_id AND lookup.archive_grant IS NOT NULL
+    AND lookup.trigger_message_id>=a.message_id AND NOT EXISTS (
+      SELECT 1 FROM agent_runs prior WHERE prior.conversation_id=a.conversation_id
+        AND prior.trigger_message_id>=a.message_id AND prior.trigger_message_id<lookup.trigger_message_id)
+)`;

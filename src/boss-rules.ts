@@ -1,4 +1,4 @@
-import { privateRequest } from "./conversation/requirements.ts";
+import { privateRequest, outsideArchiveLookup } from "./conversation/requirements.ts";
 import { feedback } from "./feedback-styles.ts";
 import { pool } from "./db.ts";
 import type { Tools } from "./llm.ts";
@@ -54,9 +54,10 @@ export async function loadBossRuleTurn(conversationId: string, afterId: string, 
        WHERE r.conversation_id = $1 AND r.trigger_message_id = $2 AND r.status = 'replied'
          AND r.output IN ('Which rule should I remember?', '你想我記住邊條規則？')
          AND r.finished_at >= now() - interval '15 minutes'
-     ) AS awaiting_rule FROM ai_messages
+     ) AS awaiting_rule FROM ai_messages a
      WHERE conversation_id = $1 AND direction = 'inbound' AND message_id <= $3
-       AND NOT EXISTS (SELECT 1 FROM wiki_versions v WHERE v.source_id=ai_messages.message_id)
+       AND NOT EXISTS (SELECT 1 FROM wiki_versions v WHERE v.source_id=a.message_id)
+       AND ${outsideArchiveLookup}
        AND (message_id > $2 OR message_id = (
          SELECT max(id) FROM messages WHERE conversation_id = $1 AND direction = 'inbound' AND id <= $2
            AND sent_at >= now() - interval '15 minutes'

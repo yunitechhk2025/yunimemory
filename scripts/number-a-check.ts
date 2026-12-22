@@ -399,12 +399,69 @@ try {
   await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
   await pool.query("UPDATE transcripts SET text='幫我總結下 Verified shop 嘅要求呀。' WHERE media_id=(SELECT id FROM media WHERE message_id=$1)",[spoken.trigger_message_id]);
   assert.equal(await lookup(),ambiguous);
+  const askVoice = async (text:string) => {
+    await pool.query("UPDATE transcripts SET text=$2 WHERE media_id=(SELECT id FROM media WHERE message_id=$1)",[spoken.trigger_message_id,text]);
+    return lookup();
+  };
+  await pool.query(`UPDATE linked_chats SET saved_name='Morgan Chan',verified_name=NULL,notify_name='Morgan'
+    WHERE session_id=$1 AND jid=$2`,[numberASession,jid]);
+  const visible = await (await get("chats?q=morgan")).json();
+  assert.equal(visible[0].profile_name,"Morgan");
+  assert.equal(visible[0].saved_name,"Morgan Chan");
+  const direct = await askVoice("morgan发了什么消息给我");
+  assert.ok(direct && typeof direct==="object" && !direct.analysis);
+  assert.match(direct.text,/Morgan Chan[\s\S]*需要藍色樣板/);
+  assert.doesNotMatch(direct.text,/STAFF_ONLY|legacy-private/);
+  const fullName = await askVoice("What did Morgan Chan send me?");
+  assert.ok(fullName && typeof fullName==="object" && fullName.text.includes("需要藍色樣板"));
+  assert.match(String(await askVoice("What did Morg send me?")),/full saved name/);
+  const recent = await askVoice("可以知道我最近联系的客户的信息吗");
+  assert.ok(recent && typeof recent==="object" && recent.grant);
+  assert.match(recent.text,/團隊最近聯絡的客戶[\s\S]+Morgan/);
+  assert.doesNotMatch(recent.text,/legacy-private|STAFF_ONLY/);
+  await pool.query(`INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body)
+    VALUES ($1,'old-specific',$2,now()-interval '45 days','text','Orchid velvet sample')`,[numberASession,jid]);
+  const material = await askVoice("What did Morgan say about velvet?");
+  assert.ok(material && typeof material==="object" && material.analysis);
+  assert.match(material.analysis.evidence,/Orchid velvet sample/);
+  const question = await askVoice("客戶 Morgan 的預算是多少？");
+  assert.ok(question && typeof question==="object" && question.analysis);
+  assert.match(question.analysis.evidence,/HKD 300/);
+  assert.doesNotMatch(question.analysis.evidence,/legacy-private/);
+  assert.equal(await question.analysis.authorize(),true);
+  await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[other]);
+  assert.equal(await question.analysis.authorize(),false);
+  assert.match(String(await lookup()),/權限/);
+  assert.match(String(await askVoice("morgan发了什么消息给我")),/權限/);
+  assert.match(String(await askVoice("可以知道我最近联系的客户的信息吗")),/權限/);
+  await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[other]);
+  assert.equal(await question.analysis.authorize(),false);
+  await pool.query("INSERT INTO linked_chats(session_id,jid,saved_name) VALUES ($1,'88776655@lid','Morgan Lam')",[numberASession]);
+  assert.match(String(await askVoice("morgan发了什么消息给我")),/完整.*電話/);
+  await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
+  await askVoice("number a 信息");
+  const {rows:[batch]} = await pool.query(`WITH t AS (
+    INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,source)
+    VALUES ('second-question',$1,'inbound','text','morgan发了什么消息给我',now(),'{}','webhook')
+    RETURNING id,conversation_id)
+    INSERT INTO agent_runs(conversation_id,trigger_message_id,status) SELECT conversation_id,id,'running' FROM t
+    RETURNING id,trigger_message_id`,[spoken.conversation_id]);
+  const together = ()=>archiveCommand(batch.id,{...voiceRun,triggerMessageId:batch.trigger_message_id});
+  const pair = await together();
+  assert.ok(pair && typeof pair==="object" && pair.text.includes("需要藍色樣板"));
+  await pool.query("UPDATE messages SET source='api' WHERE id=$1",[spoken.trigger_message_id]);
+  assert.match(String(await together()),/權限/);
+  await pool.query("UPDATE messages SET source='webhook' WHERE id=$1",[spoken.trigger_message_id]);
+  await askVoice("最近有哪些客户联系了我？");
+  assert.match(String(await together()),/每次/);
+  await askVoice("幫我總結下 Verified shop 嘅要求呀。");
+
   await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[other]);
   const {rows:[follow]} = await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw)
     VALUES ('remember-lookup',$1,'inbound','text','記住',now(),'{}') RETURNING id`,[spoken.conversation_id]);
   assert.equal((await loadBossRuleTurn(spoken.conversation_id,spoken.trigger_message_id,follow.id)).preceding,null);
   const history = await buildConversationPrompt({conversationId:spoken.conversation_id,triggerMessageId:follow.id,instructions:[],boss:true});
-  assert.doesNotMatch(JSON.stringify(history.prompt),/Verified shop|需要藍色樣板/);
+  assert.doesNotMatch(JSON.stringify(history.prompt),/Verified shop|需要藍色樣板|morgan/i);
   await link.disconnect();
   await link.restore();
   assert.equal(attempts,3);

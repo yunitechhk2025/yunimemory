@@ -1,0 +1,103 @@
+import { pool } from "../db.ts";
+import { config } from "../config.ts";
+import { numberADigits } from "../number-a.ts";
+import { archiveRows, customerDisplayName } from "../number-a-archive.ts";
+import { redactSensitive } from "../sensitive.ts";
+import { customerWiki, wikiBrief } from "../sales-wiki.ts";
+import { wikiTerms } from "./wiki.ts";
+
+export type CustomerAccess = { runId:string; sender:string; grant:string; phone:string };
+
+const permitted = `EXISTS (
+  SELECT 1 FROM agent_runs r
+  JOIN messages m ON m.id=r.trigger_message_id AND m.conversation_id=r.conversation_id
+  JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts k ON k.id=cv.contact_id
+  JOIN boss_numbers b ON b.wa_id=k.wa_id
+  WHERE r.id=$1 AND r.status='running' AND cv.channel='agent' AND cv.business_phone_number_id=$2
+    AND m.direction='inbound' AND m.type IN ('text','audio') AND m.source='webhook'
+    AND b.wa_id=$3 AND b.archive_grant=$4
+)`;
+
+function parameters(a:CustomerAccess) {
+  return [a.runId,config.channels.agent?.phoneNumberId,a.sender,a.grant,a.phone];
+}
+
+function short(text:string, limit:number) {
+  const clean = redactSensitive(text).replace(/\s+/gu," ").trim();
+  return clean.length>limit ? clean.slice(0,limit-1)+"…" : clean;
+}
+
+export async function recentCustomers(a:CustomerAccess, chinese:boolean, direction?:string) {
+  const {rows} = await pool.query(`
+    WITH latest AS (
+      SELECT DISTINCT ON (contact_wa_id) contact_wa_id,customer_name,direction,sent_at,message_id
+      FROM (${archiveRows}) a WHERE source_id=$5 AND ${permitted}
+        AND contact_wa_id ~ '^[1-9][0-9]{5,14}$' AND ($6::text IS NULL OR direction=$6)
+      ORDER BY contact_wa_id,sent_at DESC,message_id DESC
+    )
+    SELECT *,to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS time
+    FROM latest ORDER BY sent_at DESC,message_id DESC LIMIT $7`,
+    [...parameters(a),direction,Math.min(8,config.agent.humanHistoryLimit)]);
+  const title = direction==="outbound" ? (chinese ? "團隊最近聯絡的客戶" : "Customers recently contacted by staff")
+    : direction==="inbound" ? (chinese ? "最近發來訊息的客戶" : "Customers who recently messaged us")
+    : chinese ? "最近的客戶對話" : "Recent customer chats";
+  const lines = rows.map(r=>{
+    const label = short(r.customer_name ?? "",60);
+    const speaker = r.direction==="inbound" ? (chinese?"客戶":"Customer") : (chinese?"同事":"Staff");
+    return `${r.time} · ${label} …${r.contact_wa_id.slice(-4)} · ${speaker}`;
+  });
+  const tip = chinese ? "可以用客戶姓名問我對方說了甚麼、預算或下一步。" : "Ask by name about messages, budget or next steps.";
+  return `Number A · ${title} · HKT\n`+(lines.length ? lines.join("\n")+"\n"+tip :
+    chinese ? "未找到符合的對話。" : "No matching chats found.");
+}
+
+export async function resolveCustomer(a:CustomerAccess, input:string) {
+  const number = /^\+([1-9][0-9]{5,14})$/u.exec(input.replace(/[ -]/gu,""));
+  if (number) return {phone:number[1],label:""};
+  if (!config.linked || !/\p{L}/u.test(input)) return;
+  const {rows} = await pool.query(`
+    SELECT c.phone_digits,c.jid=c.phone_digits||'@s.whatsapp.net' AS canonical,
+      trim(c.saved_name) AS saved_name, ${customerDisplayName} AS display,
+      lower(trim(c.saved_name))=lower($7) AS exact,
+      lower(split_part(trim(c.saved_name),' ',1))=lower($7) AS first_name
+    FROM linked_chats c JOIN linked_sessions s ON s.id=c.session_id
+    WHERE s.id=$5 AND s.phone=$6 AND NOT c.is_group AND ${permitted}
+      AND lower($7) IN (lower(trim(c.saved_name)),lower(split_part(trim(c.saved_name),' ',1)),
+        lower(trim(c.verified_name)),lower(trim(c.notify_name)))
+    LIMIT 2`,[...parameters(a),numberADigits,input]);
+  if (rows.length!==1) return;
+  const [row] = rows;
+  const corroborated = row.first_name && /^[\p{L}]{2,}$/u.test(input) && row.display?.trim().toLowerCase()===input.toLowerCase();
+  if (!(row.exact || corroborated) || !row.canonical || !/^[1-9][0-9]{5,14}$/u.test(row.phone_digits)) return;
+  return {phone:row.phone_digits as string,label:short(row.saved_name,60)};
+}
+
+export async function customerMessages(a:CustomerAccess, target:string, chinese:boolean, incoming:boolean) {
+  const {rows} = await pool.query(`
+    SELECT a.direction,a.type,a.content,to_char(a.sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS time
+    FROM (${archiveRows}) a
+    WHERE a.source_id=$5 AND a.contact_wa_id=$6 AND ${permitted}
+      AND (NOT $7 OR direction='inbound')
+    ORDER BY a.sent_at DESC,a.message_id DESC LIMIT $8`,
+    [...parameters(a),target,incoming,Math.min(8,config.agent.humanHistoryLimit)]);
+  const lines = rows.map(row=>{
+    const speaker = row.direction==="inbound" ? (chinese?"客戶":"Customer") : (chinese?"同事":"Staff");
+    const body = short(row.content || "["+row.type+"]",380);
+    return `${row.time} · ${speaker}\n${body}`;
+  });
+  return lines.join("\n") || (chinese ? "沒有找到符合的訊息。" : "No matching messages found.");
+}
+
+export async function customerEvidence(a:CustomerAccess,target:string,question:string) {
+  const page = await customerWiki({kind:"boss",run:a.runId,sender:a.sender,grant:a.grant,target,search:"",question});
+  const terms = wikiTerms(question);
+  const ranked = page.items.map(item=>({item,hits:terms.filter(term=>item.text.toLowerCase().includes(term)).length}));
+  const latest = page.items[0]?.id;
+  ranked.sort((x,y)=>Number(y.item.id===latest)-Number(x.item.id===latest) || y.hits-x.hits);
+  const evidence = wikiBrief(ranked.map(r=>r.item),Math.min(2000,Math.floor(config.agent.contextWindowTokens*0.08)),3400);
+  const authorize = async () => {
+    const result = await pool.query(`SELECT 1 WHERE ${permitted}`,parameters(a).slice(0,4));
+    return result.rowCount===1;
+  };
+  return {question:redactSensitive(question),evidence,authorize};
+}

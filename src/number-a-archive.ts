@@ -1,6 +1,8 @@
 import { config } from "./config.ts";
 import { numberADigits } from "./number-a.ts";
 
+export const customerDisplayName = "coalesce(c.verified_name,c.notify_name,c.saved_name)";
+
 export const linkedContent = `NULLIF(concat_ws(chr(10), NULLIF(
   CASE WHEN m.raw_type='video' AND m.visual_note IS NOT NULL
     THEN replace(m.text_body,'[Attachment could not be safely processed]','') ELSE m.text_body END,''),
@@ -8,7 +10,7 @@ export const linkedContent = `NULLIF(concat_ws(chr(10), NULLIF(
 
 // Only an exact phone JID can provide customer context. Unresolved LIDs stay in the admin archive.
 export const archiveRows = config.linked ? `
-  SELECT s.id AS source_id, c.phone_digits AS contact_wa_id, m.id AS message_id,
+  SELECT s.id AS source_id, c.phone_digits AS contact_wa_id, ${customerDisplayName} AS customer_name, m.id AS message_id,
          CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS direction,
          m.raw_type AS type, ${linkedContent} AS content, m.sent_at
   FROM linked_messages m
@@ -16,7 +18,7 @@ export const archiveRows = config.linked ? `
   JOIN linked_sessions s ON s.id=c.session_id
   WHERE s.phone='${numberADigits}' AND NOT c.is_group AND c.jid=c.phone_digits || '@s.whatsapp.net'
 ` : `
-  SELECT cv.business_phone_number_id AS source_id, a.contact_wa_id, a.message_id,
+  SELECT cv.business_phone_number_id AS source_id, a.contact_wa_id, a.contact_name AS customer_name, a.message_id,
          a.direction, a.type, a.content, a.sent_at
   FROM ai_messages a JOIN conversations cv ON cv.id=a.conversation_id WHERE cv.channel='human'
 `;

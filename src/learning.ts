@@ -43,7 +43,7 @@ const eligible = `FROM feedback_jobs j JOIN agent_runs r ON r.id=j.run_id
   LEFT JOIN messages out ON out.id=prev.reply_message_id AND out.conversation_id=cv.id
   WHERE cv.business_phone_number_id=$1 AND cv.channel='agent'
     AND j.boss=EXISTS(SELECT 1 FROM boss_numbers WHERE wa_id=c.wa_id)
-    AND NOT p.paused AND r.status='replied' AND r.model IS NOT NULL AND r.boss_wiki_versions IS NULL
+    AND NOT p.paused AND r.status='replied' AND r.model IS NOT NULL AND r.boss_wiki_versions IS NULL AND r.archive_grant IS NULL
     AND NOT EXISTS (SELECT 1 FROM wiki_versions v WHERE v.source_id=m.id)
     AND j.state='pending' AND j.created_at > now()-interval '1 day'`;
 

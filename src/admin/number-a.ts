@@ -1,4 +1,4 @@
-import { linkedContent } from "../number-a-archive.ts";
+import { customerDisplayName, linkedContent } from "../number-a-archive.ts";
 import { customerWiki } from "../sales-wiki.ts";
 import path from "node:path";
 import { config } from "../config.ts";
@@ -90,7 +90,7 @@ router.get("/chats", async (req, res) => {
   const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
   const { rows } = await pool.query(
     `WITH matches AS (
-       SELECT c.id, c.phone_digits AS wa_id, coalesce(c.verified_name,c.notify_name,c.saved_name) AS profile_name,
+       SELECT c.id, c.phone_digits AS wa_id, ${customerDisplayName} AS profile_name,
               c.saved_name, c.notify_name,
               m.sent_at AS last_message_at, ${linkedContent} AS last_content, m.raw_type AS last_type,
               CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS last_direction,

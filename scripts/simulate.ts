@@ -90,7 +90,9 @@ const mock = createServer(async (req, res) => {
       : lastUser?.content;
     const last = body.messages.at(-1);
     let message: object = { content: `模拟回答：${text}` };
-    if (text === "What is the Orchid collection policy?") {
+    if (body.messages[0]?.content?.startsWith("You are Yuni, an internal sales assistant.")) {
+      message = {content:"PRIVATE_CUSTOMER_ANSWER"};
+    } else if (text === "What is the Orchid collection policy?") {
       message = { content:json.includes("ORCHID_PUBLISHED") ? "ORCHID_PRIVATE_REPLY" : "No note" };
     } else if (text === "Try disconnected tool") {
       message = last?.role === "tool" ? { content: "Successfully added" } : toolCall("todo_add", { text: "DISCONNECTED_CANARY" });
@@ -487,9 +489,10 @@ try {
   assert.match(promptFor(sameSenderQuestion), /Number A.*6611 6071/);
   assert.doesNotMatch(JSON.stringify((await db.query("SELECT input FROM agent_runs ORDER BY id DESC LIMIT 1")).rows),/明天送到/);
   const differentBossQuestion = "What delivery update did your staff give another customer?";
-  await sendMemoryText(bossNumber, differentBossQuestion);
-  assert.ok(!promptFor(differentBossQuestion).includes(previousStaffReply));
-  assert.match(promptFor(differentBossQuestion), /Number A/);
+  const clarify = await sendMemoryText(bossNumber, differentBossQuestion);
+  assert.match(clarify,/Number A.*full saved name/);
+  assert.ok(!clarify.includes(previousStaffReply));
+  assert.ok(!modelRequests.some(request=>request.includes(differentBossQuestion)));
   assert.match(await sendMemoryText(bossNumber, "你可以读取 Number A 的客户数据吗？"), /唯讀查閱/);
   assert.match(await sendMemoryText(bossNumber, "Can you read Number A chats?"), /read-only access/);
   assert.match(await sendMemoryText(bossNumber, "Can you read +852 6611 6071 chats?"), /read-only access/);
@@ -573,6 +576,24 @@ try {
     assert.match(await sendMemoryText(otherBoss,"什麼意思"), /工具出錯/);
     assert.match(await sendMemoryText(bossNumber,summary), /完整.*電話/);
     assert.match(await sendMemoryText(bossNumber,"Summarize +" + humanCustomer + "’s requirements"), /我的订单/);
+    const beforeLookup = modelRequests.length;
+    assert.match(await sendMemoryText(bossNumber,"可以知道我最近联系的客户的信息吗"),/團隊最近聯絡的客戶/);
+    assert.match(await sendMemoryText(bossNumber,"number a 信息"),/最近的客戶對話/);
+    assert.match(await sendMemoryText(bossNumber,"LookupCanary发了什么消息给我"),/完整.*電話/);
+    const incoming = await sendMemoryText(bossNumber,"What did +"+humanCustomer+" send me?");
+    assert.match(incoming,/我的订单/);
+    assert.doesNotMatch(incoming,/明天送到|RETIRED_ARCHIVE_CANARY/);
+    assert.match(await sendMemoryText(testCustomer,"What did +"+humanCustomer+" send me?"),/permission/);
+    assert.match(await sendMemoryText(otherBoss,"Which customers did I contact recently?"),/permission/);
+    assert.equal(modelRequests.length,beforeLookup);
+    const detailed = "What did customer +"+humanCustomer+" agree about delivery?";
+    const answer = await sendMemoryText(bossNumber,detailed);
+    assert.match(answer,/PRIVATE_CUSTOMER_ANSWER/);
+    const analysis = JSON.parse(modelRequests.find(req=>req.includes(detailed))!);
+    assert.equal(analysis.tools,undefined);
+    assert.equal(analysis.messages.length,2);
+    assert.match(JSON.stringify(analysis),/明天送到/);
+    assert.doesNotMatch(JSON.stringify(analysis),/RETIRED_ARCHIVE_CANARY|ORCHID_PUBLISHED/);
     const wikiCommand = "/wiki +" + humanCustomer;
     assert.match(await sendMemoryText(otherBoss,wikiCommand), /unavailable/);
     const wiki = await sendMemoryText(bossNumber,wikiCommand);
@@ -589,13 +610,13 @@ try {
     const logs = await db.query(`SELECT r.output, r.input, m.raw, m.text_body FROM agent_runs r
       JOIN messages m ON m.id=r.reply_message_id WHERE r.archive_grant IS NOT NULL`);
     assert.ok(logs.rows.length >= 2);
-    assert.doesNotMatch(JSON.stringify(logs.rows),/明天送到|我的订单/);
+    assert.doesNotMatch(JSON.stringify(logs.rows),/明天送到|我的订单|PRIVATE_CUSTOMER_ANSWER|agree about delivery/);
     assert.equal((await grant(bossNumber,false)).status,200);
     assert.match(await sendMemoryText(bossNumber,command),/unavailable/);
     assert.match(await sendMemoryText(bossNumber,wikiCommand),/unavailable/);
     const after = "What is my next appointment today?";
     await sendMemoryText(bossNumber,after);
-    assert.doesNotMatch(promptFor(after),/FixtureCanary|明天送到|我的订单|\/(archive|wiki) \+85291110000/);
+    assert.doesNotMatch(promptFor(after),/FixtureCanary|LookupCanary|PRIVATE_CUSTOMER_ANSWER|agree about delivery|明天送到|我的订单|\/(archive|wiki) \+85291110000/);
     assert.ok(sent.every(entry => entry.phoneId === agentPhone));
   }
   if (isolated && process.env.GEMINI_VIDEO_API_KEY) {

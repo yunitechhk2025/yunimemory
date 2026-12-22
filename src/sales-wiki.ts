@@ -8,7 +8,7 @@ import { estimateTextTokens, fitTextTokens } from "./context-budget.ts";
 
 type Access =
   | { kind:"admin"; chat:string; search:string; media?:"image"|"audio"; offset?:number }
-  | { kind:"boss"; run:string; sender:string; grant:string; target:string; search:string; requirements?:boolean };
+  | { kind:"boss"; run:string; sender:string; grant:string; target:string; search:string; requirements?:boolean; question?:string };
 
 const sections = [
   "Recent activity", "Customer needs", "Pricing & quotes", "Concerns & changes",
@@ -79,7 +79,7 @@ export async function customerContext(conversation:string, trigger:string, sende
 export async function customerWiki(access:Access) {
   const search = access.search;
   let source:string;
-  let params:string[];
+  let params:(string|string[])[];
   if (access.kind === "admin") {
     source = `SELECT m.id AS message_id, m.raw_type AS type, m.sent_at, ${linkedContent} AS content, ${adminMediaFields},
         CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS direction
@@ -103,6 +103,9 @@ export async function customerWiki(access:Access) {
   }
   if (search) params.push(search);
   const filter = search ? `WHERE strpos(lower(content),lower($${params.length}))>0` : "";
+  const terms = access.kind==="boss" && access.question ? wikiTerms(access.question) : [];
+  const relevance = terms.length ? `row_number() OVER (ORDER BY sent_at DESC,message_id DESC) AS recency,
+    (SELECT count(*) FROM unnest($${params.push(terms)}::text[]) term WHERE strpos(lower(content),term)>0) AS hits,` : "";
   const admin = access.kind === "admin";
   const mediaOrder = admin ? `CASE WHEN topic IN (6,7) THEN
     CASE media_status WHEN 'stored' THEN 0 WHEN 'preview' THEN 1 ELSE 2 END END,` : "";
@@ -113,10 +116,11 @@ export async function customerWiki(access:Access) {
   }
   const { rows } = await pool.query<Evidence>(
     `WITH eligible AS (${source}), tagged AS (
-       SELECT *, unnest(array_remove(${topics},NULL)) AS topic FROM eligible ${filter}
+       SELECT *, ${relevance} unnest(array_remove(${topics},NULL)) AS topic FROM eligible ${filter}
      ), ranked AS (
        SELECT *, ${admin ? "count(*) OVER (PARTITION BY topic)::int AS topic_count," : ""}
          row_number() OVER (PARTITION BY topic ORDER BY
+         ${terms.length ? "(recency<=2) DESC, CASE WHEN recency>2 THEN hits ELSE 0 END DESC," : ""}
          ${mediaOrder}
          CASE WHEN topic>=6 AND (content IS NULL OR content IN ('[Picture unavailable]','[Voice note unavailable]','[Attachment could not be safely processed]')) THEN 1 ELSE 0 END,
          sent_at DESC,message_id DESC) AS pos FROM tagged
@@ -134,12 +138,16 @@ export async function customerWiki(access:Access) {
     ids.add(row.id);
     const fallback = "[" + row.type + " · no readable content]";
     const text = admin ? readableMediaText(row.type,row.text) ?? fallback : row.text || fallback;
+    if (terms.length) {
+      items.push({...row,text:excerpt(text,terms)});
+      continue;
+    }
     const clean = redactSensitive(text).replace(/\s+/gu," ").trim();
     const match = search ? clean.toLowerCase().indexOf(search.toLowerCase())
       : Math.max(clean.indexOf("[AI image note]"),clean.indexOf("[AI video note]"),clean.indexOf("[Voice transcript]"));
     const from = Math.max(0,match-100);
-    const excerpt = (from ? "…" : "") + clean.slice(from,from+420) + (clean.length>from+420 ? "…" : "");
-    items.push({...row,text:excerpt});
+    const snippet = (from ? "…" : "") + clean.slice(from,from+420) + (clean.length>from+420 ? "…" : "");
+    items.push({...row,text:snippet});
   }
   const last = items[0];
   const suggestion = search || !last || (admin && access.media) ? null : last.speaker === "Staff"
