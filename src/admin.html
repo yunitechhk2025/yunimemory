@@ -34,6 +34,12 @@
   #settingsToggle { display:none; }
   .card .toolbar { flex-wrap:wrap; }
   .card .filters input { max-width:100%; }
+  #bossForm label { display:flex; gap:6px; align-items:center; font:inherit; margin:0 6px; }
+  #bossForm input[type=checkbox] { flex:none; accent-color:#0f766e; }
+  #bossRows [role=switch] { display:inline-flex; align-items:center; gap:7px; background:transparent; color:#455566; padding:5px; font-weight:600; }
+  #bossRows [role=switch]::before { content:""; width:34px; height:20px; border-radius:12px; background:radial-gradient(circle at 10px 10px,white 7px,transparent 8px),#667481; }
+  #bossRows [aria-checked=true] { color:#115e59; }
+  #bossRows [aria-checked=true]::before { background:radial-gradient(circle at 24px 10px,white 7px,transparent 8px),#0f766e; }
   .tablewrap > .card:first-child { margin-top:0; }
   #connections .card, #briefs .card, #google .card, #speech .card { max-width:720px; }
   #connections p { color:#526170; }
@@ -348,10 +354,12 @@
       <div class="card" style="margin-top:0">
         <h2>Boss numbers</h2>
         <p class="sub">Only these WhatsApp numbers can use Google Drive, Calendar, Gmail drafts, to-dos and meeting notes when they message the agent number. Customers never get them. The agent can draft emails.</p>
-        <p class="sub">Number A search allows a boss to read other customers’ archived chats from Number B. Ask by text or voice to summarize a customer’s requirements using their exact saved name or full international number. If the name is missing or ambiguous, use the number. Send /wiki for sales highlights or /archive for messages followed by the full customer number with country code, then an optional keyword. Google is not required.</p>
+        <p class="sub">Number A search is on by default for new bosses. Each boss can read customer chats from Number B while their switch is on. Search works without Google.</p>
+        <p class="sub">Ask by text or voice for a customer’s requirements using their exact saved name or full international number. For sales highlights, send /wiki followed by the number. For messages, use /archive followed by the number and an optional keyword.</p>
         <form id="bossForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
           <input id="bossNumber" required placeholder="+852 5123 4567" style="width:200px">
           <input id="bossLabel" placeholder="Name (optional)" style="width:200px">
+          <label><input id="bossArchive" type="checkbox" checked> Number A search for new bosses</label>
           <button type="submit">Add number</button>
         </form>
         <table style="margin-top:10px">
@@ -1104,12 +1112,20 @@ async function loadBoss() {
     el("td", {}, r.label || ""),
     el("td", {}, r.profile_name || "—"),
     el("td", {}, new Date(r.created_at).toLocaleString()),
-    el("td", {}, el("button", { onclick: async () => {
+    el("td", {}, el("button", { role: "switch", "aria-checked": String(r.archive_enabled),
+      "aria-label": "Number A search for +" + r.wa_id, onclick: async (event) => {
       const enabled = !r.archive_enabled;
       if (enabled && !confirm("Allow +" + r.wa_id + " to read other customers’ Number A conversations?")) return;
-      try { await post("boss/" + r.wa_id + "/archive", { enabled }); await loadBoss(); }
-      catch (err) { alert(err.message); }
-    } }, r.archive_enabled ? "Revoke access" : "Grant access")),
+      const control = event.currentTarget;
+      control.disabled = true;
+      try {
+        await post("boss/" + r.wa_id + "/archive", { enabled });
+        r.archive_enabled = enabled;
+        control.setAttribute("aria-checked", String(enabled));
+        control.textContent = enabled ? "On" : "Off";
+      } catch (err) { alert(err.message); }
+      finally { control.disabled = false; }
+    } }, r.archive_enabled ? "On" : "Off")),
     el("td", {}, el("button", { class: "link", onclick: async () => {
       if (!confirm("Remove +" + r.wa_id + " from boss numbers?")) return;
       try { await del("boss/" + r.wa_id); await loadBoss(); } catch (err) { alert(err.message); }
@@ -1488,9 +1504,11 @@ document.getElementById("bossForm").addEventListener("submit", async (e) => {
     await post("boss", {
       number: document.getElementById("bossNumber").value,
       label: document.getElementById("bossLabel").value,
+      archive_enabled: document.getElementById("bossArchive").checked,
     });
     document.getElementById("bossNumber").value = "";
     document.getElementById("bossLabel").value = "";
+    document.getElementById("bossArchive").checked = true;
     await loadBoss();
   } catch (err) {
     alert(err.message);

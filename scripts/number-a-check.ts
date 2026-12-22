@@ -342,12 +342,16 @@ try {
   const voiceRun = {conversationId:spoken.conversation_id,triggerMessageId:spoken.trigger_message_id,waId:other,afterId:"0"};
   const lookup = () => archiveCommand(spoken.id,voiceRun);
   await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1)",[other]);
+  const defaultAccess = await lookup();
+  assert.ok(defaultAccess && typeof defaultAccess === "object" && defaultAccess.grant);
+  await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[other]);
   assert.match(String(await lookup()),/權限/);
   await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[other]);
   await pool.query(`INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body,from_me)
     VALUES ($1,'needs',$2,now(),'text','需要藍色樣板',false),($1,'promise',$2,now(),'text','明天送到 STAFF_ONLY',true)`,[numberASession,jid]);
   const digest = await lookup();
   assert.ok(digest && typeof digest === "object" && digest.grant);
+  assert.ok(digest.grant !== defaultAccess.grant);
   assert.match(digest.text,/需要藍色樣板/);
   assert.doesNotMatch(digest.text,/STAFF_ONLY|legacy-private|confirmed/);
   assert.match(String(await archiveCommand(spoken.id,{...voiceRun,waId:customer})),/權限/);

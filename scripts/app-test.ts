@@ -41,6 +41,8 @@ test("HTTP routes can run without a worker or database and protect admin assets"
     const html = await page.text();
     assert.ok(html.includes("Number A · +852 6611 6071"));
     assert.match(html, /Link phone/);
+    assert.ok(html.includes('id="bossArchive" type="checkbox" checked'));
+    assert.ok(html.includes('role: "switch", "aria-checked": String(r.archive_enabled)'));
     const primary = html.match(/<header>([\s\S]*?)<\/header>/)?.[1] ?? "";
     assert.deepEqual([...primary.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(match => match[1]),
       ["Customers", "AI Agent", "Settings"]);

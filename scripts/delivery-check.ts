@@ -45,6 +45,15 @@ try {
   const a = await chat(boss);
   const b = await chat(customer);
   await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1)", [boss]);
+  const token = async () => (await pool.query("SELECT archive_grant FROM boss_numbers WHERE wa_id=$1",[boss])).rows[0].archive_grant;
+  const initial = await token();
+  assert.ok(initial, "New bosses should have Number A search access by default");
+  await applySchema();
+  assert.ok(await token() === initial, "Schema replay must preserve active grants");
+  await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
+  await applySchema();
+  await applySchema();
+  assert.ok(await token() === null, "Schema replay must preserve revoked grants");
   await prepare(a, boss, "private", "boss-api");
   await resumePrepared(send, [a]);
   assert.equal(sends.length, 0);
@@ -65,6 +74,7 @@ try {
   await pool.query("UPDATE agent_runs SET delivery_state = NULL WHERE id = $1", [legacy]);
   await resumePrepared(send);
   await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1)", [boss]);
+  assert.ok(await token() && await token() !== initial, "New membership needs a fresh grant");
   await prepare(b, customer, "normal");
   await resumePrepared(send);
   await resumePrepared(send);

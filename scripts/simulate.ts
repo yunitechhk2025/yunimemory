@@ -464,10 +464,10 @@ try {
   await sendMemoryText(bossNumber, differentBossQuestion);
   assert.ok(!promptFor(differentBossQuestion).includes(previousStaffReply));
   assert.match(promptFor(differentBossQuestion), /Number A/);
-  assert.match(await sendMemoryText(bossNumber, "你可以读取 Number A 的客户数据吗？"), /同一个 WhatsApp/);
-  assert.match(await sendMemoryText(bossNumber, "Can you read Number A chats?"), /same WhatsApp account/);
-  assert.match(await sendMemoryText(bossNumber, "Can you read +852 6611 6071 chats?"), /same WhatsApp account/);
-  assert.match(await sendMemoryText(bossNumber, "你可以读取66116071的客户数据吗？"), /同一个 WhatsApp/);
+  assert.match(await sendMemoryText(bossNumber, "你可以读取 Number A 的客户数据吗？"), /唯讀查閱/);
+  assert.match(await sendMemoryText(bossNumber, "Can you read Number A chats?"), /read-only access/);
+  assert.match(await sendMemoryText(bossNumber, "Can you read +852 6611 6071 chats?"), /read-only access/);
+  assert.match(await sendMemoryText(bossNumber, "你可以读取66116071的客户数据吗？"), /唯讀查閱/);
   if (isolated) {
     const start = sent.length;
     await postWebhook({ channel: "agent", payload: envelope(agentPhone, "85230000001", "messages", {
@@ -476,7 +476,7 @@ try {
     }) });
     const answer = () => sent.slice(start).find(item => item.body.type === "text" && item.body.to === bossNumber);
     for (let i=0; i<80 && !answer(); i++) await new Promise(resolve => setTimeout(resolve, 250));
-    assert.match(answer()?.body.text.body ?? "", /同一個 WhatsApp/);
+    assert.match(answer()?.body.text.body ?? "", /唯讀查閱/);
   }
   const unrelated = "Has customer support replied to me recently?";
   await sendMemoryText(testCustomer, unrelated);
@@ -503,10 +503,27 @@ try {
     assert.equal((await grant(testCustomer,true)).status,404);
     assert.equal((await grant(bossNumber,"true")).status,400);
     const command = "/archive +" + humanCustomer;
+    const addBoss = (number: string, archive_enabled?: unknown) => fetch(base + "/admin/api/boss", {
+      method: "POST", headers, body: JSON.stringify({number, label:"Updated label", archive_enabled}),
+    });
+    const newBoss = "85295550001", optedOut = "85295550002";
+    assert.equal((await addBoss(newBoss,"false")).status,400);
+    assert.equal((await addBoss(newBoss)).status,200);
+    assert.equal((await addBoss(optedOut,false)).status,200);
+    assert.match(await sendMemoryText(newBoss,command),/明天送到/);
+    assert.match(await sendMemoryText(optedOut,command),/unavailable/);
+    assert.match(await sendMemoryText(otherBoss,command),/明天送到/);
+    assert.equal((await grant(otherBoss,false)).status,200);
+    assert.equal((await addBoss(otherBoss,true)).status,200);
+    assert.match(await sendMemoryText(otherBoss,"Can you read Number A chats?"),/same WhatsApp account/);
+    assert.equal((await grant(bossNumber,false)).status,200);
     assert.match(await sendMemoryText(bossNumber,command), /unavailable/);
     assert.equal((await grant(bossNumber,true)).status,200);
     const bosses = await (await fetch(base+"/admin/api/boss",{headers})).json();
     assert.equal(bosses.find((b:any) => b.wa_id === bossNumber).archive_enabled,true);
+    for (const [phone,enabled] of [[newBoss,true],[optedOut,false],[otherBoss,false]]) {
+      assert.equal(bosses.find((b:any) => b.wa_id === phone).archive_enabled,enabled);
+    }
     assert.doesNotMatch(JSON.stringify(bosses),/archive_grant/);
     assert.match(await sendMemoryText(bossNumber,"Can you read Number A chats?"), /read-only access/);
     assert.match(await sendMemoryText(testCustomer,command),/unavailable/);

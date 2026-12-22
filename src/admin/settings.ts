@@ -106,8 +106,14 @@ export function createSettingsRouter(wakeWorker: () => void) {
       res.status(400).json({ error: "Enter the full number with country code, e.g. +852 5123 4567." });
       return;
     }
+    const archive = req.body?.archive_enabled;
+    if (archive !== undefined && typeof archive !== "boolean") {
+      res.status(400).json({ error: "Expected a boolean archive_enabled value." });
+      return;
+    }
     await pool.query(
-      `INSERT INTO boss_numbers (wa_id, label) VALUES ($1, $2)
+      `INSERT INTO boss_numbers (wa_id, label, archive_grant)
+       VALUES ($1, $2, ${archive === false ? "NULL" : "DEFAULT"})
        ON CONFLICT (wa_id) DO UPDATE SET label = EXCLUDED.label`,
       [waId, label],
     );

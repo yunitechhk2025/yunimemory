@@ -212,7 +212,11 @@ jobs:
                     typeof row.archive_enabled === "boolean" && !("archive_grant" in row))) {
                   throw new Error("Number A permission check failed");
                 }
-                console.log("Number A permission controls verified.");
+                const defaults = await pool.query(`SELECT 1 FROM information_schema.columns
+                  WHERE table_schema=current_schema() AND table_name='boss_numbers' AND column_name='archive_grant'
+                    AND is_nullable='YES' AND column_default='gen_random_uuid()'`);
+                if (defaults.rowCount !== 1) throw new Error("Unexpected boss search default or missing opt-out");
+                console.log("Number A permission controls verified. Boss search defaults to on and can be disabled.");
                 console.log("Number A history enabled: " + (config.agent.humanHistoryLimit > 0));
                 const phone = await fetch(`http://127.0.0.1:${config.port}/admin/api/number-a/status`, {
                   headers: { Authorization: `Basic ${credentials}` },
