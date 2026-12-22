@@ -4,42 +4,62 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Yuni Memory</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2032%22%20fill%3D%22none%22%20aria-hidden%3D%22true%22%3E%20%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%2210%22%20fill%3D%22%230f766e%22/%3E%20%3Cpath%20d%3D%22M8%209.5%2016%2018l8-8.5M16%2018v6%22%20stroke%3D%22white%22%20stroke-width%3D%223.5%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22/%3E%20%3C/svg%3E">
 <style>
   :root {
     --bg: #f4f5f7; --panel: #fff; --border: #e3e5e8; --text: #1d2129; --muted: #6b7280;
     --accent: #0f766e; --in: #fff; --out: #d9fdd3; --agent: #e0ecff; --danger: #b91c1c; --warn: #b45309;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang HK", "Microsoft JhengHei", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
-  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-  header h1 { font-size: 16px; margin: 0; }
-  nav { flex-wrap:wrap; display: flex; gap: 4px; }
-  nav button { border: 0; background: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; color: var(--muted); }
-  nav button.active { background: var(--accent); color: #fff; }
-  main { flex: 1; min-height: 0; display: flex; }
-  .view { flex: 1; min-height: 0; display: none; }
-  .view.active { display: flex; }
-
-  #chats aside { width: 340px; border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang HK", "Microsoft JhengHei", sans-serif; background: var(--bg); color: var(--text); height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+  [hidden] { display: none !important; }
+  header { display:flex; align-items:center; gap:32px; padding:0 20px; background:white; border-bottom:1px solid var(--border); }
+  header h1 { display:flex; align-items:center; gap:9px; font-size:17px; letter-spacing:-.5px; margin:0; }
+  header h1 svg { width:28px; height:28px; color:var(--accent); }
+  nav { display:flex; gap:8px; }
+  nav button, #settingsToggle { border:0; background:none; padding:17px 12px; cursor:pointer; font:inherit; font-weight:500; color:#526170; }
+  nav button:hover { color:var(--accent); background:#f5faf9; }
+  header button.active, #agentNav button.active { color:var(--accent); box-shadow:inset 0 -3px var(--accent); font-weight:600; }
+  #agentNav { background:white; padding:0 16px; border-bottom:1px solid var(--border); }
+  #agentNav button { font-size:13px; padding:11px 12px; }
+  main { flex:1; min-height:0; display:flex; }
+  .view { flex:1; min-width:0; min-height:0; display:none; }
+  .view.active { display:flex; }
+  #settingsNav { width:242px; flex:none; background:white; border-right:1px solid var(--border); padding:20px 12px; overflow:auto; }
+  #settingsNav nav { flex-direction:column; gap:3px; }
+  #settingsNav button { padding:11px 12px; border-radius:8px; text-align:left; }
+  #settingsNav button.active { background:#e6f4f1; color:#115e59; font-weight:600; }
+  #settingsNav summary { margin:12px 0 0; border-top:1px solid var(--border); padding:16px 12px 10px; font-size:13px; color:#526170; }
+  #settingsNav details button { display:block; width:100%; padding-left:28px; }
+  #settingsToggle { display:none; }
+  .card .toolbar { flex-wrap:wrap; }
+  .card .filters input { max-width:100%; }
+  .tablewrap > .card:first-child { margin-top:0; }
+  #connections .card, #briefs .card, #google .card, #speech .card { max-width:720px; }
+  #connections p { color:#526170; }
+  #connections h2 { margin-bottom:4px; }
+  #connections .link { font-weight:600; }
+  #connections .toolbar { margin-bottom:0; gap:20px; }
+  #connections .card { padding:18px; }
+  #connections .card h2 { font-size:16px; }
+  #chats aside { width:350px; border-right:1px solid var(--border); background:white; display:flex; flex-direction:column; min-height:0; }
   .filters { padding: 10px; display: flex; gap: 6px; border-bottom: 1px solid var(--border); }
   .filters input, .filters select { font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
   .filters input { flex: 1; min-width: 0; }
   #convList { overflow-y: auto; flex: 1; min-height: 0; }
-  .tag.phone { background: #e0f2fe; color: #075985; }
-  .tag.group { background: #ede9fe; color: #5b21b6; }
-  .conv { padding: 10px 12px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .conv { display:block; width:100%; background:transparent; color:inherit; font:inherit; text-align:left; border:0; padding: 12px 15px; border-bottom: 1px solid var(--border); cursor: pointer; }
   .conv:hover { background: #f8fafb; }
   .conv.active { background: #e6f4f1; }
   .conv .top { display: flex; justify-content: space-between; gap: 8px; }
   .conv .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .conv .time { color: var(--muted); font-size: 12px; white-space: nowrap; }
-  .conv .preview { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  .conv .preview { display:block; color: #556474; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
   .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; background: #eef0f3; color: var(--muted); margin-right: 4px; vertical-align: 1px; }
   .tag.human { background: #fef3c7; color: #92400e; }
   .tag.agent { background: #dbeafe; color: #1e40af; }
 
   #thread { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  #threadHead { padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); min-height: 52px; }
+  #threadHead { overflow-wrap:anywhere; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); min-height: 52px; }
   #threadHead .sub { color: var(--muted); font-size: 12px; }
   #messages { flex: 1; overflow-y: auto; padding: 16px; background: #efeae2; }
   .empty { color: var(--muted); text-align: center; margin-top: 60px; }
@@ -60,7 +80,7 @@
   .bubble .err { font-size: 12px; color: var(--danger); }
 
   .sub { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
-  .card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--panel); margin-top: 16px; }
+  .card { overflow:auto; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--panel); margin-top: 16px; }
   .card h2 { font-size: 15px; margin: 0 0 6px; }
   .tablewrap { flex: 1; overflow: auto; padding: 16px; }
   .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; }
@@ -78,36 +98,56 @@
   th.handle, td.handle { width: 28px; padding-right: 0; text-align: center; }
   body.reordering, body.reordering * { cursor: grabbing; user-select: none; }
 
-  nav details {position:relative}
-  nav details summary {padding:6px 12px; color:#475569; cursor:pointer}
-  nav details div {position:absolute; right:0; z-index:4; top:100%; display:grid; min-width:176px; padding:6px; border-radius:10px; background:white; box-shadow:0 5px 24px #1c364a24}
-  nav details button {text-align:left}
-  nav details button:hover:not(.active) {background:var(--bg)}
-  #messages:has(.guide) {display:grid; place-items:center; background:#f6f8f9}
-  .guide {max-width:465px; padding:20px; color:#475569; line-height:1.6}
-  .guide strong {color:var(--accent); font-size:12px; letter-spacing:1.2px}
-  .guide h2 {color:var(--text); font-size:24px; margin:8px 0 12px; line-height:1.25}
-  .guide ol {padding:16px 0 0; margin:20px 0 0; border-top:1px solid var(--border); list-style:none; counter-reset:item}
-  .guide li {display:flex; gap:12px; align-items:center; margin:12px 0}
-  .guide li::before {content:counter(item); counter-increment:item; padding:3px 0; width:26px; flex:none; border-radius:20px; background:#d9f0eb; color:#11645c; font-weight:600; text-align:center}
-  .channels {display:flex; gap:4px; margin:14px 12px 4px; padding:4px; background:#eef2f4; border-radius:10px}
-  .channels button {font:inherit; font-size:13px; background:none; border:0; padding:8px 4px; color:#475569; flex:1; border-radius:7px; cursor:pointer}
-  .channels button[aria-pressed=true] {background:white; box-shadow:0 1px 3px #17293622; font-weight:600; color:#115e59}
-  #archivePanel {padding:14px 16px 10px; border-bottom:1px solid var(--border)}
-  #archivePanel .sub {margin:4px 0 8px}
-  #phoneState {display:block; margin:6px 0; font-size:13px; font-weight:600}
-  #phoneState::before {content:""; display:inline-block; width:8px; height:8px; background:currentColor; border-radius:50%; margin-right:6px}
+  #messages:has(.guide) { display:grid; place-items:center; background:#f6f8f9; }
+  .guide { max-width:380px; padding:20px; text-align:center; color:#526170; }
+  .guide h2 { color:var(--text); font-size:20px; margin:0 0 6px; }
+  #archiveLabel { padding:14px 14px 0; font-weight:600; }
+  #archivePanel { padding:10px 14px 0; }
+  .statusLine { display:flex; align-items:center; gap:7px; min-height:32px; }
+  #phoneState { font-size:13px; font-weight:600; }
+  #phoneCount { font-size:13px; color:var(--muted); }
+  #phoneOptions { flex:none; margin-left:auto; font:bold 22px/1 sans-serif; width:34px; height:32px; color:#526170; border-radius:7px; }
+  #phoneOptions:hover { background:var(--bg); }
+  #phoneWarning { margin:4px 0; font-size:13px; }
+  #phoneDetails .toolbar { margin:16px 0 0; flex-wrap:wrap; }
+  #phoneDetails #unlinkPhone { color:var(--danger); }
+  #closeDetails { margin-left:auto; }
+  #phoneStats { font-size:14px; line-height:1.7; }
+  #chats .filters { padding:10px 14px 12px; }
+  #search { padding:9px 12px; border-radius:9px; background:#f4f6f7; border-color:transparent; }
+  #search:focus { outline:2px solid var(--accent); }
+  .conv .number { font-size:12px; color:#657483; margin-top:1px; }
+  #moreChats { display:block; margin:14px auto; }
+  #threadHead:empty { display:none; }
+  #phoneState::before, #connectionStatus::before, #detailState::before {content:""; display:inline-block; width:8px; height:8px; background:currentColor; border-radius:50%; margin-right:6px}
   .primary {background:var(--accent); color:white; padding:8px 14px; border:0; border-radius:7px; cursor:pointer; font:inherit; font-weight:600}
   dialog {border:0; border-radius:16px; padding:24px; color:var(--text); width:min(420px,95vw); box-shadow:0 12px 80px #102b3a33}
   dialog::backdrop {background:#11293666}
   dialog h2 {margin:0 0 8px; font-size:19px}
   dialog ol {padding-left:20px; line-height:1.8}
   #phoneCode {display:block; max-width:100%; margin:auto}
-  #phoneCode[hidden] {display:none}
-  #archivePanel button:disabled {opacity:.55}
+  #archivePanel button:disabled, #phoneDetails button:disabled {opacity:.55}
   #threadHead .sub {margin:2px 0}
   .back { display: none; margin-right: 8px; }
   @media (max-width: 760px) {
+    header { flex-direction:column; align-items:stretch; gap:3px; padding:10px 10px 0; }
+    header h1 { font-size:16px; margin-left:6px; }
+    header h1 svg { width:23px; height:23px; }
+    header nav, #agentNav { gap:0; padding:0; }
+    header button, #agentNav button { flex:auto; padding:10px 4px; }
+    #agentNav button { font-size:12px; }
+    main { flex-direction:column; position:relative; }
+    #settingsNav { width:100%; padding:0; border-bottom:1px solid var(--border); border-right:none; }
+    #settingsToggle { display:flex; width:100%; justify-content:space-between; color:var(--accent); }
+    #settingsToggle::after { content:"⌄"; }
+    #settingsToggle[aria-expanded=true]::after { content:"⌃"; }
+    #settingsToggle[aria-expanded=false] + nav { display:none; }
+    #settingsNav nav { position:absolute; left:0; right:0; z-index:4; background:white; max-height:80%; overflow:auto; padding:8px; box-shadow:0 12px 24px #132c3920; }
+    .tablewrap { padding:12px; min-width:0; }
+    .card input { min-width:0 !important; }
+    .card .filters input:not([type=checkbox]) { flex-basis:100% !important; }
+    #search { font-size:16px; }
+
     #chats aside { width: 100%; }
     #chats.open aside { display: none; }
     #chats:not(.open) #thread { display: none; }
@@ -117,45 +157,89 @@
 </head>
 <body>
 <header>
-  <h1>Yuni Memory</h1>
-  <nav>
-    <button data-view="chats" class="active">Chats</button>
-    <button data-view="demo">Demo cases</button>
-    <button data-view="google">Boss &amp; Google</button>
-    <details id="more"><summary>More</summary><div>
-      <button data-view="learning">Learning</button>
-      <button data-view="models">Models</button>
-      <button data-view="usage">Usage</button>
-      <button data-view="runs">Agent runs</button>
-      <button data-view="events">Webhook events</button>
-    </div></details>
+  <h1><svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+    <rect width="32" height="32" rx="10" fill="currentColor"/>
+    <path d="M8 9.5 16 18l8-8.5M16 18v6" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>Yuni Memory</h1>
+  <nav aria-label="Main">
+    <button data-page="customers" class="active">Customers</button>
+    <button data-page="agent">AI Agent</button>
+    <button data-page="connections">Settings</button>
   </nav>
 </header>
+<nav id="agentNav" aria-label="AI Agent" hidden>
+  <button data-page="agent">Chats</button>
+  <button data-page="learning">Learning</button>
+  <button data-page="usage">Usage</button>
+  <button data-page="briefs">Scheduled briefs</button>
+</nav>
+<dialog id="phoneDetails" aria-labelledby="detailsTitle">
+  <h2 id="detailsTitle">Number A · {{numberADisplay}}</h2>
+  <div id="detailState"></div>
+  <p id="phoneStats" class="sub"></p>
+  <div class="toolbar">
+    <button class="link" id="detailsPair" hidden>Link phone</button>
+    <button class="link" id="refreshNames" hidden>Refresh names</button>
+    <button class="link" id="unlinkPhone" hidden>Disconnect</button>
+    <button class="primary" id="closeDetails" autofocus>Done</button>
+  </div>
+</dialog>
+<dialog id="pairDialog" aria-labelledby="pairTitle">
+  <h2 id="pairTitle">Link {{numberADisplay}}</h2>
+  <p>Yuni will save direct chats and staff replies for customer context. Groups are excluded. Keep replying in WhatsApp Business.</p>
+  <ol><li>Open WhatsApp Business on Number A.</li><li>Go to <b>Linked devices → Link a device</b>.</li><li>Scan the code below. Keep it private.</li></ol>
+  <img id="phoneCode" alt="WhatsApp linking code" hidden>
+  <p id="pairStatus" role="status">Preparing code…</p>
+  <button class="link" id="closePair">Close</button>
+</dialog>
 <main>
+  <div id="settingsNav" hidden>
+    <button id="settingsToggle" aria-expanded="false" aria-controls="settingsLinks">Settings</button>
+    <nav id="settingsLinks" aria-label="Settings">
+      <button data-page="connections">WhatsApp connections</button>
+      <button data-page="permissions">Staff &amp; permissions</button>
+      <button data-page="models">AI models</button>
+      <button data-page="speech">Voice transcription</button>
+      <button data-page="google">Google integration</button>
+      <details id="diagnostics">
+        <summary>Advanced diagnostics</summary>
+        <button data-page="runs">Agent runs</button>
+        <button data-page="events">Webhook events</button>
+      </details>
+    </nav>
+  </div>
+  <section class="view" id="connections">
+    <div class="tablewrap">
+      <div class="card">
+        <h2>Number A · {{numberADisplay}}</h2>
+        <div id="connectionStatus" role="status"></div>
+        <p>Customer conversations are read-only. Staff reply in WhatsApp Business.</p>
+        <div class="toolbar">
+          <button class="link" id="managePhone">Manage phone</button>
+          <button class="link" data-page="customers">Open customers</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Number B · AI Agent</h2>
+        <div>{{agentConfig}}</div>
+        <p>For conversations with Yuni on WhatsApp.</p>
+        <button class="link" data-page="agent">Open agent chats</button>
+      </div>
+    </div>
+  </section>
   <section class="view active" id="chats">
     <aside>
-      <div class="channels" role="group" aria-label="Conversation source">
-        <button data-channel="human" aria-pressed="true">A · Staff</button>
-        <button data-channel="agent" aria-pressed="false">B · Agent</button>
-        <button data-channel="" aria-pressed="false">Cloud history</button>
-      </div>
       <div id="archivePanel">
-        <b>Number A · {{numberADisplay}}</b>
-        <span id="phoneState" role="status">Checking connection…</span>
-        <div class="sub" id="phoneStats"></div>
+        <div class="statusLine">
+          <span id="phoneState" role="status">Checking connection…</span>
+          <span id="phoneCount"></span>
+          <button class="link" id="phoneOptions" aria-label="Number A details" aria-haspopup="dialog">⋯</button>
+        </div>
+        <div class="fail" role="alert" id="phoneWarning" hidden></div>
         <button class="primary" id="pairPhone" hidden>Link phone</button>
-        <button class="link" style="margin-right:14px" id="refreshNames" hidden>Refresh names</button>
-        <button class="link" id="unlinkPhone" hidden>Disconnect</button>
       </div>
+      <div id="archiveLabel" hidden></div>
       <div class="filters"><input id="search" type="search" placeholder="Search name, number or message…" aria-label="Search conversations"></div>
-      <dialog id="pairDialog" aria-labelledby="pairTitle">
-        <h2 id="pairTitle">Link {{numberADisplay}}</h2>
-        <p>Yuni will save direct chats and staff replies for customer context. Groups are excluded. Keep replying in WhatsApp Business.</p>
-        <ol><li>Open WhatsApp Business on Number A.</li><li>Go to <b>Linked devices → Link a device</b>.</li><li>Scan the code below. Keep it private.</li></ol>
-        <img id="phoneCode" alt="WhatsApp linking code" hidden>
-        <p id="pairStatus" role="status">Preparing code…</p>
-        <button class="link" id="closePair">Close</button>
-      </dialog>
       <div id="convList"></div>
     </aside>
     <div id="thread">
@@ -199,8 +283,12 @@
         <thead><tr><th class="handle"></th><th>Order</th><th>Provider</th><th>Model</th><th>Base URL</th><th>Key</th><th>Status</th><th></th></tr></thead>
         <tbody id="modelRows"></tbody>
       </table>
+    </div>
+  </section>
+  <section class="view" id="speech">
+    <div class="tablewrap">
       <div class="card">
-        <h2>Speech to text</h2>
+        <h2>Voice transcription</h2>
         <p class="sub">Voice notes stay stored as audio. An enabled Gemini model transcribes them (no separate key). If Gemini is off or that call fails, text is added with an OpenAI-compatible <code>/audio/transcriptions</code> call (default Whisper). Saving here overrides <code>TRANSCRIBE_*</code> without a redeploy. Leave the key blank to keep the current one.</p>
         <p class="sub">Linked phone voice notes use the transcription provider configured here. Number B downloads use <code>WA_AGENT_ACCESS_TOKEN</code>.</p>
         <form id="sttForm" class="filters" style="flex-wrap:wrap;border:0;padding:0;background:transparent">
@@ -216,7 +304,7 @@
     </div>
   </section>
 
-  <section class="view" id="google">
+  <section class="view" id="permissions">
     <div class="tablewrap">
       <div class="card" style="margin-top:0">
         <h2>Boss numbers</h2>
@@ -233,6 +321,10 @@
         </table>
       </div>
 
+    </div>
+  </section>
+  <section class="view" id="briefs">
+    <div class="tablewrap">
       <div class="card">
         <h2>Scheduled briefs</h2>
         <p class="sub">Sent on the agent number to each boss number, in Cantonese. 08:30: today's calendar, time clashes, travel time when the next place is different, unread mail from the last two days (subject and sender name only), and open to-dos. Friday 18:00: open to-dos and Monday's first events. Times are Hong Kong. If that number has not written to the agent in 24 hours, the brief is skipped. Nothing is emailed. A restart later the same day does not send a second copy.</p>
@@ -241,6 +333,10 @@
         <p class="sub" id="briefStatus" style="margin:8px 0 0"></p>
       </div>
 
+    </div>
+  </section>
+  <section class="view" id="google">
+    <div class="tablewrap">
       <div class="card">
         <h2>Google account</h2>
         <p class="sub" id="googleStatus">Loading…</p>
@@ -290,6 +386,7 @@
   </section>
   <section class="view" id="demo">
     <div class="tablewrap">
+      <h2>Demo cases</h2>
       <form id="demoCreate" class="toolbar">
         <label>Case type <select name="kind">
           <option value="engineering">Engineering</option><option value="household">Household</option>
@@ -328,7 +425,7 @@
 import { setupCases } from "/admin/assets/cases.js";
 
 const linked = "{{source}}" === "linked";
-const state = { channel: "human", view: "chats", conversationId: null, conversations: [] };
+const state = { channel: null, view: "chats", conversationId: null, conversations: [] };
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -387,47 +484,91 @@ function fmtShort(iso) {
   return d.toDateString() === new Date().toDateString() ? fmtTime(iso) : d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 function customerDetails(row) {
-  if (!linked || state.channel !== "human" || !row.profile_name) return "";
+  if (!row.profile_name) return "";
   const other = row.saved_name && row.saved_name !== row.profile_name ? row.saved_name : null;
   return [row.wa_id && "+" + row.wa_id,other].filter(Boolean).join(" · ");
 }
 const contactName = (row) => row.profile_name || (row.wa_id ? "+" + row.wa_id : "Unknown");
 
-let latestList = 0, latestThread = 0;
-async function loadConversations() {
+function chatPreview(c) {
+  const label = {image:"📷 Photo",audio:"🎙 Voice message",video:"Video",document:"Document",sticker:"Sticker"}[c.last_type];
+  if (typeof label !== "string") return c.last_content || (c.last_type ? "[" + c.last_type + "]" : "");
+  const caption = (c.last_content || "").replace(/\[(Picture|Voice note) unavailable\]$/, "").replace("[Voice transcript]", "").trim();
+  return caption ? label + " · " + caption : label;
+}
+
+const pageSize = 200;
+let latestList = 0, latestThread = 0, visibleLimit = pageSize;
+const list = document.getElementById("convList");
+const moreObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (entry.isIntersecting && entry.target.isConnected) entry.target.click();
+  }
+}, {root:list, rootMargin:"0px 0px 250px"});
+
+async function loadConversations(append = false) {
   const request = ++latestList;
   const params = new URLSearchParams();
-  const q = document.getElementById("search").value.trim();
+  const q = byId("search").value.trim();
   const channel = state.channel;
-  document.getElementById("archivePanel").hidden = channel !== "human";
   if (q) params.set("q", q);
   if (channel) params.set("channel", channel);
-  const result = await api((linked && channel === "human" ? "number-a/chats?" : "conversations?") + params);
-  if (request !== latestList) return;
-  state.conversations = result;
-  const list = document.getElementById("convList");
+  const path = linked && channel === "human" ? "number-a/chats?" : "conversations?";
+  const result = append ? state.conversations.slice() : [];
+  let offset = result.length;
+  while (offset <= visibleLimit) {
+    const limit = Math.min(1000, visibleLimit + 1 - offset);
+    params.set("limit", limit);
+    params.set("offset", offset);
+    const rows = await api(path + params);
+    if (request !== latestList || state.view !== "chats") return;
+    result.push(...rows);
+    offset += rows.length;
+    if (rows.length < limit) break;
+  }
+  const more = result.length > visibleLimit;
+  const unique = new Map(result.slice(0, visibleLimit).map(row => [row.id,row]));
+  if (append && unique.size < Math.min(visibleLimit, result.length)) return loadConversations();
+  state.conversations = [...unique.values()];
+  moreObserver.disconnect();
   if (!state.conversations.length) {
-    list.replaceChildren(el("div", { class: "empty" }, q ? "No matching chats" : linked && channel === "human" ? "Saved staff chats will appear here." : "No conversations"));
+    list.replaceChildren(el("div", { class: "empty" }, q ? "No matching chats" : channel === "human" ? "Saved customer chats will appear here." : "No conversations"));
     return;
   }
-  list.replaceChildren(...state.conversations.map((c) => {
-    const preview = c.last_content || (c.last_type ? "[" + c.last_type + "]" : "");
-    return el("div", {
+  list.replaceChildren(...state.conversations.map(c => {
+    const details = customerDetails(c);
+    return el("button", {
       class: "conv" + (c.id === state.conversationId ? " active" : ""),
       onclick: () => openConversation(c.id),
     },
-      el("div", { class: "top" },
+      el("span", { class: "top" },
         el("span", { class: "name" }, contactName(c)),
         el("span", { class: "time" }, fmtShort(c.last_message_at)),
       ),
-      customerDetails(c) ? el("div", {class:"preview",title:customerDetails(c)},customerDetails(c)) : null,
-      el("div", { class: "preview" },
-        c.channel && !(linked && channel === "human") ? el("span", { class: "tag " + c.channel }, c.retired_human ? "Former Number A" : c.channel) : null,
+      details ? el("span", {class:"preview number",title:details},details) : null,
+      el("span", { class: "preview" },
+        !channel ? el("span", { class: "tag " + c.channel }, c.retired_human ? "Former Number A" : c.channel) : null,
         c.last_direction === "outbound" ? "↪ " : "",
-        preview,
+        chatPreview(c),
       ),
     );
   }));
+  if (more) {
+    const next = el("button", {id:"moreChats", class:"link", onclick:async () => {
+      if (next.disabled || state.view !== "chats") return;
+      next.disabled = true;
+      visibleLimit += pageSize;
+      try { await loadConversations(true); }
+      catch {
+        if (!next.isConnected) return;
+        visibleLimit -= pageSize;
+        next.textContent = "Retry loading chats";
+        next.disabled = false;
+      }
+    }}, "Load more chats");
+    list.append(next);
+    moreObserver.observe(next);
+  }
 }
 
 function senderLabel(m) {
@@ -494,14 +635,12 @@ async function loadMessages(scrollToEnd) {
     document.getElementById("threadHead").replaceChildren(
       el("button", { id: "back", class: "back link", onclick: () => document.getElementById("chats").classList.remove("open") }, "← Back"),
       el("b", {}, contactName(conv)), " ",
-      conv.channel ? el("span", { class: "tag " + conv.channel }, conv.channel) : null,
-      el("div", { class: "sub" },
-        customerDetails(conv) || (conv.wa_id ? "+" + conv.wa_id : "Phone number unavailable"),
-        conv.business_display_number ? " · to " + conv.business_display_number : "",
-        " · " + conv.message_count + " messages"),
+      !state.channel ? el("span", { class: "tag " + conv.channel }, conv.retired_human ? "Former Number A" : conv.channel) : null,
+      el("div", { class: "sub" }, [
+        customerDetails(conv), !state.channel && conv.business_display_number,
+        conv.message_count + (conv.message_count === 1 ? " message" : " messages")
+      ].filter(Boolean).join(" · ")),
       retry,
-      ...(conv.channel === "human" ? [el("div", { class: "sub" }, conv.retired_human
-        ? "Archived conversation from a former Number A." : "Reply directly in WhatsApp on Number A.")] : []),
     );
   }
 
@@ -521,7 +660,7 @@ async function loadMessages(scrollToEnd) {
       nodes.push(el("div", { class: "day" }, el("span", {}, day)));
       lastDay = day;
     }
-    const who = staff && m.direction === "inbound" ? "Customer" : senderLabel(m);
+    const who = staff ? null : senderLabel(m);
     const rawLink = staff ? null : el("button", { class: "link", title: "Show raw JSON", onclick: async (e) => {
       const bubble = e.target.closest(".bubble");
       const existing = bubble.querySelector("pre");
@@ -864,7 +1003,7 @@ async function loadRuns() {
   document.getElementById("runRows").replaceChildren(...rows.map((r) => el("tr", {},
     el("td", {}, r.id),
     el("td", {}, fmtFull(r.created_at)),
-    el("td", {}, el("button", { class: "link", onclick: () => { switchView("chats"); openConversation(r.conversation_id); } }, contactName(r))),
+    el("td", {}, el("button", { class: "link", onclick: () => switchView("agent", r) }, contactName(r))),
     el("td", {}, el("span", { class: r.status === "replied" ? "ok" : r.status === "failed" ? "fail" : "pending" },
       r.delivery_state ? r.status + " · " + r.delivery_state : r.status)),
     el("td", {}, r.model || "—"),
@@ -957,49 +1096,106 @@ async function loadGoogle() {
   document.querySelector("#google details").open = !g.clientId;
 }
 
-function switchView(view) {
-  state.view = view;
-  const more = document.getElementById("more");
-  more.open = false;
-  more.querySelector("summary").textContent = more.querySelector('[data-view="' + view + '"]')?.textContent || "More";
-  for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b.dataset.view === view);
-  for (const v of document.querySelectorAll(".view")) v.classList.toggle("active", v.id === view);
-  refresh();
+const byId = id => document.getElementById(id);
+const channels = { customers:"human", agent:"agent", history:"" };
+let searchTimer;
+
+function resetChats(channel) {
+  clearTimeout(searchTimer);
+  latestList++;
+  latestThread++;
+  moreObserver.disconnect();
+  visibleLimit = pageSize;
+  state.channel = channel;
+  state.conversations = [];
+  state.conversationId = null;
+  state.signature = null;
+  byId("search").value = "";
+  list.replaceChildren();
+  byId("chats").classList.remove("open");
+  byId("archivePanel").hidden = channel !== "human";
+  byId("archiveLabel").hidden = channel !== "";
+  byId("archiveLabel").textContent = channel === "" ? "Cloud history" : "";
+  byId("threadHead").replaceChildren();
+  const title = channel === "human" ? "Customer conversations" : channel === "agent" ? "AI Agent conversations" : "Cloud history";
+  byId("messages").replaceChildren(el("div", {class:"guide"}, el("h2", {}, title), "Select a chat to view messages."));
+}
+
+async function switchView(page, run) {
+  const chatPage = Object.hasOwn(channels, page);
+  const agentPage = [...byId("agentNav").querySelectorAll("button")].some(b => b.dataset.page === page);
+  const setting = [...byId("settingsNav").querySelectorAll("button[data-page]")].find(b => b.dataset.page === page);
+  const primary = agentPage ? "agent" : setting ? "connections" : page;
+  state.view = chatPage ? "chats" : page;
+  if (!chatPage) {
+    clearTimeout(searchTimer);
+    moreObserver.disconnect();
+    for (const media of byId("messages").querySelectorAll("audio,video")) media.pause();
+  }
+  if (chatPage && (state.channel !== channels[page] || run)) resetChats(channels[page]);
+  if (run) byId("search").value = run.wa_id;
+  byId("agentNav").hidden = !agentPage;
+  byId("settingsNav").hidden = !setting;
+  byId("settingsToggle").setAttribute("aria-expanded","false");
+  if (setting) {
+    byId("settingsToggle").textContent = setting.textContent;
+    if (byId("diagnostics").contains(setting)) byId("diagnostics").open = true;
+  }
+  for (const b of document.querySelectorAll("nav button[data-page]")) {
+    const active = b.dataset.page === (b.closest("header") ? primary : page);
+    b.classList.toggle("active", active);
+    if (active) b.setAttribute("aria-current","page");
+    else b.removeAttribute("aria-current");
+  }
+  for (const v of document.querySelectorAll(".view")) v.classList.toggle("active", v.id === state.view);
+  await refresh();
+  if (run && state.view === "chats" && state.channel === "agent" &&
+      state.conversations.some(c => c.id === run.conversation_id)) await openConversation(run.conversation_id);
 }
 
 async function refresh() {
   try {
-    if (state.view === "chats") { if (state.channel === "human") void phoneStatus(); await loadConversations(); await loadMessages(false); }
+    if (state.view === "chats") {
+      if (state.channel === "human") void phoneStatus();
+      await loadConversations();
+      if (state.view === "chats") await loadMessages(false);
+    }
+    if (state.view === "connections") await phoneStatus();
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
     if (state.view === "learning") await loadLearning();
     if (state.view === "usage") await loadUsage();
-    if (state.view === "models") { await loadModels(); await loadTranscribe(); }
-    if (state.view === "google") { await loadBoss(); await loadBriefs(); await loadGoogle(); }
+    if (state.view === "models") await loadModels();
+    if (state.view === "speech") await loadTranscribe();
+    if (state.view === "permissions") await loadBoss();
+    if (state.view === "briefs") await loadBriefs();
+    if (state.view === "google") await loadGoogle();
     if (state.view === "demo") await openCases();
-  } catch (err) {
-    console.error(err);
+  } catch {
+    if (state.view === "chats" && !list.childElementCount) {
+      list.replaceChildren(el("div", {class:"empty"}, "Could not load chats. Retrying…"));
+    } else {
+      console.error("Could not refresh the admin view.");
+    }
   }
 }
 
-for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => switchView(b.dataset.view));
-let searchTimer;
-document.getElementById("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadConversations, 250); });
-const byId = id => document.getElementById(id);
-document.addEventListener("click", event => { if (!byId("more").contains(event.target)) byId("more").open = false; });
-function showGuide(connected) {
-  if (state.channel !== "human" || state.conversationId !== null) return;
-  byId("threadHead").textContent = "Staff conversations";
-  byId("messages").replaceChildren(el("div", {class:"guide"},
-    el("strong", {}, "WHATSAPP BUSINESS  /  READ ONLY"),
-    el("h2", {}, connected ? "Number A is connected" : "Keep replying on your phone"),
-    el("p", {}, "Yuni saves direct customer messages and staff replies in one thread per customer. Groups and status updates are excluded."),
-    connected ? el("p", {}, "Select a chat to review it. Only recent history shared by WhatsApp can appear here.") :
-    el("ol", {},
-      el("li", {}, "Choose Link phone to display a private QR code."),
-      el("li", {}, "On {{numberADisplay}}, open WhatsApp Business and choose Linked devices → Link a device."),
-      el("li", {}, "Scan the code. Check that a new customer message and a staff reply both appear here."))));
-}
+for (const b of document.querySelectorAll("button[data-page]")) b.onclick = () => switchView(b.dataset.page);
+byId("settingsToggle").onclick = event => {
+  const button = event.currentTarget;
+  button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+};
+byId("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  latestList++;
+  moreObserver.disconnect();
+  visibleLimit = pageSize;
+  list.scrollTop = 0;
+  list.replaceChildren();
+  searchTimer = setTimeout(() => loadConversations().catch(() => {
+    if (!list.childElementCount) list.textContent = "Could not load chats. Try again.";
+  }), 250);
+});
 const dialog = byId("pairDialog");
 const pairButton = byId("pairPhone");
 const unlinkButton = byId("unlinkPhone");
@@ -1011,24 +1207,32 @@ function clearCode() { code.hidden = true; code.removeAttribute("src"); }
 dialog.onclose = clearCode;
 byId("closePair").onclick = () => dialog.close();
 async function phoneStatus() {
-  const indicator = byId("phoneState");
-  if (!linked) { indicator.textContent = "Cloud archive · read only"; return; }
+  const setStatus = (text, style) => {
+    for (const id of ["phoneState","detailState","connectionStatus"]) {
+      byId(id).textContent = text;
+      byId(id).className = style;
+    }
+  };
+  byId("managePhone").hidden = byId("phoneOptions").hidden = !linked;
+  if (!linked) { setStatus("Cloud archive · read only", "ok"); return; }
   const seq = ++statusRequest;
   try {
     const data = await api("number-a/status");
     if (seq !== statusRequest) return;
     const phase = data.phase;
     byId("refreshNames").hidden = phase !== "connected";
-    showGuide(phase === "connected");
-    indicator.textContent = labels[phase];
-    indicator.className = phase === "connected" ? "ok" : "pending";
+    setStatus(labels[phase],phase === "connected" ? "ok" : phase === "failed" || phase === "wrong_phone" ? "fail" : "pending");
+    byId("phoneCount").textContent = "· " + data.chats + (data.chats === 1 ? " chat" : " chats");
+    byId("phoneWarning").hidden = !data.warning;
+    byId("phoneWarning").textContent = data.warning ? "Some messages could not be saved." : "";
     byId("phoneStats").textContent = data.chats + " chats · " +
       (data.last_saved ? "Last saved " + fmtFull(data.last_saved) : "No messages saved yet") +
       (data.total_media ? " · " + data.saved_media + " of " + data.total_media + " photos and voice notes saved" : "") +
       (data.previews ? " · " + data.previews + " additional previews" : "") +
       (data.warning ? " · Some messages could not be saved." : "");
     pairButton.hidden = ["connected","retrying","connecting"].includes(phase);
-    pairButton.textContent = phase === "qr" ? "Show code" : "Link phone";
+    byId("detailsPair").hidden = pairButton.hidden;
+    byId("detailsPair").textContent = pairButton.textContent = phase === "qr" ? "Show code" : "Link phone";
     unlinkButton.hidden = !["connected","retrying","connecting","qr","failed"].includes(phase);
     unlinkButton.textContent = ["connecting","qr"].includes(phase) ? "Cancel linking" : "Disconnect";
     if (!dialog.open) return;
@@ -1043,10 +1247,20 @@ async function phoneStatus() {
   } catch {
     if (seq !== statusRequest) return;
     clearCode();
-    indicator.textContent = byId("pairStatus").textContent = "Connection status unavailable";
-    indicator.className = "fail";
+    byId("pairStatus").textContent = "Connection status unavailable";
+    setStatus("Connection status unavailable", "fail");
   }
 }
+const phoneDetails = byId("phoneDetails");
+byId("phoneOptions").onclick = byId("managePhone").onclick = () => {
+  phoneDetails.showModal();
+  void phoneStatus();
+};
+byId("closeDetails").onclick = () => phoneDetails.close();
+byId("detailsPair").onclick = () => {
+  phoneDetails.close();
+  pairButton.click();
+};
 pairButton.onclick = async () => {
   pairButton.disabled = true;
   try {
@@ -1063,7 +1277,7 @@ byId("refreshNames").onclick = async event => {
   button.textContent = "Refreshing…";
   try {
     await post("number-a/names");
-    await loadConversations();
+    if (state.view === "chats") await loadConversations();
     button.textContent = "Refresh requested";
   } catch (error) { alert(error.message); }
   finally {
@@ -1073,23 +1287,11 @@ byId("refreshNames").onclick = async event => {
 unlinkButton.onclick = async () => {
   if (!confirm("Stop recording Number A? Saved chats will remain available.")) return;
   unlinkButton.disabled = true;
-  try { await del("number-a/link"); await phoneStatus(); }
+  try { await del("number-a/link"); phoneDetails.close(); await phoneStatus(); }
   catch (error) { alert(error.message); }
   finally { unlinkButton.disabled = false; }
 };
 setInterval(() => { if (dialog.open && !document.hidden) void phoneStatus(); }, 2000);
-for (const tab of document.querySelectorAll("[data-channel]")) tab.addEventListener("click", () => {
-  state.channel = tab.dataset.channel;
-  for (const item of document.querySelectorAll("[data-channel]")) item.setAttribute("aria-pressed", String(item === tab));
-  byId("search").value = "";
-  byId("convList").replaceChildren();
-  state.signature = null;
-  state.conversationId = null;
-  document.getElementById("chats").classList.remove("open");
-  document.getElementById("threadHead").textContent = "Select a conversation";
-  document.getElementById("messages").replaceChildren(el("div",{class:"empty"},"Select a conversation"));
-  refresh();
-});
 document.getElementById("failedOnly").addEventListener("change", loadEvents);
 document.getElementById("modelProvider").addEventListener("change", applyProviderPreset);
 document.getElementById("modelForm").addEventListener("submit", async (e) => {
@@ -1189,14 +1391,14 @@ if (window.EventSource) {
   };
 }
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.view === "chats") refresh();
+  if (!document.hidden && (state.view === "chats" || state.view === "connections")) refresh();
 });
 const initialView = new URLSearchParams(location.search).get("view");
-if (initialView && document.getElementById(initialView)?.classList.contains("view")) switchView(initialView);
-else refresh();
+const knownPages = [...document.querySelectorAll("[data-page]")].map(button => button.dataset.page);
+switchView([...knownPages, "demo", "history"].includes(initialView) ? initialView : "customers");
 setInterval(() => {
   if (document.hidden) return;
-  if (state.view === "chats") refresh();
+  if (state.view === "chats" || state.view === "connections") refresh();
 }, 10000);
 </script>
 </body>

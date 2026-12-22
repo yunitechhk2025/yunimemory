@@ -154,7 +154,7 @@ export async function humanChannelContext(conversationId: string, upToMessageId:
 const BOSS_INSTRUCTIONS =
   "你现在是在和老板本人对话，不是客户。用老板使用的语言回答（老板讲廣東話就用廣東話）。" +
   "只有问题确实需要时才调用工具，不要乱搜。工具出错时如实告诉老板。" +
-  "如果错误说权限还没授权或 API 没启用，告诉老板去 /admin 的「Boss & Google」再按一次 Connect Google，并勾选 Calendar 和 Gmail。\n" +
+  "如果错误说权限还没授权或 API 没启用，告诉老板去 /admin 的「Settings → Google integration」再按一次 Connect Google，并勾选 Calendar 和 Gmail。\n" +
   "Google Drive：drive_recent_files 列出最近的文件，drive_search 搜索，drive_list_folder 列出文件夹（\"root\" 是我的雲端硬碟最上层），" +
   "drive_read_file 读取 Google Docs / Sheets / Slides / PDF / Word / Excel。读完要说明来自哪个文件。多个文件都可能时，先列出来问老板。\n" +
   "Google Calendar（香港时间）：calendar_list_events 查询日程，默认未来 7 天；calendar_create_event 新增会议，不邀请别人、不发邀请邮件；" +
@@ -167,7 +167,7 @@ const BOSS_INSTRUCTIONS =
 
 const BOSS_NOT_CONNECTED =
   "你现在是在和老板本人对话，不是客户。Google 账号还没有连接，所以你现在无法查看他的 Drive、Calendar、Gmail，也不能记待办或写会议纪要。" +
-  "如果老板要求这些，告诉他先在后台 /admin 的「Boss & Google」页面连接 Google。" +
+  "如果老板要求这些，告诉他先在后台 /admin 的「Settings → Google integration」页面连接 Google。" +
   "用普通句子回复，像一条 WhatsApp 消息。不要用标题、粗体、星号列表或井号，回复里不要出现 * 或 #。";
 
 /**

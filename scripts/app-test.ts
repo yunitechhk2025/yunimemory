@@ -41,6 +41,16 @@ test("HTTP routes can run without a worker or database and protect admin assets"
     const html = await page.text();
     assert.ok(html.includes("Number A · +852 6611 6071"));
     assert.match(html, /Link phone/);
+    const primary = html.match(/<header>([\s\S]*?)<\/header>/)?.[1] ?? "";
+    assert.deepEqual([...primary.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(match => match[1]),
+      ["Customers", "AI Agent", "Settings"]);
+    assert.doesNotMatch(primary, /Demo cases|Cloud history|Boss &amp; Google/);
+    assert.doesNotMatch(html.match(/<aside>([\s\S]*?)<\/aside>/)?.[1] ?? "", /Disconnect|Refresh names|Cloud history/);
+    assert.match(html, /id="phoneDetails"/);
+    assert.match(html, /<link rel="icon"[^>]+data:image\/svg\+xml/);
+    assert.match(html, /moreObserver\.observe\(next\)/);
+    assert.match(html, /switchView\("agent", r\)/);
+    assert.doesNotMatch(html, /\{\{agentConfig\}\}|fixture-secret/);
     assert.doesNotMatch(html, /Request history|Business App coexistence/);
     assert.doesNotMatch(html, /id="reply(?:Form|Text)"|Reply as the human number/);
     const inline = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1];

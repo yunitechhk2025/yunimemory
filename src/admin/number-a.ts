@@ -4,7 +4,7 @@ import express from "express";
 import { pool } from "../db.ts";
 import { numberADisplay } from "../number-a.ts";
 import { numberALink } from "../number-a-link.ts";
-import { limit, requireXhr } from "./request.ts";
+import { limit, offset, requireXhr } from "./request.ts";
 
 import { numberAScope as scope, identity, storedFile, previewPath } from "../number-a-media.ts";
 
@@ -86,8 +86,8 @@ router.get("/chats", async (req, res) => {
      SELECT *, 'human' AS channel, $4::text AS business_display_number FROM matches
      WHERE pos=1 AND ($3='' OR found OR strpos(lower(profile_name),lower($3))>0 OR strpos(wa_id,$3)>0
        OR strpos(lower(saved_name),lower($3))>0 OR strpos(lower(notify_name),lower($3))>0)
-     ORDER BY last_message_at DESC,id DESC LIMIT $5`,
-    [...identity, q, numberADisplay, limit(req.query.limit, 200, 1000)]);
+     ORDER BY last_message_at DESC,id DESC LIMIT $5 OFFSET $6`,
+    [...identity, q, numberADisplay, limit(req.query.limit, 200, 1000), offset(req.query.offset)]);
   res.json(rows);
 });
 

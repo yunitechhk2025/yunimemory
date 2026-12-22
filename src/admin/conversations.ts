@@ -3,7 +3,7 @@ import express from "express";
 import { config } from "../config.ts";
 import { pool } from "../db.ts";
 import { requestHistory } from "./history-sync.ts";
-import { limit, requireXhr } from "./request.ts";
+import { limit, offset, requireXhr } from "./request.ts";
 
 export const router = express.Router();
 
@@ -49,8 +49,8 @@ router.get("/api/conversations", async (req, res) => {
             OR c.profile_name ILIKE $2
             OR EXISTS (SELECT 1 FROM ai_messages a WHERE a.conversation_id = cv.id AND a.content ILIKE $2))
      ORDER BY cv.last_message_at DESC NULLS LAST, cv.id DESC
-     LIMIT $3`,
-    [channel, q, limit(req.query.limit, 200, 1000), config.channels.human?.phoneNumberId || null],
+     LIMIT $3 OFFSET $5`,
+    [channel, q, limit(req.query.limit, 200, 1000), config.channels.human?.phoneNumberId || null, offset(req.query.offset)],
   );
   res.json(rows);
 });

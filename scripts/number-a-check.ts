@@ -242,6 +242,29 @@ try {
   await link.restore();
   assert.equal(attempts,3);
   assert.equal((await (await get("status")).json()).chats,1);
+  await pool.query(`
+    WITH added AS (
+      INSERT INTO linked_chats(session_id,jid,saved_name)
+      SELECT $1,'page-'||i||'@s.whatsapp.net','Paging fixture' FROM generate_series(1,201) i
+      RETURNING session_id,jid
+    )
+    INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body)
+    SELECT session_id,jid,jid,'2020-01-01','text','fixture' FROM added`, [numberASession]);
+  const first = await (await get("chats")).json();
+  const second = await (await get("chats?offset=200")).json();
+  assert.equal(first.length,200);
+  assert.equal(second.length,2);
+  assert.equal(new Set([...first,...second].map(row => row.id)).size,202);
+  assert.ok(![...first,...second].some(row => row.id === legacy.id));
+  const filtered = await (await get("chats?q=paging&offset=200")).json();
+  assert.equal(filtered.length,1);
+  assert.equal(filtered[0].id,second[1].id);
+  assert.deepEqual(await (await get("chats?offset=202")).json(),[]);
+  assert.equal((await fetch(base+"chats?offset=200")).status,401);
+  const agentList = "../conversations?channel=agent&q=" + customer;
+  assert.equal((await (await get(agentList)).json()).length,1);
+  assert.deepEqual(await (await get(agentList+"&offset=1")).json(),[]);
+  assert.equal((await fetch(base+agentList+"&offset=1")).status,401);
   console.log("Number A pairing, read-only intake, isolation, admin and agent authorization passed.");
 } finally {
   await link.disconnect();

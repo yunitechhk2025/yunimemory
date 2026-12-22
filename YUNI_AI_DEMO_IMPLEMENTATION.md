@@ -14,7 +14,7 @@ The workflow notes distinguish visible chat outputs, claims made in chat, and pr
 
 ## Local workflows
 
-Open **Admin → Demo cases**. Create a case, add files or link an inbound WhatsApp message by its numeric archive ID, and choose a workflow. The form loads an editable JSON example for the chosen workflow. Attachments and versions are downloadable from the case. The API uses the existing admin login and write header. Source and file IDs resolve within a specific case.
+Open the authenticated [Demo cases workspace](/admin/?view=demo) directly. Create a case, add files or link an inbound WhatsApp message by its numeric archive ID, and choose a workflow. The form loads an editable JSON example for the chosen workflow. Attachments and versions are downloadable from the case. The API uses the existing admin login and write header. Source and file IDs resolve within a specific case.
 
 A WhatsApp boss can create an owned case with `/demo new engineering Site survey`, attach a message by quoting it with `/demo add <case-id>`, and check missing intake fields or open follow-ups with `/demo status <case-id>`. An admin can assign a case to an existing boss when creating it. Ordinary senders never receive access to these case commands. A removed boss loses case access.
 

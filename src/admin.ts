@@ -16,6 +16,8 @@ import { usageReport } from "./usage.ts";
 
 const page = (await readFile(new URL("./admin.html", import.meta.url), "utf8"))
   .replaceAll("{{numberADisplay}}", numberADisplay)
+  .replace("{{agentConfig}}", config.channels.agent?.phoneNumberId && config.channels.agent.accessToken
+    ? "Cloud API configured" : "Cloud API setup incomplete")
   .replace("{{source}}", config.linked ? "linked" : "cloud");
 const caseScript = await readFile(new URL("./admin/cases.js", import.meta.url), "utf8");
 

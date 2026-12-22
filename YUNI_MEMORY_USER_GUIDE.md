@@ -101,7 +101,7 @@ When at least three people in the same role flag the same issue, read the sugges
 
 ## Number A search | 查閱客服記錄
 
-In **Admin → Boss & Google → Boss numbers**, choose **Grant access** beside an existing boss. Use **Revoke access** to stop future searches. Access starts off for everyone and does not require Google.
+In **Admin → Settings → Staff & permissions → Boss numbers**, choose **Grant access** beside an existing boss. Use **Revoke access** to stop future searches. Access starts off for everyone and does not require Google.
 
 From the approved WhatsApp account, send a separate text message to Number B (+852 5361 5061). Replace the example number with the customer’s complete phone number including country code, without spaces.
 
@@ -110,6 +110,6 @@ From the approved WhatsApp account, send a separate text message to Number B (+8
 
 The reply contains short excerpts in Hong Kong time. It cannot send messages from Number A. The command is recorded in the admin archive. Replies remain on your WhatsApp device after access is revoked.
 
-管理員可在 **Boss & Google → Boss numbers** 為指定老闆選擇 **Grant access** 開通查閱權限，或選擇 **Revoke access** 撤銷。預設關閉，毋須連接 Google。
+管理員可在 **Settings → Staff & permissions → Boss numbers** 為指定老闆選擇 **Grant access** 開通查閱權限，或選擇 **Revoke access** 撤銷。預設關閉，毋須連接 Google。
 
 請用已獲授權的帳號，單獨發送 `/archive +85251234567 送貨` 到 Number B。請換成客戶的完整電話號碼，連國碼、不加空格。可省略關鍵字，最多顯示八則近期訊息摘要，時間為香港時間。只供查閱，不能用 Number A 發送訊息。後台會保留查詢指令，撤銷權限不會收回已發送的 WhatsApp 訊息。
