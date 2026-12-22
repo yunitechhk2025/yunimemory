@@ -9,10 +9,12 @@ import { limit, requireXhr } from "./admin/request.ts";
 import { createSettingsRouter } from "./admin/settings.ts";
 import { demoAdmin } from "./cases/admin-routes.ts";
 import { config } from "./config.ts";
+import { numberADisplay } from "./number-a.ts";
 import { pool } from "./db.ts";
 import { usageReport } from "./usage.ts";
 
-const page = await readFile(new URL("./admin.html", import.meta.url), "utf8");
+const page = (await readFile(new URL("./admin.html", import.meta.url), "utf8"))
+  .replace("{{numberADisplay}}", numberADisplay);
 const caseScript = await readFile(new URL("./admin/cases.js", import.meta.url), "utf8");
 
 function digest(value: string): Buffer {

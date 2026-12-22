@@ -1,4 +1,5 @@
 import { config } from "../config.ts";
+import { isNumberADisplay } from "../number-a.ts";
 
 export async function requestHistory() {
   const channel = config.channels.human;
@@ -13,7 +14,7 @@ export async function requestHistory() {
     });
     if (!phone.ok) return { status: 502, error: "Meta could not verify Number A. Check the access token and permissions." };
     const details = await phone.json();
-    if (details.id !== channel.phoneNumberId || details.display_phone_number?.replace(/\D/g, "") !== "85263076218") {
+    if (details.id !== channel.phoneNumberId || !isNumberADisplay(details.display_phone_number)) {
       return { status: 409, error: "Meta did not confirm the configured Number A identity." };
     }
     if (details.is_on_biz_app !== true) {

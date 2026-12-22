@@ -4,7 +4,7 @@ A working reference for coding agents building and maintaining Yuni Memory. Read
 
 ## Product definition
 
-- **Number A · +852 6307 6218.** The read-only customer data source. Yuni Memory reads and archives eligible business conversations here for customer context.
+- **Number A · +852 6611 6071.** The read-only customer data source. Yuni Memory reads and archives eligible business conversations here for customer context.
 - **Number B · +852 5361 5061.** The conversation channel for the Yuni agent. Users chat with it here. Authorized users can teach it standing rules and set up workflows and preferences.
 
 See [Number A and Number B](agent.md#number-a-and-number-b) for the release behavior and recall limits. The [read-only change](https://github.com/yunitechhk2025/yunimemory/pull/3) removes dashboard sends through Number A and preserves archive reads and staff echoes.

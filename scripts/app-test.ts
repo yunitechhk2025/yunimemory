@@ -38,6 +38,7 @@ test("HTTP routes can run without a worker or database and protect admin assets"
     assert.equal(page.status, 200);
     assert.match(page.headers.get("content-security-policy") ?? "", /script-src 'self'/);
     const html = await page.text();
+    assert.ok(html.includes("Number A · +852 6611 6071"));
     assert.doesNotMatch(html, /id="reply(?:Form|Text)"|Reply as the human number/);
     const inline = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1];
     assert(inline?.includes(`from "${scriptPath}"`));

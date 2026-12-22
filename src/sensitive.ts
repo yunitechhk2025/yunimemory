@@ -1,3 +1,5 @@
+import { isNumberADisplay, numberADigits } from "./number-a.ts";
+
 export const SENSITIVE_ATTACHMENT = "[Sensitive attachment blocked]";
 export const UNSCREENED_ATTACHMENT = "[Attachment could not be safely processed]";
 
@@ -77,9 +79,8 @@ function sanitizeMessage(raw: RecordValue): RecordValue {
   return msg;
 }
 
-function historyMessages(history: unknown, display: unknown): RecordValue[] {
-  const business = plain(display)?.replace(/[^0-9]/g, "");
-  if (business !== "85263076218") return [];
+function historyMessages(history: unknown): RecordValue[] {
+  const business = numberADigits;
   return objects(history).flatMap(chunk => objects(chunk.threads).flatMap(thread => {
     const customer = plain(thread.id);
     if (!customer || !/^[1-9][0-9]{5,19}$/.test(customer) || customer === business) return [];
@@ -106,9 +107,12 @@ export function sanitizeWebhook(
         const metadata = object(value.metadata);
         const phoneNumberId = plain(metadata.phone_number_id);
         if (!acceptsPhone(phoneNumberId)) return [];
+        const isHuman = Boolean(humanPhone && phoneNumberId === humanPhone);
+        const display = metadata.display_phone_number;
+        if (isHuman && display != null && !isNumberADisplay(display)) return [];
         if (change.field === "history" || value.history !== undefined) {
-          if (!humanPhone || phoneNumberId !== humanPhone || change.field !== "history") return [];
-          const threads = historyMessages(value.history, metadata.display_phone_number);
+          if (!isHuman || display == null || change.field !== "history") return [];
+          const threads = historyMessages(value.history);
           if (!threads.length) return [];
           return [{ field: "history", value: {
             metadata: { phone_number_id: phoneNumberId, display_phone_number: plain(metadata.display_phone_number) },

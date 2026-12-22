@@ -113,7 +113,7 @@
         </select>
       </div>
       <div id="archivePanel" style="padding:10px" hidden>
-        <b>Number A · +852 6307 6218</b>
+        <b>Number A · {{numberADisplay}}</b>
         <p class="sub">New chats appear when WhatsApp delivers them. History import requires Business App coexistence and history sharing.</p>
         <button id="syncHistory">Request history</button>
         <p role="status" id="syncResult" class="sub"></p>
@@ -377,7 +377,7 @@ async function loadConversations() {
         el("span", { class: "time" }, fmtShort(c.last_message_at)),
       ),
       el("div", { class: "preview" },
-        c.channel ? el("span", { class: "tag " + c.channel }, c.channel) : null,
+        c.channel ? el("span", { class: "tag " + c.channel }, c.retired_human ? "Former Number A" : c.channel) : null,
         c.last_direction === "outbound" ? "↪ " : "",
         preview,
       ),
@@ -439,7 +439,8 @@ async function loadMessages(scrollToEnd) {
         "+" + conv.wa_id,
         conv.business_display_number ? " · to " + conv.business_display_number : "",
         " · " + conv.message_count + " messages"),
-      ...(conv.channel === "human" ? [el("div", { class: "sub" }, "Reply directly in WhatsApp on Number A.")] : []),
+      ...(conv.channel === "human" ? [el("div", { class: "sub" }, conv.retired_human
+        ? "Archived conversation from a former Number A." : "Reply directly in WhatsApp on Number A.")] : []),
     );
   }
 

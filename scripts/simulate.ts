@@ -48,7 +48,7 @@ const mock = createServer(async (req, res) => {
   res.setHeader("content-type", "application/json");
   if (url.startsWith("/fixture-human?fields=")) {
     assert.equal(req.headers.authorization, "Bearer fixture-human-token");
-    res.end(JSON.stringify({ id:"fixture-human", display_phone_number:historyMode==="wrong" ? "85200000000" : "85263076218",
+    res.end(JSON.stringify({ id:"fixture-human", display_phone_number:historyMode==="wrong" ? "85263076218" : "+852 6611 6071",
       is_on_biz_app:historyMode!=="cloud" }));
   } else if (url === "/fixture-human/smb_app_data") {
     historyRequests++;
@@ -137,6 +137,7 @@ function envelope(phoneId: string, display: string, field: string, value: object
 
 const agentPhone = process.env.WA_AGENT_PHONE_NUMBER_ID || "AGENT_PHONE_ID";
 const humanPhone = process.env.WA_HUMAN_PHONE_NUMBER_ID || "HUMAN_PHONE_ID";
+const humanDisplay = "85266116071";
 const agentUser = "85291110000";
 const pictureUser = "85293330000";
 const textOnlyUser = "85294440000";
@@ -157,11 +158,11 @@ function pictureEventFor(user: string, caption: string, fixture = "safe") {
 
 const pictureEvent = pictureEventFor(pictureUser, pictureCaption);
 const posts: { channel: "agent" | "human"; payload: object }[] = [
-  { channel: "human", payload: envelope(humanPhone, "85255832327", "messages", {
+  { channel: "human", payload: envelope(humanPhone, humanDisplay, "messages", {
     messages: [{ from: humanCustomer, id: `wamid.human.picture.${run}`, timestamp: String(now - 2), type: "image",
       image: { id: `MEDIA_PICTURE_${run}_sensitive`, mime_type: "image/png", caption: `HKID ${hkid}` } }],
   }) },
-  { channel: "human", payload: envelope(humanPhone, "85255832327", "messages", {
+  { channel: "human", payload: envelope(humanPhone, humanDisplay, "messages", {
     messages: [{ from: humanCustomer, id: `wamid.human.audio.${run}`, timestamp: String(now - 1), type: "audio",
       audio: { id: `MEDIA_HUMAN_AUDIO_${run}`, mime_type: "audio/ogg" } }],
   }) },
@@ -174,12 +175,12 @@ const posts: { channel: "agent" | "human"; payload: object }[] = [
     messages: [{ from: agentUser, id: `wamid.agent.audio.${run}`, timestamp: String(now + 1), type: "audio",
       audio: { id: `MEDIA_AGENT_${run}`, mime_type: "audio/ogg; codecs=opus", voice: true } }],
   }) },
-  { channel: "human", payload: envelope(humanPhone, "85255832327", "messages", {
+  { channel: "human", payload: envelope(humanPhone, humanDisplay, "messages", {
     contacts: [{ profile: { name: "Human Customer" }, wa_id: humanCustomer }],
     messages: [{ from: humanCustomer, id: `wamid.human.in.${run}`, timestamp: String(now), type: "text", text: { body: "我的订单到哪了？" } }],
   }) },
-  { channel: "human", payload: envelope(humanPhone, "85255832327", "smb_message_echoes", {
-    message_echoes: [{ from: "85255832327", to: humanCustomer, id: `wamid.human.echo.${run}`, timestamp: String(now - 1), type: "text", text: { body: `已经发货，明天送到。card number: ${card}` } }],
+  { channel: "human", payload: envelope(humanPhone, humanDisplay, "smb_message_echoes", {
+    message_echoes: [{ from: humanDisplay, to: humanCustomer, id: `wamid.human.echo.${run}`, timestamp: String(now - 1), type: "text", text: { body: `已经发货，明天送到。card number: ${card}` } }],
   }) },
   pictureEvent,
   pictureEvent, // Meta redelivery must produce only one image reply.
@@ -209,7 +210,9 @@ const unauthorizedChange = (phoneId: string) => envelope(phoneId, "85200000000",
 const rejectedChange = unauthorizedChange(unknownId);
 const missingIdChange = unauthorizedChange("");
 delete (missingIdChange.value.metadata as { phone_number_id?: string }).phone_number_id;
-const receiptChange = (phoneId: string, channel: string) => envelope(phoneId, "85200000000", "messages", {
+const retiredChange = unauthorizedChange(humanPhone);
+retiredChange.value.metadata.display_phone_number = "85263076218";
+const receiptChange = (phoneId: string, channel: string) => envelope(phoneId, channel === "human" ? humanDisplay : "85200000000", "messages", {
   statuses: [{ id: `business-receipt-${channel}-${run}`, status: "delivered", timestamp: String(now) }],
 }).entry[0].changes[0];
 
@@ -261,7 +264,7 @@ try {
     // A signed batch for one Meta app may contain both business numbers.
     await postWebhook({ channel, payload: {
       object: "whatsapp_business_account",
-      entry: [{ changes: [rejectedChange, missingIdChange] }],
+      entry: [{ changes: [rejectedChange, missingIdChange, retiredChange] }],
     } });
   }
   await postWebhook({ channel: "agent", payload: {
@@ -301,7 +304,7 @@ try {
   // Simulate an older stored event making its way through the existing retry queue.
   const replay = await db.query(
     "INSERT INTO webhook_events (channel, payload) VALUES ('agent', $1) RETURNING id",
-    [JSON.stringify({ entry: [{ changes: [rejectedChange, missingIdChange] }] })],
+    [JSON.stringify({ entry: [{ changes: [rejectedChange, missingIdChange, retiredChange] }] })],
   );
   for (let attempt = 0; attempt < 80; attempt++) {
     if ((await db.query("SELECT 1 FROM webhook_events WHERE id = $1 AND processed_at IS NOT NULL",
@@ -438,18 +441,29 @@ try {
     ) INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,source)
       SELECT $2,id,'inbound','text','RETIRED_ARCHIVE_CANARY',now()-interval '1 minute','{}','api' FROM other`,
       [humanCustomer, `wamid.retired.${run}`]);
+    await db.query(`INSERT INTO media(message_id,wa_media_id,kind)
+      SELECT id,'MEDIA_RETIRED','image' FROM messages WHERE wa_message_id=$1`, [`wamid.retired.${run}`]);
+    await db.query(`WITH audio AS (
+      INSERT INTO messages(wa_message_id,conversation_id,direction,type,sent_at,raw,source)
+      SELECT $2,conversation_id,'inbound','audio',sent_at-interval '1 minute','{}','api'
+      FROM messages WHERE wa_message_id=$1 RETURNING id
+    ) INSERT INTO media(message_id,wa_media_id,kind,status,storage_path)
+      SELECT id,'AUDIO_RETIRED','audio','stored','retired.ogg' FROM audio`,
+      [`wamid.retired.${run}`, `wamid.retired.audio.${run}`]);
   }
   const sameSenderQuestion = "What delivery update did your staff give me?";
   await sendMemoryText(humanCustomer, sameSenderQuestion);
   assert.ok(promptFor(sameSenderQuestion).includes(previousStaffReply));
   assert.doesNotMatch(promptFor(sameSenderQuestion), /RETIRED_ARCHIVE_CANARY/);
-  assert.match(promptFor(sameSenderQuestion), /Number A/);
+  assert.match(promptFor(sameSenderQuestion), /Number A.*6611 6071/);
   const differentBossQuestion = "What delivery update did your staff give another customer?";
   await sendMemoryText(bossNumber, differentBossQuestion);
   assert.ok(!promptFor(differentBossQuestion).includes(previousStaffReply));
   assert.match(promptFor(differentBossQuestion), /Number A/);
   assert.match(await sendMemoryText(bossNumber, "你可以读取 Number A 的客户数据吗？"), /同一个 WhatsApp/);
   assert.match(await sendMemoryText(bossNumber, "Can you read Number A chats?"), /same WhatsApp account/);
+  assert.match(await sendMemoryText(bossNumber, "Can you read +852 6611 6071 chats?"), /same WhatsApp account/);
+  assert.match(await sendMemoryText(bossNumber, "你可以读取66116071的客户数据吗？"), /同一个 WhatsApp/);
   if (isolated) {
     const start = sent.length;
     await postWebhook({ channel: "agent", payload: envelope(agentPhone, "85230000001", "messages", {
@@ -467,6 +481,15 @@ try {
   if (isolated && process.env.ADMIN_PASSWORD) {
     const auth = "Basic " + Buffer.from(`fixture:${process.env.ADMIN_PASSWORD}`).toString("base64");
     const headers = { Authorization: auth, "Content-Type": "application/json", "X-Requested-With": "yunimemory" };
+    const chats = base + "/admin/api/conversations?q=" + humanCustomer;
+    const current = await (await fetch(chats + "&channel=human", {headers})).json();
+    assert.deepEqual(current.map((c:any) => c.business_display_number), [humanDisplay]);
+    const all = await (await fetch(chats, {headers})).json();
+    assert.ok(all.some((c:any) => c.retired_human && c.last_content === "RETIRED_ARCHIVE_CANARY"));
+    const retiredJobs = await db.query(`SELECT attempts,transcribe_attempts FROM media
+      WHERE wa_media_id IN ('MEDIA_RETIRED','AUDIO_RETIRED')`);
+    assert.equal(retiredJobs.rowCount, 2);
+    assert.ok(retiredJobs.rows.every(row => row.attempts === 0 && row.transcribe_attempts === 0));
     const endpoint = (user: string) => `${base}/admin/api/boss/${user}/archive`;
     const grant = (user: string, enabled: unknown) => fetch(endpoint(user), {
       method: "POST", headers, body: JSON.stringify({ enabled }),
@@ -508,7 +531,7 @@ try {
     const videoUser = "85290006000";
     const makeVideo = (channel: "agent" | "human", label: string, caption: string, mime = "video/mp4") => ({
       channel,
-      payload: envelope(channel === "agent" ? agentPhone : humanPhone, "85230000001", "messages", {
+      payload: envelope(channel === "agent" ? agentPhone : humanPhone, channel === "agent" ? "85230000001" : humanDisplay, "messages", {
         messages: [{ from: videoUser, id: `wamid.video.${run}.${label}`,
           timestamp: String(Math.floor(Date.now() / 1000)), type: "video",
           video: { id: `MEDIA_VIDEO_${label}`, mime_type: mime, caption } }],
@@ -594,7 +617,7 @@ try {
     const reader = stream.body!.getReader();
     await reader.read();
     const user = "85295558888";
-    const display = "85263076218";
+    const display = humanDisplay;
     const message = {from:user,id:"history-in-"+run,timestamp:String(now-86400),type:"text",text:{body:"CVV is 123"}};
     const payload = envelope(humanPhone,display,"history",{history:[{threads:[{id:user,messages:[
       message, {...message,id:"history-out-"+run,from:display,to:user,text:{body:"Archive fixture"}},

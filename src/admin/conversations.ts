@@ -29,6 +29,7 @@ router.get("/api/conversations", async (req, res) => {
   const q = typeof req.query.q === "string" && req.query.q.trim() ? `%${req.query.q.trim()}%` : null;
   const { rows } = await pool.query(
     `SELECT cv.id, cv.channel, cv.business_display_number, cv.last_message_at,
+            (cv.channel = 'human' AND cv.business_phone_number_id IS DISTINCT FROM $4::text) AS retired_human,
             c.wa_id, c.profile_name,
             (SELECT count(*) FROM messages m WHERE m.conversation_id = cv.id)::int AS message_count,
             last.content AS last_content, last.type AS last_type, last.direction AS last_direction
@@ -41,13 +42,14 @@ router.get("/api/conversations", async (req, res) => {
        LIMIT 1
      ) last ON true
      WHERE ($1::text IS NULL OR cv.channel = $1)
+       AND ($1::text IS DISTINCT FROM 'human' OR cv.business_phone_number_id = $4)
        AND ($2::text IS NULL
             OR c.wa_id ILIKE $2
             OR c.profile_name ILIKE $2
             OR EXISTS (SELECT 1 FROM ai_messages a WHERE a.conversation_id = cv.id AND a.content ILIKE $2))
      ORDER BY cv.last_message_at DESC NULLS LAST, cv.id DESC
      LIMIT $3`,
-    [channel, q, limit(req.query.limit, 200, 1000)],
+    [channel, q, limit(req.query.limit, 200, 1000), config.channels.human?.phoneNumberId || null],
   );
   res.json(rows);
 });

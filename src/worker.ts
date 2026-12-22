@@ -50,8 +50,10 @@ async function screenPendingMedia(): Promise<void> {
      JOIN messages m ON m.id = md.message_id
      JOIN conversations cv ON cv.id = m.conversation_id
      WHERE md.status = 'pending'
+       AND (cv.channel <> 'human' OR cv.business_phone_number_id = $1)
        AND (md.last_attempt_at IS NULL OR md.last_attempt_at < now() - make_interval(mins => md.attempts))
      ORDER BY md.id LIMIT 10`,
+    [config.channels.human?.phoneNumberId || null],
   );
   for (const row of rows) {
     // The claimed agent turn handles these clips in memory. Preserve the caption in history.
@@ -112,10 +114,13 @@ async function transcribePendingAudio(): Promise<void> {
 
   const { rows } = await pool.query(
     `SELECT md.id, md.storage_path, md.mime_type, md.transcribe_attempts FROM media md
+     JOIN messages m ON m.id = md.message_id
+     JOIN conversations cv ON cv.id = m.conversation_id
      WHERE md.kind = 'audio' AND md.status = 'stored' AND md.transcribe_attempts < $1
+       AND (cv.channel <> 'human' OR cv.business_phone_number_id = $2)
        AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.media_id = md.id)
      ORDER BY md.id LIMIT 5`,
-    [config.transcribe.maxAttempts],
+    [config.transcribe.maxAttempts, config.channels.human?.phoneNumberId || null],
   );
   for (const row of rows) {
     try {
