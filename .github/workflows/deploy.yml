@@ -172,7 +172,10 @@ jobs:
             run_root bash deploy/deploy.sh
             run_root docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec -T app sh -ec '
               command -v pdftotext >/dev/null
-              echo "Local PDF text reader is available."
+              command -v ffmpeg >/dev/null
+              test -w "$LINKED_AUTH_DIR"
+              test -w "$MEDIA_DIR"
+              echo "Media readers and writable Number A volumes verified."
             '
             run_root docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exec -T app node --input-type=module <<'NODE'
             import { config } from "./src/config.ts";
@@ -217,6 +220,21 @@ jobs:
                 const state = phone.ok ? await phone.json() : null;
                 if (!state?.phase || "qr" in state) throw new Error("Number A status check failed");
                 console.log("Number A link state: " + state.phase);
+                const wikiUrl = new URL("/admin/api/number-a/wiki-settings", phone.url);
+                const anonymous = await fetch(wikiUrl, { redirect: "error" });
+                await anonymous.body?.cancel();
+                if (anonymous.status !== 401) throw new Error("Expected authenticated wiki settings");
+                const wiki = await fetch(wikiUrl, {
+                  headers: { Authorization: `Basic ${credentials}` }, redirect: "error",
+                });
+                const options = wiki.ok ? await wiki.json() : null;
+                if (!options || !["image", "video", "photoConfigured", "videoConfigured"].every(key => typeof options[key] === "boolean")) {
+                  throw new Error("Customer wiki settings check failed");
+                }
+                console.log("Customer wiki access verified. Number A photo analysis enabled: " + options.image);
+                console.log("Number A video analysis enabled: " + options.video);
+                console.log("Chat model route configured: " + options.photoConfigured);
+                console.log("Number B access token configured: " + Boolean(agent.accessToken));
                 const linked = await fetch(`http://127.0.0.1:${config.port}/admin/api/linked`, {
                   headers: { Authorization: `Basic ${credentials}` },
                 });
