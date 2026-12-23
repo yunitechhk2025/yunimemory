@@ -1,3 +1,4 @@
+import {overviewCases} from "./customer-scenarios.ts";
 import { statusHistory,statusFallback } from "../src/customer/history.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -84,4 +85,56 @@ test("customer overviews and name corrections preserve the complete name and sou
     "Tell me about Morgan's budget","What did Morgan send me?"]) {
     assert.ok(!customerQuestion(input)?.overview,input);
   }
+});
+
+
+test("a named customer gets the same WhatsApp overview as a full-name correction",()=>{
+  const failures:string[]=[];
+  for(const name of ["morgan","Morgan Chan","Jean-Luc Roy","Nora O’Neil","林小明"]) {
+    for(const input of overviewCases(name)) {
+      const q=customerQuestion(input);
+      if(customerRequest(input) || q?.target!==name || !q.overview || q.status || !q.whatsAppOnly || !privateRequest(input)) {
+        failures.push(input);
+      }
+    }
+  }
+  assert.equal(failures.length,0,JSON.stringify(failures.slice(0,6)));
+});
+
+test("customer labels preserve the requested action and source",()=>{
+  for(const label of ["my customer","our client","the customer","我的客户","我嘅客戶","我個客"]) {
+    const person=label+" Morgan Chan";
+    for(const input of [person+" status",person+" 最新進展",`Any updates on ${person}?`]) {
+      const q=customerQuestion(input);
+      assert.equal(q?.target,"Morgan Chan",input);
+      assert.ok(q.status && !q.overview && !q.whatsAppOnly,input);
+      assert.equal(customerQuestion("WhatsApp: "+input)?.whatsAppOnly,true,input);
+    }
+    for(const input of [person+"的预算是多少？",`What is ${person}’s budget?`]) {
+      const q=customerQuestion(input);
+      assert.equal(q?.target,"Morgan Chan",input);
+      assert.ok(!q.overview && !q.status,input);
+    }
+    for(const [input,kind] of [
+      [`What did ${person} say?`,"messages"],[`${person}講咗咩？`,"messages"],
+      [`Chat with ${person}`,"chat"],[`Summarize ${person}'s needs`,"requirements"],
+      [`幫我總結下${person}嘅要求`,"requirements"]]) {
+      const q=customerRequest(input);
+      assert.ok(q && "target" in q && q.kind===kind && q.target==="Morgan Chan",input);
+    }
+  }
+});
+
+test("unrelated commands and incomplete or conflicting names cannot select a customer",()=>{
+  for(const input of ["my customer","our client","my customer and","my customer Morgan and Alex",
+    "my customer Morgan +85212345678","我的客户","我個客","my customer support team",
+    "my customer service","my customer profile","our client list","my client meetings",
+    "Draft an email to my customer Morgan","Search Drive for my customer Morgan",
+    "What about lunch?","What is Number A?","I meant English","my customer Number A","our client Number B"]) {
+    assert.equal(customerQuestion(input)?.target,undefined,input);
+    assert.equal(customerRequest(input),undefined,input);
+  }
+  assert.equal(customerQuestion("my client +85212345678")?.target,"+85212345678");
+  assert.equal(customerQuestion("my customer Morgan Chan")?.target,"Morgan Chan");
+  assert.equal(customerRequest("Show me my recent customers")?.kind,"recent");
 });

@@ -100,7 +100,7 @@ try {
     return archiveCommand(r.id,{conversationId:cv.id,triggerMessageId:r.trigger_message_id,waId:boss,afterId:previous ?? String(BigInt(r.trigger_message_id)-1n)});
   };
   const bareNames=["skyler","skyler lau"];
-  const overviewQuestions=["what is info about skyler","I mean skyler lau",...bareNames];
+  const overviewQuestions=["my customer skyler","what is info about skyler","I mean skyler lau",...bareNames];
   assert.equal((await post("agent-chat",{text:"skyler"},false)).status,403);
   assert.equal((await fetch(api+"agent-chat",{method:"POST",headers:{"Content-Type":"application/json","X-Requested-With":"yunimemory"},body:JSON.stringify({text:"skyler"})})).status,401);
   for (const text of overviewQuestions) assert.equal(await ask(text),undefined);
@@ -226,6 +226,10 @@ try {
         const body=JSON.parse(call);
         assert.equal(body.tools,undefined,text);
         assert.equal(body.messages.length,2,text);
+        if(kind==="overview") {
+          assert.match(call,/four short lines|四行/u,text);
+          assert.doesNotMatch(call,/REVISED_QUOTE|DRIVE_MARKER|MEETING_MARKER/,text);
+        }
         assert.match(call,/STAFF_PROPOSAL/,text);
         assert.ok(call.includes(person.marker),text);
         for(const other of directory) if (other!==person) assert.ok(!call.includes(other.marker),text);
@@ -234,7 +238,7 @@ try {
     cases++;
   }
   console.log(cases+" generated customer questions passed in both admin chat and the boss handler.");
-  for(const text of ["robin","What did Robin send me?","Robin status"]) {
+  for(const text of ["robin","my customer robin","我個客 Robin","What did Robin send me?","Robin status"]) {
     const start:number=prompts.length;
     const reply=await follow(text);
     const lookup=await ask(text);

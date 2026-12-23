@@ -470,7 +470,7 @@ try {
   assert.equal(firstNameReply.private,true);
   assert.equal(firstNameReply.reply,fullName.text);
   assert.doesNotMatch(firstNameReply.reply,/STAFF_ONLY|legacy-private|fixture-token-abc987/);
-  for(const name of ["morgan","Morgan Chan."]) {
+  for(const name of ["morgan","Morgan Chan.","my customer morgan","tell me about our client Morgan","我個客 Morgan","我的客户Morgan"]) {
     const spoken=await askVoice(name);
     assert.ok(spoken && typeof spoken==="object" && spoken.analysis);
     assert.match(spoken.analysis.evidence,/需要藍色樣板/);
@@ -488,6 +488,8 @@ try {
     assert.doesNotMatch(clarification,/Morgan Chan|需要藍色樣板/);
     assert.equal(clarificationText(await askVoice(firstNameQuery)),clarification);
     assert.equal(clarificationText(await askVoice("morgan")),clarification);
+    assert.equal(clarificationText(await askVoice("my customer morgan")),clarification);
+    assert.equal((await askConsole("my customer morgan")).reply,clarification);
     assert.equal((await askConsole("morgan")).reply,clarification);
     assert.equal(clarificationText(await askVoice("what is info about morgan")),clarification);
     assert.equal((await askConsole("what is info about morgan")).reply,clarification);
