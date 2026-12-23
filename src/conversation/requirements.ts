@@ -57,6 +57,20 @@ export function privateRequest(content: string | null, boss = true) {
   return /^\s*\/(?:archive|wiki)(?:\s|$)/iu.test(content ?? "") || Boolean(customerRequest(content)) || (boss && Boolean(customerQuestion(content)));
 }
 
+function overviewName(en:string,zh:string) {
+  const info =
+    /^(?:(?:what(?: are the)?|do (?:you|we) have|can i (?:get|have|see)) )?(?:(?:any|all|more|some) )?(?:customer |client )?(?:info(?:rmation)?|details?|profile|background|overview|summary|records?)(?: (?:do (?:we|you|i) have|is available))? (?:about|on|for|of) (?:customer |client )?(.{1,80})$/iu.exec(en)
+    ?? /^(?:customer |client )?(.{1,80}?)(?:['’]s)? (?:info(?:rmation)?|details|profile|background|overview|summary|records?)$/iu.exec(en)
+    ?? /^(?:about|what do (?:we|you|i) know about|what do (?:we|you) have on|who is|who['’]s) (?:customer |client )?(.{1,80})$/iu.exec(en)
+    ?? /^(.{1,80}?)\s*(?:的|嘅)?\s*(?:客[户戶])?(?:資料|资料|信息|背景|檔案|档案|簡介|简介|係邊個|是誰|是谁)$/u.exec(zh);
+  const correction = /^(?:i (?:mean|meant)|i['’]m referring to) (?:customer |client )?(.{1,80})$/iu.exec(en)
+    ?? /^我(?:是說|是说|係講|指的是|指嘅係|說的是|说的是)\s*(.{1,80})$/u.exec(zh);
+  const name=(info ?? correction)?.[1].trim();
+  if (!name || /^(?:(?:the|my|our|your|this|that|these|those|tomorrow|today|yesterday|next|last|what|how|why|when|where|it|a|an)\b|我的|你的|呢個|这个)/iu.test(name)) return;
+  if (correction && !/^[\p{L}\p{M}’'·-]+(?: [\p{L}\p{M}’'·-]+){0,3}$/u.test(name)) return;
+  return name;
+}
+
 export function customerQuestion(content:string|null) {
   if (!content || content.length>500 || /\bcustomer (?:service|support)\b/iu.test(content) || otherService.test(content) || /^\s*\//u.test(content)) return;
   const text = normalizeNumberAAlias(content.trim());
@@ -64,7 +78,7 @@ export function customerQuestion(content:string|null) {
   const explicit = /客[戶户人]|\b(?:customers?|clients?)\b|number\s*a(?![a-z])|whatsapp/iu.test(text);
   if (/^(?:can you (?:read|access|see|check)|(?:請問|请问)?你?(?:而家|现在|現在)?(?:能不能|可唔可以|可不可以|可以|能否|能|睇唔睇到|讀唔讀到))/iu.test(text)
       && /number\s*a(?![a-z])|whatsapp|a號碼|a号码/iu.test(text)) return;
-  const query = text.replace(source,"").replace(/[。！!？?.]+$/u,"").trim();
+  const query = text.replace(source,"").replace(/[ \t]+/gu," ").replace(/[。！!？?.]+$/u,"").trim();
   const zh = query.replace(/^(?:請問|请问|請|请|麻煩|麻烦)?\s*(?:幫我|帮我|我想知道)?\s*(?:查一下|看一下|睇下|看看|查看|查下|總結|总结|分析|介紹|介绍|關於|关于)?\s*(?:一下|下)?\s*(?:客戶|客户|客人)?\s*/u,"");
   const en=query.replace(/\s+(?:on|from|in) (?:whatsapp|number\s*a)$/iu,"").replace(/^(?:please |can you |could you )?(?:check |show me |tell me |give me )?(?:what(?:['’]s| is) )?(?:(?:the|an) )?/iu,"");
   const status =
@@ -79,14 +93,17 @@ export function customerQuestion(content:string|null) {
     /^(.{1,80}?)\s*(?:的|嘅)?\s*(?:預算|预算|報價|报价|價錢|价格|付款|訂單|订单|交貨|交货|跟進|跟进|進度|进度|要求|需求|資料|资料|情況|情况|需要|想要|想買|想买|想做|有沒|有没|有冇|幾時|什么时候|什麼時候|幾多|幾錢|最近|之前|上次|說過|说过|講過|確認|确认|回覆|回复|同意|決定|决定|有咩|有什麼|有什么|係邊個|是谁|是誰)/u.exec(zh)
     ?? /^(?:what(?:'s| is| was| are| were)? |how much (?:is |was )?|tell me about |summari[zs]e |show me )?(?:the )?(?:customer |client )?(.{1,80}?)['’]s (?:budget|needs?|orders?|quote|price|status|details|payment|delivery|requests?|history|requirements?|concerns?|deadline|latest|next steps?)/iu.exec(query)
     ?? /^(?:(?:what|when|how|how much|which \w+) )?(?:did|does|has|is|was|will|would|can) (?:customer |client )?(.{1,80}?) (?:agree|need|want|ask|request|say|tell|decide|confirm|pay|paid|reply|respond|order|book|change|cancel|accept|expect|mention|looking|interested|waiting|discuss|approve|send|sent|complain)\w*\b/iu.exec(query)
-    ?? /^(?:tell me about|summari[zs]e|what do we know about|how (?:do|should) (?:i|we) follow up with|what did (?:we|i) (?:offer|promise|quote|tell)|what did (?:we|i) discuss with) (?:customer |client )?(.{1,80})$/iu.exec(query)
-    ?? /^(?:客戶|客户|客人|customer |client )\s*(.{1,80})$/iu.exec(query);
-  const target = subject?.[1].trim().replace(/^["“「『](.+)["”」』]$/u,"$1").trim();
+    ?? /^(?:summari[zs]e|how (?:do|should) (?:i|we) follow up with|what did (?:we|i) (?:offer|promise|quote|tell)|what did (?:we|i) discuss with) (?:customer |client )?(.{1,80})$/iu.exec(query);
+  const profile = !status ? overviewName(en,zh) : undefined;
+  const overview = Boolean(profile && (!subject || subject[1].trim()===profile));
+  const fallback = /^(?:客戶|客户|客人|customer |client )\s*(.{1,80})$/iu.exec(query);
+  const target = (subject?.[1] ?? profile ?? fallback?.[1])?.trim().replace(/^["“「『](.+)["”」』]$/u,"$1").trim();
   if (target && /^(?:你|我|佢|她|他|我們|我们|我哋|你們|你们|my|your|our|the|i|us|you|he|she|it|we|they|this|that|your staff)$/iu.test(target)) return;
   if (!target && !explicit) return;
   const phones = text.match(/\+[1-9](?:[ -]?[0-9]){5,14}/gu);
   const conflict = phones && (phones.length!==1 || phones[0]!==target);
-  return {text,status:Boolean(status),whatsAppOnly:source.test(text) || /\s+(?:on|from|in) (?:whatsapp|number\s*a)$/iu.test(text),target:conflict ? undefined : target,chinese:/\p{Script=Han}/u.test(text)};
+  const whatsAppOnly = overview || source.test(text) || /\s+(?:on|from|in) (?:whatsapp|number\s*a)$/iu.test(text);
+  return {text,overview,status:Boolean(status),whatsAppOnly,target:conflict ? undefined : target,chinese:/\p{Script=Han}/u.test(text)};
 }
 
 export const outsideArchiveLookup = `NOT EXISTS (

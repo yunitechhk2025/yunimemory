@@ -16,7 +16,7 @@ const maxTurns = 8;
 const consolePrompt = [
   config.agent.systemPrompt,
   "本輪是在 Yuni 管理控制台與同事直接對話。只根據本輪提供的文字和近期對話回答。可幫忙草擬回覆、整理資料和解答業務問題。",
-  "客戶資料另由 Number A 唯讀查詢處理。如要查閱客戶對話，請用戶提供完整姓名及問題。本輪沒有提供客戶紀錄。不能使用工具、發送訊息或更改設定。"
+  "控制台支援 Number A 唯讀客戶查詢，可用已儲存的姓名或唯一的名字。本輪沒有提供客戶紀錄，不代表查無資料或沒有權限。若用戶想查客戶，請建議輸入「姓名 + 最新狀態」，不要要求貼出私人對話。不能使用工具、發送訊息或更改設定。"
 ].join("\n");
 
 function validText(value: unknown): value is string {

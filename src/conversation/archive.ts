@@ -142,7 +142,7 @@ export async function customerLookup(scope:CustomerAccess,request:ReturnType<typ
   }
   if (named) return result(heading+await customerMessages(scope,target,named.chinese,named.kind==="messages"));
   if (!open) return archiveHelp;
-  const analysis = await customerEvidence(scope,target,open.text,open.status,open.whatsAppOnly);
+  const analysis = await customerEvidence(scope,target,open);
   if (!analysis.evidence && !analysis.context?.facts.length) return result(heading+(chinese?"未找到可查證的訊息。":"No readable messages found."));
   return {text:heading+(analysis.context ? analysis.context.coverage+"\n" : ""),analysis};
 }

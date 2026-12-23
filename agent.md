@@ -42,6 +42,10 @@ flowchart LR
 
 ### Customer questions on Number B
 
+**23 December 2026 · Local verification.** The [shared parser](src/conversation/requirements.ts) recognizes customer profile requests and name corrections in English and Chinese. “What is info about Morgan?” and “I mean Morgan Chan” each start a fresh, authorized Number A lookup in the console or on Number B. The resolver checks the whole supplied name and asks for clarification on collisions. The overview uses dated WhatsApp evidence and requests a brief account of needs, developments, open decisions and a next step. Verified Google records remain limited to eligible status queries. Routing depends on recognized phrases. An unrecognized question can still reach ordinary chat without customer evidence.
+
+Local Chrome replayed both forms against a saved contact and the configured Gemini model. Both replies showed the same customer, dated activity and a follow-up. Type checking, 34 unit tests, and isolated integrations passed, including duplicate-name clarification, mock Number B text and transcript lookups, role checks, source isolation and fallback when the model is unavailable. No live WhatsApp message was sent.
+
 **22 December 2026.** For authorized bosses, [customer questions](src/conversation/requirements.ts) go to the read-only [Number A archive](src/conversation/archive.ts) before Google, rules or ordinary chat. Text and screened voice transcripts support recent customers, messages sent by a customer, both sides of a chat and questions about sales details. A separate Number A source hint and one question can arrive in either order in a batch. Multiple questions need clarification. Explicit email or Drive queries keep their own routes.
 
 - Recent contacts show up to eight distinct customers by latest matching activity and Hong Kong time. Outbound means any staff member on the shared phone. The archive cannot identify an individual employee. Incoming questions show up to eight customer messages, newest first. The configured history limit also applies.

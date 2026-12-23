@@ -62,3 +62,26 @@ test("status prioritizes the most recent readable exchange over older sales keyw
   assert.match(summary,/Revised scope/);
   assert.doesNotMatch(summary,/Text shortened/);
 });
+
+test("customer overviews and name corrections preserve the complete name and source",()=>{
+  for (const [input,name] of [
+    ["what is info about morgan","morgan"],["I mean morgan chan","morgan chan"],
+    ["What information do we have about Morgan Chan?","Morgan Chan"],
+    ["Do you have any info on Morgan?","Morgan"],["Who is Morgan Chan?","Morgan Chan"],
+    ["Can you give me the details on Morgan?","Morgan"],["Morgan's profile","Morgan"],
+    ["What do you know about Morgan?","Morgan"],["Tell me about Morgan Chan","Morgan Chan"],
+    ["WhatsApp: info for Morgan","Morgan"],["Morgan info","Morgan"],
+    ["我指的是 Morgan Chan","Morgan Chan"],["關於 Morgan 的資料","Morgan"],["Morgan 的信息","Morgan"],
+  ]) {
+    const q=customerQuestion(input);
+    assert.equal(q?.target,name,input);
+    assert.equal(q?.overview,true,input);
+    assert.equal(q?.whatsAppOnly,true,input);
+    assert.ok(privateRequest(input),input);
+  }
+  for (const input of ["I mean the other one","I mean tomorrow","What is my profile?",
+    "I mean Google Drive","What is info about Morgan in Gmail?", "Draft a profile for Morgan",
+    "Tell me about Morgan's budget","What did Morgan send me?"]) {
+    assert.ok(!customerQuestion(input)?.overview,input);
+  }
+});

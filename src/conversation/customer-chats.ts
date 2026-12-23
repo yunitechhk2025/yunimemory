@@ -9,6 +9,7 @@ import { numberADigits } from "../number-a.ts";
 import { archiveRows, maskLoginPair } from "../number-a-archive.ts";
 import { redactSensitive } from "../sensitive.ts";
 import { customerWiki, requirementsBrief, wikiBrief } from "../sales-wiki.ts";
+import type { customerQuestion } from "./requirements.ts";
 import { wikiTerms } from "./wiki.ts";
 
 import { consoleReader,permission,type CustomerAccess } from "../customer/access.ts";
@@ -92,16 +93,27 @@ export async function customerMessages(a:CustomerAccess, target:string, chinese:
   return lines.join("\n") || (chinese ? "沒有找到符合的訊息。" : "No matching messages found.");
 }
 
-export async function customerEvidence(a:CustomerAccess,target:string,question:string,status=false,whatsAppOnly=false) {
-  const page = await customerWiki({...wikiAccess(a,target),question:status ? undefined : question});
-  const terms = wikiTerms(question);
-  const ranked = page.items.map(item=>({item,hits:terms.filter(term=>item.text.toLowerCase().includes(term)).length}));
-  const latest = page.items[0]?.id;
-  ranked.sort((x,y)=>Number(y.item.id===latest)-Number(x.item.id===latest) || y.hits-x.hits);
-  const evidence = wikiBrief(status ? statusHistory(page.items) : ranked.map(r=>r.item),Math.min(2000,Math.floor(config.agent.contextWindowTokens*0.08)),3400);
-  const chinese=/\p{Script=Han}/u.test(question);
+export async function customerEvidence(a:CustomerAccess,target:string,open:NonNullable<ReturnType<typeof customerQuestion>>) {
+  const {chinese,overview,status,whatsAppOnly}=open;
+  const summary = status || overview;
+  const question = overview
+    ? (chinese ? "根據 WhatsApp 對話，用四行、最多 180 個中文字概括客戶需要、最新進展、待確認事項和一個建議行動。"
+      : "Give a WhatsApp customer overview in four short lines, at most 100 words. Cover their main need, latest development, open decision and one recommended next step.")
+    : open.text;
+  const page = await customerWiki({...wikiAccess(a,target),question:summary ? undefined : question});
+  let items = page.items;
+  if (summary) {
+    items = statusHistory(items);
+  } else {
+    const terms = wikiTerms(question);
+    const ranked = items.map(item=>({item,hits:terms.filter(term=>item.text.toLowerCase().includes(term)).length}));
+    const latest = items[0]?.id;
+    ranked.sort((x,y)=>Number(y.item.id===latest)-Number(x.item.id===latest) || y.hits-x.hits);
+    items = ranked.map(r=>r.item);
+  }
+  const evidence = wikiBrief(items,Math.min(2000,Math.floor(config.agent.contextWindowTokens*0.08)),3400);
   let context:StatusContext|undefined;
-  if (status) {
+  if (summary) {
     context=whatsAppOnly ? {coverage:"WhatsApp",facts:[]} : a===consoleReader || !config.linked
       ? {coverage:chinese?"控制台預覽只包含 WhatsApp":"WhatsApp only in console preview",facts:[]}
       : await statusContext(a,target,chinese);

@@ -467,6 +467,16 @@ try {
     assert.match(clarification,/full saved name/);
     assert.doesNotMatch(clarification,/Morgan Chan|需要藍色樣板/);
     assert.equal(await askVoice(firstNameQuery),clarification);
+    assert.equal(await askVoice("what is info about morgan"),clarification);
+    assert.equal((await askConsole("what is info about morgan")).reply,clarification);
+    const clarified=await askVoice("I mean morgan chan");
+    assert.ok(clarified && typeof clarified==="object" && clarified.analysis);
+    assert.match(clarified.analysis.evidence,/需要藍色樣板/);
+    assert.doesNotMatch(clarified.analysis.evidence,/fixture-token-abc987|legacy-private/);
+    const consoleOverview=await askConsole("I mean morgan chan");
+    assert.equal(consoleOverview.private,true);
+    assert.match(consoleOverview.reply,/Morgan Chan/);
+    assert.doesNotMatch(consoleOverview.reply,/fixture-token-abc987|legacy-private/);
     assert.equal((await askConsole("What did Morgan Chan send me?")).reply,fullName.text);
     await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
   }

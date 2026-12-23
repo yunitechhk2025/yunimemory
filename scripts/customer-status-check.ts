@@ -98,6 +98,8 @@ try {
       [randomUUID(),cv.id,text]);
     return archiveCommand(r.id,{conversationId:cv.id,triggerMessageId:r.trigger_message_id,waId:boss,afterId:String(BigInt(r.trigger_message_id)-1n)});
   };
+  const overviewQuestions=["what is info about skyler","I mean skyler lau"];
+  for (const text of overviewQuestions) assert.equal(await ask(text),undefined);
   assert.equal(await ask(),undefined);
   await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1)",[boss]);
   const run=await ask();
@@ -121,9 +123,26 @@ try {
   await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
   assert.equal(await run.analysis.authorize(),false);
   await assert.rejects(answerCustomerQuestion(run.analysis),/access expired/);
+  for (const text of overviewQuestions) assert.match(String(await ask(text)),/permission/);
   assert.equal(prompts.length,2);
   assert.match(String(await ask()),/permission/);
   await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+  for (const text of overviewQuestions) {
+    const overview=await ask(text);
+    assert.ok(overview && typeof overview==="object" && overview.analysis);
+    assert.match(overview.text,/Skyler Lau/);
+    assert.match(overview.analysis.evidence,/WA_MARKER/);
+    assert.equal(overview.analysis.context?.facts.length,0);
+    await answerCustomerQuestion(overview.analysis);
+    const consoleAnswer=await (await post("agent-chat",{text,history:[{text:"hello",reply:"UNRELATED_HISTORY"}]})).json();
+    assert.equal(consoleAnswer.private,true);
+    assert.match(consoleAnswer.reply,/Skyler Lau[\s\S]*Status fixture/);
+    for (const prompt of prompts.slice(-2)) {
+      assert.match(prompt,/WA_MARKER/);
+      assert.doesNotMatch(prompt,/UNRELATED_HISTORY|REVISED_QUOTE|DRIVE_MARKER|MEETING_MARKER/);
+      assert.equal(JSON.parse(prompt).tools,undefined);
+    }
+  }
   const pending=await ask("Skyler 最新狀態");
   assert.ok(pending && typeof pending==="object" && pending.analysis?.context?.revision);
   await pool.query(`UPDATE agent_runs SET delivery_source='boss-api',output='[Number A private lookup]',
