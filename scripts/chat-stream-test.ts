@@ -76,5 +76,9 @@ test("private replies are clearly labelled in the chat list and thread",()=>{
   assert.match(reply,/Reply hidden from chat history/);
   assert.equal(chatPreview({last_content:marker,last_direction:"outbound"}),reply);
   assert.equal(displayedMessage(marker,"inbound"),marker);
-  assert.ok(html.includes("displayedMessage(m.content,m.direction)"));
+  assert.match(displayedMessage(marker,"outbound","昨天我跟谁聊过？"),/请在 WhatsApp 查看/);
+  assert.match(displayedMessage(marker,"outbound","昨天我跟誰聊過？"),/請在 WhatsApp 查看/);
+  assert.equal(displayedMessage("actual text","outbound","谁"),"actual text");
+  assert.ok(html.includes("displayedMessage(m.content,m.direction,lastQuestion)"));
+  assert.match(html,/getElementById\("threadHead"\).replaceChildren\([\s\S]*?\.filter\(Boolean\)\)/);
 });

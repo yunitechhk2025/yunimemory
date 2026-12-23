@@ -51,7 +51,15 @@ const dateToken = new RegExp([
 function clean(input:string) {
   return input.toLowerCase().trim().replace(/[。！!？?.]+$/u,"").replace(/[’]/gu,"'")
     .replace(/\s+/gu," ").replace(/^(?:(?:(?:please |can you |could you )?(?:tell me ))|please |can you |could you |请问|請問|幫我睇下|帮我看看|請|请)/u,"")
-    .replace(/(?:\b(?:on|via|over|in) )?(?:whats\s*app|number a)[:：,，]?/u," ").trim();
+    .replace(/(?:\b(?:on|via|over|in|through) |(?:通过|通過|透过|透過|使用|用|在|喺)\s*)?(?:whats\s*app(?:\s*(?:business|商[業业]版))?|number a)(?![a-z])(?:\s*(?:上(?!周|週|个|個|星期|月)|里|裡|入面))?[:：,，]?/u," ").trim();
+}
+
+function chineseActivity(text:string) {
+  return text.replace(/我(?:哋|們|们)/gu,"我")
+    .replace(/(?:哪(?:些|[几幾][个個位]?)|邊啲|(?:多少|幾多|几|幾)[个個位]?)客[戶户人]?|誰|邊個/u,"谁")
+    .replace(/^(我?)都?有?(?=[跟同和與与谁])/u,"$1")
+    .replace(/(?:有[過过]|[進进]行[過过了]?)(?=交流|[沟溝]通|[对對][话話])/u,"")
+    .replace(/(?:聊[过過了]?天|傾[過咗]?偈|[沟溝]通|聊|傾|[对對][话話]|交流)[過了过咗]?/u,"聊");
 }
 
 export function activityRequest(input:string):Activity|undefined {
@@ -64,7 +72,8 @@ export function activityRequest(input:string):Activity|undefined {
   if(token) text=text.replace(token," ");
   text=text.replace(/^(?:in|during|over) (?:the )?$/u,"").replace(/\s+(?:during|in|over)\s*$/u,"");
   text=text.trim().replace(/\s+/gu,chinese ? "" : " ").replace(/[呀啊呢嗎吗]$/u,"");
-  const count=/^(?:how many |(?:what(?:'s| is) )?(?:the )?(?:total |number of )|.*(?:多少|幾多|几个|幾個))/u.test(text);
+  if(chinese) text=text.replace(/[,，]/gu,"");
+  const count=/^(?:how many |(?:what(?:'s| is) )?(?:the )?(?:total |number of )|.*(?:多少|幾多|(?<!哪)[几幾][个個位]))/u.test(text);
   function result(filter:Activity["filter"]):Activity {
     return {kind:"activity",filter,period,count,chinese,language,...(token && !period && {invalid:true})};
   }
@@ -78,9 +87,10 @@ export function activityRequest(input:string):Activity|undefined {
   if(!token && !/whats\s*app|customers|clients|客[戶户]/iu.test(input)) return;
   const en=text.replace(/^who (?:have|has) (i|we) (?:been )?(messaged|contacted|chatted with|talked to)$/u,(_,subject,action)=>"who did "+subject+" "+action.replace("messaged","message").replace("contacted","contact").replace("chatted","chat").replace("talked","talk"))
     .replace(/^(?:which|how many) (?:customers|clients) /u,"who ");
-  const zh=text.replace(/^(?:我哋|我們|我们)/u,"我").replace(/(?:哪些客[戶户]|邊啲客[戶户]?|誰|邊個|多少(?:个)?客户|幾多(?:個)?客戶?)/u,"谁");
+  const zh=chineseActivity(text);
   if(/^who did (?:i|we) (?:talk to|speak (?:with|to)|chat with|communicate with|chat to|interact with)$/u.test(en)
-    || /^我?(?:跟|同|和|與|与)谁(?:沟通|溝通|聊天|聊|傾|对话|對話|交流)(?:過|了|过|咗)?$/u.test(zh)) return result("all");
+    || /^(?:我?[跟同和與与]谁|谁[跟同和與与]我)聊(?:一共多少位)?$/u.test(zh)
+    || /^[跟同和與与]我聊的客[户戶]有哪些$/u.test(zh)) return result("all");
   if(/^who (?:messaged|contacted|texted|wrote to|reached out to|sent (?:a )?messages? to) (?:me|us)$/u.test(en)
     || (/whats\s*app/iu.test(input) && zh==="谁我")
     || /^谁(?:主[动動])?(?:(?:联系|聯絡|聯繫|搵|找|發消息給|发消息给|发信息给|發訊息俾)(?:過|过|咗|了)?我(?:哋|們|们)?|(?:给|給|俾)我(?:哋|們|们)?[发發](?:了|咗)?(?:消息|訊息|信息))$/u.test(zh)) return result("inbound");

@@ -1,3 +1,4 @@
+import {voiceQuestions} from "./activity-scenarios.ts";
 import { createServer } from "node:http";
 import { MAX_STORED_MEDIA_BYTES } from "../src/local-media.ts";
 import { readNextWikiPhoto, transcribeNumberA } from "../src/number-a-media.ts";
@@ -505,10 +506,12 @@ try {
     await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
   }
   assert.match(clarificationText(await askVoice("What did Morg send me?")),/full saved name/);
-  for(const question of ["我今天 WhatsApp 跟谁沟通？","how many custom do i have"]) {
+  for(const question of [...voiceQuestions,"我今天 WhatsApp 跟谁沟通？","how many custom do i have"]) {
     const spoken=await askVoice(question);
     assert.ok(spoken && typeof spoken==="object" && spoken.activity);
     assert.equal(spoken.text,(await askConsole(question)).reply);
+    if(question.includes("我")) assert.match(spoken.text,/有往来的客户/);
+    else assert.match(spoken.text,/Distinct customer contacts/);
     assert.doesNotMatch(spoken.text,/legacy-private|STAFF_ONLY|Google Drive/);
   }
   const recent = await askVoice("可以知道我最近联系的客户的信息吗");

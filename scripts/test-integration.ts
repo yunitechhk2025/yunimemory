@@ -68,7 +68,7 @@ try {
 
   const learning = { DATABASE_URL:urlFor(databaseNames[2]), WA_AGENT_PHONE_NUMBER_ID:"learning-test",
     WA_AGENT_VERIFY_TOKEN:"fixture", WA_AGENT_APP_SECRET:"fixture" };
-  await run("scripts/activity-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[4]),ADMIN_PASSWORD:"fixture-admin"});
+  await run("scripts/activity-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[4]),WA_AGENT_ACCESS_TOKEN:"fixture",ADMIN_PASSWORD:"fixture-admin"});
   await run("scripts/brief-language-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[3]),WA_AGENT_ACCESS_TOKEN:"fixture",LLM_API_KEY:"fixture",LLM_BASE_URL:"http://127.0.0.1:1"});
   await run("scripts/gemini-video-key-check.ts", { ...learning, NODE_ENV: "test", GEMINI_VIDEO_REUSE_KEY: "true" });
   await run("scripts/reply-preferences-check.ts", learning);

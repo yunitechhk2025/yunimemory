@@ -650,9 +650,11 @@ function customerDetails(row) {
 }
 const contactName = (row) => row.profile_name || (row.wa_id ? "+" + row.wa_id : "Unknown");
 
-function displayedMessage(content,direction) {
-  return direction==="outbound" && content==="[Number A private lookup]"
-    ? "Private customer lookup · Reply hidden from chat history" : content;
+function displayedMessage(content,direction,question="") {
+  if(direction!=="outbound" || content!=="[Number A private lookup]") return content;
+  if(/[誰戶話邊過幾]/u.test(question)) return "私人查詢 · 請在 WhatsApp 查看回覆。此處不保存回覆內容。";
+  if(/\p{Script=Han}/u.test(question)) return "私密查询 · 请在 WhatsApp 查看回复。这里不保存回复内容。";
+  return "View the private reply in WhatsApp · Reply hidden from chat history";
 }
 function chatPreview(c) {
   const label = {image:"📷 Photo",audio:"🎙 Voice message",video:"Video",document:"Document",sticker:"Sticker"}[c.last_type];
@@ -814,7 +816,7 @@ async function loadMessages(scrollToEnd) {
         button.textContent = "Requested from phone";
       } catch (error) { alert(error.message); button.disabled = false; }
     }}, "Retry missing media") : null;
-    document.getElementById("threadHead").replaceChildren(
+    document.getElementById("threadHead").replaceChildren(...[
       staff ? el("button",{id:"wikiButton",class:"link",onclick:()=>openWiki(conv)},"Customer wiki") : null,
       el("button", { id: "back", class: "back link", onclick: () => document.getElementById("chats").classList.remove("open") }, "← Back"),
       el("b", {}, contactName(conv)), " ",
@@ -824,7 +826,7 @@ async function loadMessages(scrollToEnd) {
         conv.message_count + (conv.message_count === 1 ? " message" : " messages")
       ].filter(Boolean).join(" · ")),
       retry,
-    );
+    ].filter(Boolean));
   }
 
   const signature = id + ":" + JSON.stringify(rows.map((m) => [m.message_id, m.content, m.media_status, m.media_error, m.delivery_status, m.transcribe_error]));
@@ -837,7 +839,9 @@ async function loadMessages(scrollToEnd) {
   }
   const nodes = [];
   let lastDay = null;
+  let lastQuestion = "";
   for (const m of rows) {
+    if (m.direction === "inbound") lastQuestion = m.content || "";
     const day = fmtDate(m.sent_at);
     if (day !== lastDay) {
       nodes.push(el("div", { class: "day" }, el("span", {}, day)));
@@ -854,7 +858,7 @@ async function loadMessages(scrollToEnd) {
       el("div", { class: "bubble" },
         who ? el("div", { class: "who" }, who) : null,
         renderMedia(m, staff),
-        m.content ? el("div", {}, displayedMessage(m.content,m.direction)) : null,
+        m.content ? el("div", {}, displayedMessage(m.content,m.direction,lastQuestion)) : null,
         m.content_source === "transcript" ? el("div", { class: "transcript" }, "🎙 transcript" + (m.transcript_language ? " (" + m.transcript_language + ")" : "")) : null,
         el("div", { class: "meta", title: fmtFull(m.sent_at) },
           fmtTime(m.sent_at),

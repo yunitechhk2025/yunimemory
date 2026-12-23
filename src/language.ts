@@ -63,4 +63,12 @@ export function oneTurn(input?:string|null) {
   if(!match || /^\//u.test(match[2])) return;
   const directive=languageRequest(match[1]);
   if(directive && !directive.save) return {lang:directive.lang,question:match[2]};
+  const instruction=match[1].trim().replace(/^[请請]/u,"");
+  if(/^(?:用|使用)中文(?:回答|回复|回覆|答我)$/u.test(instruction)) {
+    return {lang:match[1].includes("覆") || match[1].includes("請") ? "traditional" as const : "simplified" as const,question:match[2]};
+  }
+  if(/^(?:用|使用)(?:简体|簡體|繁体|繁體|普通|广东|廣東|英文)/u.test(instruction)) {
+    const lang=ruleLanguage(instruction);
+    if(lang) return {lang,question:match[2]};
+  }
 }

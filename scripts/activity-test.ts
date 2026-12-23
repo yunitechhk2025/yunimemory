@@ -27,7 +27,9 @@ test("activity questions cannot swallow other sources, names or instructions",()
   for(const text of ["how many custom orders do I have","How many customers in Google Drive?",
     "Who did I meet today?","Who called me today?","Who did I email today?","What did Alex say today?",
     "Who messaged me on Slack today?", "Text all customers today","我今天和谁开会？","我今天和小明沟通了什么？",
-    "今天有多少订单？","昨天谁给我发邮件？","我有几个客户需要退款？","my customer Alex","今天没有收到客户回复"]) {
+    "昨天我跟谁聊过微信？","昨天我通过 WhatsApp Business 跟小明聊过什么？",
+    "我跟哪些客户交流过报价？","昨天通过电话和谁聊过？","昨天我在微信上跟谁聊过？","昨天我跟谁对话过？发给经理",
+    "我都跟哪些客户交流过，明天帮我提醒他们","昨天我跟谁聊过，今天呢？","今天有多少订单？","昨天谁给我发邮件？","我有几个客户需要退款？","my customer Alex","今天没有收到客户回复"]) {
     assert.notEqual(customerRequest(text)?.kind,"activity",text);
   }
 });
@@ -51,4 +53,24 @@ test("follow-ups preserve language and clarify equally sized groups",async()=>{
   assert.equal(activityFollowUp("哪兩個？",{...prior,waiting:1})?.filter,"both");
   assert.equal(activityFollowUp("哪些未回复？",prior)?.filter,"waiting");
   assert.equal(activityFollowUp("What about yesterday?",req)?.language,"english");
+});
+
+
+test("spoken questions select the requested script, date scope and list versus count",()=>{
+  for(const [text,lang,count] of [
+    ["我都跟哪些客户交流过？","simplified",false],
+    ["昨天我跟谁对话过通过 WhatsApp Business？","simplified",false],
+    ["昨天有谁跟我聊过天？","simplified",false],
+    ["我昨天和哪几个客户有过交流？","simplified",false],
+    ["我昨天和几个客户有过交流？","simplified",true],
+    ["昨日我跟哪些客戶交流過？","traditional",false],
+    ["尋日我喺 WhatsApp Business 同邊啲客傾過偈？","cantonese",false],
+    ["who did I chat with yesterday?","english",false],
+  ] as const){
+    const req=customerRequest(text);
+    assert.ok(req?.kind==="activity",text);
+    assert.equal(req.language,lang,text);
+    assert.equal(req.count,count,text);
+    assert.equal(Boolean(req.period),/昨天|昨日|尋日|yesterday/u.test(text),text);
+  }
 });

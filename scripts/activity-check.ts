@@ -9,7 +9,8 @@ import {numberASession,numberADigits} from "../src/number-a.ts";
 import {archiveCommand} from "../src/conversation/archive.ts";
 import {deliverPrepared} from "../src/conversation/delivery.ts";
 import {activityReport} from "../src/conversation/activity-report.ts";
-import {activityScenarios} from "./activity-scenarios.ts";
+import {replyToAgentConversations} from "../src/conversation/agent.ts";
+import {activityScenarios,voiceQuestions} from "./activity-scenarios.ts";
 import {exportQA,type QA} from "./export-qa.ts";
 
 const db=new URL(config.databaseUrl);
@@ -18,7 +19,13 @@ assert.match(db.pathname,/^\/yuni_activity_test_[a-f0-9]{12}$/);
 assert.equal(config.channels.agent?.phoneNumberId,"learning-test");
 const boss="85290001111";
 const original=globalThis.fetch;
+const deliveries:{to:string;body:string}[]=[];
 globalThis.fetch=(url,init)=>{
+  if(String(url)===config.graphUrl+"/learning-test/messages"){
+    const payload=JSON.parse(String(init?.body));
+    if(payload.type==="text") deliveries.push({to:payload.to,body:payload.text.body});
+    return Promise.resolve(Response.json({messages:[{id:randomUUID()}]}));
+  }
   assert.equal(new URL(String(url)).hostname,"127.0.0.1","No provider calls for customer activity");
   return original(url,init);
 };
@@ -91,6 +98,7 @@ try {
   };
   const query="我今天 WhatsApp 跟谁沟通？";
   assert.match(String(await ask("how many custom do i have")),/permission/);
+  assert.match(String(await ask("我都跟哪些客户交流过？")),/没有查阅/);
   await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1)",[boss]);
   mock.timers.enable({apis:["Date"],now:Date.parse("2024-03-06T20:00:00+08:00")});
   for(const {text,filter,date,count} of activityScenarios()){
@@ -98,6 +106,7 @@ try {
     const reply=await ask(text);
     assert.ok(reply && typeof reply==="object" && reply.activity && !reply.analysis,text);
     assert.equal(preview.reply,reply.text,text);
+    if(filter==="all" && /谁|客户/u.test(text)) assert.match(reply.text,/有往来的客户/,text);
     assert.equal(reply.activity.filter,filter,text);
     assert.equal(reply.activity.count,count,text);
     assert.doesNotMatch(reply.text,/\[CARD REMOVED\]|HiddenGroup|Unresolved|WrongSession|PRIVATE_TEST_TEXT|Number [AB]|Google Drive/);
@@ -112,6 +121,10 @@ try {
     data.push({question:text,filter,date,count,expected:rows.length,answer:reply.text});
   }
   const initial=await askAdmin(query);
+  const chinese=await askAdmin("昨天我跟谁对话过通过 WhatsApp Business？");
+  assert.match(chinese.reply,/有往来的客户 · 2[\s\S]*Drew[\s\S]*Jules/);
+  assert.equal(chinese.reply,(await askAdmin("用中文回答，who did I chat with yesterday?")).reply);
+  assert.equal(chinese.reply,(await askAdmin("请用简体中文回复：Who did I chat with yesterday?")).reply);
   assert.match(initial.reply,/双向沟通 · 1/);
   assert.match(initial.reply,/未见后续团队回复 · 3/);
   const which=await askAdmin("哪三个？",initial.focus);
@@ -128,6 +141,25 @@ try {
   assert.doesNotMatch(range.reply,/Avery/);
   assert.match((await askAdmin("Who messaged me on 2024-02-30?")).reply,/valid start/);
   assert.match((await askAdmin("Who messaged me on 2024-01-01?")).reply,/No matching synced/);
+  const deliverVoice=async(text:string,expectedReply:string)=>{
+    const id=randomUUID();
+    await pool.query(`WITH m AS (INSERT INTO messages(wa_message_id,conversation_id,direction,type,sent_at,raw,source)
+      VALUES ($1,$2,'inbound','audio',now(),'{}','webhook') RETURNING id),
+      a AS (INSERT INTO media(message_id,wa_media_id,kind,status) SELECT id,$1,'audio','stored' FROM m RETURNING id)
+      INSERT INTO transcripts(media_id,model,text) SELECT id,'fixture',$3 FROM a`,[id,cv.id,text]);
+    await replyToAgentConversations();
+    assert.deepEqual(deliveries.splice(0),[{to:boss,body:expectedReply}],text);
+    const {rows:[stored]}=await pool.query(`SELECT r.input,r.output,m.text_body,m.raw FROM messages t
+      JOIN agent_runs r ON r.trigger_message_id=t.id JOIN messages m ON m.id=r.reply_message_id
+      WHERE t.wa_message_id=$1 AND r.status='replied' AND m.source='archive-api'`,[id]);
+    assert.deepEqual(stored,{input:null,output:"[Number A private lookup]",text_body:"[Number A private lookup]",raw:{}});
+  };
+  for(const text of voiceQuestions) await deliverVoice(text,(await askAdmin(text)).reply);
+  await pool.query("INSERT INTO boss_rules(boss_wa_id,rule) VALUES ($1,'用简体中文回答')",[boss]);
+  await deliverVoice(voiceQuestions[2],chinese.reply);
+  await deliverVoice("今次用英文回答："+voiceQuestions[1],(await askAdmin(voiceQuestions[2])).reply);
+  await deliverVoice(voiceQuestions[2],chinese.reply);
+  await pool.query("DELETE FROM boss_rules WHERE boss_wa_id=$1",[boss]);
   const first=await ask(query);
   assert.ok(first && typeof first==="object" && first.activity);
   const scope={runId:first.runId,grant:first.grant,phone:first.phone,sender:boss};
@@ -144,6 +176,7 @@ try {
   await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
   await assert.rejects(activityReport({...scope,runId:pending.runId},pending.activity),/access changed/);
   assert.match(String(await ask("Who messaged me today?")),/permission/);
+  assert.match(String(await ask("昨天我跟谁对话过通过 WhatsApp Business？")),/没有查阅/);
   await exportQA(data);
   console.log(data.length+" generated activity answers verified on both interfaces.");
 } finally {

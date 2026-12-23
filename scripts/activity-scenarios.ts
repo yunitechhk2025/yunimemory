@@ -13,7 +13,38 @@ const chinese = [
   ["new","有哪些新客户","有邊啲新客","有哪些新客戶","有哪几个新客户"]
 ] as const;
 
+export const voiceQuestions = [
+  "我都跟哪些客户交流过？",
+  "昨天我跟谁对话过通过 WhatsApp Business？",
+  "who did I chat with yesterday?"
+];
+
 export function* activityScenarios() {
+  for(const [i,text] of voiceQuestions.entries()) {
+    yield {text,filter:"all",date:i===0?"all":"yesterday",count:false};
+  }
+  yield {text:"我在 WhatsApp 上周跟谁沟通过？",filter:"all",date:"last week",count:false};
+  yield {text:"WhatsApp Business 上个月我跟哪些客户聊过？",filter:"all",date:"last month",count:false};
+  for(const [when,date] of [["","all"],["今天","today"],["昨天","yesterday"],["这周","this week"]]) {
+    for(const action of ["聊过天","有过交流","沟通过","进行过对话"]) {
+      yield {text:"我"+when+"跟哪些客户"+action+"，一共多少位？",filter:"all",date,count:true};
+      for(const channel of ["通过 WhatsApp Business","在WhatsApp上","用 Whats App 商业版"]) {
+        for(const text of [
+          when+(when?"，我":"我")+channel+"都跟哪些客户"+action+"？",
+          "我"+when+"和谁"+action+"，"+channel+"？",
+          channel+"，"+when+"都有哪些客户跟我"+action+"？"
+        ]) {
+          yield {text,filter:"all",date,count:false};
+        }
+      }
+    }
+  }
+  for(const text of ["昨天和我有过交流的客户有哪些？","我昨天都跟谁聊过？","昨天通过 WhatsApp Business 和哪些客户有过沟通？",
+    "昨天我跟谁对话过，透过 WhatsApp Business？","昨天我有跟哪几位客户聊过天？","昨天我跟谁聊过天？",
+    "尋日我喺 WhatsApp Business 同邊啲客傾過偈？","昨天我透過 WhatsApp Business 跟哪些客戶交流過？",
+    "Who did I chat with yesterday on WhatsApp Business?"]) {
+    yield {text,filter:"all",date:"yesterday",count:false};
+  }
   for(const text of ["how many custom do i have","How many customers do I have?","我有幾多個客？","我的客户有多少个？"]) {
     yield {text,filter:"all",date:"all",count:true};
   }

@@ -97,7 +97,8 @@ export async function archiveCommand(runId:string,run:Turn,lang?:Language,inboun
     if (explicit) return denied;
     if (follow && (!access || follow!=="messages")) return;
     if (!request && !access) return;
-    if(lang) return say(lang,permissionEn,permissionSimple,permissionZh);
+    const language=lang ?? (request?.kind==="activity" ? request.language : undefined);
+    if(language) return say(language,permissionEn,permissionSimple,permissionZh);
     return ((request ?? open)?.chinese ?? /\p{Script=Han}/u.test(single ?? "")) ? permissionZh : permissionEn;
   }
   const scope = {runId,sender:run.waId,grant:access.archive_grant,phone};
