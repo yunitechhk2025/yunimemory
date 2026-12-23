@@ -541,3 +541,20 @@ export async function describeWikiPhoto(image:ImagePart, allowed:()=>Promise<boo
   }
   throw new Error("Photo analysis unavailable");
 }
+
+export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<boolean>) {
+  const signal=AbortSignal.timeout(15000);
+  for(const route of await enabledRoutes()){
+    if(signal.aborted || !await authorized()) return;
+    try {
+      const {message,finishReason}=await request(route,messages,undefined,undefined,signal,2048);
+      if(message.tool_calls?.length || (finishReason && finishReason!=="stop")) return;
+      const content=messageText(message.content).trim();
+      if(content.length>1024) return;
+      const plan:unknown=JSON.parse(content.replace(/^```(?:json)?\s*([\s\S]*)\s*```$/iu,"$1"));
+      return await authorized() ? plan : undefined;
+    } catch {
+      if(signal.aborted) return;
+    }
+  }
+}

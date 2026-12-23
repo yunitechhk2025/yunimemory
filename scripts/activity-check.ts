@@ -10,6 +10,7 @@ import {archiveCommand} from "../src/conversation/archive.ts";
 import {deliverPrepared} from "../src/conversation/delivery.ts";
 import {activityReport} from "../src/conversation/activity-report.ts";
 import {replyToAgentConversations} from "../src/conversation/agent.ts";
+import {planScenarios} from "./plan-scenarios.ts";
 import {activityScenarios,voiceQuestions} from "./activity-scenarios.ts";
 import {exportQA,type QA} from "./export-qa.ts";
 
@@ -20,7 +21,33 @@ assert.equal(config.channels.agent?.phoneNumberId,"learning-test");
 const boss="85290001111";
 const original=globalThis.fetch;
 const deliveries:{to:string;body:string}[]=[];
-globalThis.fetch=(url,init)=>{
+let calls=0,analysisCalls=0;
+let proposed:unknown;
+let revoke=false;
+const plannerInputs:string[]=[];
+globalThis.fetch=async(url,init)=>{
+  if(String(url)==="https://planner.invalid/chat/completions"){
+    const body=JSON.parse(String(init?.body));
+    assert.equal(body.tools,undefined);
+    const system=body.messages[0].content;
+    const input=JSON.parse(body.messages[1].content);
+    if(system.includes("Classify a private")){
+      calls++;
+      plannerInputs.push(JSON.stringify(input));
+      if(revoke) await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+      if(proposed==="timeout") throw new Error("fixture timeout");
+      if(proposed==="truncated" || (input.question.includes("Avery") && body.max_tokens<1024)){
+        return Response.json({choices:[{message:{content:'{"action":"list","filter":"all","when":"yesterday"}'},finish_reason:"length"}]});
+      }
+      const content=proposed==="invalid"?"invalid":proposed==="tools"?
+        '{"action":"list","filter":"all","when":"yesterday"}':JSON.stringify(proposed);
+      return Response.json({choices:[{message:{content,...(proposed==="tools" && {tool_calls:[{}]})},finish_reason:"stop"}]});
+    }
+    analysisCalls++;
+    assert.match(system,/ready-to-review follow-up draft|supplied customer evidence/);
+    assert.match(input.chatEvidenceHKT,/PRIVATE_TEST_TEXT/);
+    return Response.json({choices:[{message:{content:"草稿：您好，请问方便确认时间吗？"},finish_reason:"stop"}]});
+  }
   if(String(url)===config.graphUrl+"/learning-test/messages"){
     const payload=JSON.parse(String(init?.body));
     if(payload.type==="text") deliveries.push({to:payload.to,body:payload.text.body});
@@ -160,6 +187,69 @@ try {
   await deliverVoice("今次用英文回答："+voiceQuestions[1],(await askAdmin(voiceQuestions[2])).reply);
   await deliverVoice(voiceQuestions[2],chinese.reply);
   await pool.query("DELETE FROM boss_rules WHERE boss_wa_id=$1",[boss]);
+  await pool.query("INSERT INTO llm_routes(provider,model,base_url,api_key,priority) VALUES ('openai','planner-test','https://planner.invalid','fixture',-250)");
+  for(const {text,date,when,filter,count} of planScenarios()){
+    proposed={action:count?"count":"list",filter,when};
+    const before=calls;
+    const preview=await askAdmin(text);
+    const answer=await ask(text);
+    assert.equal(calls,before+2,text);
+    assert.ok(answer && typeof answer==="object" && answer.activity,text);
+    assert.equal(answer.text,preview.reply,text);
+    assert.equal(answer.activity.filter,filter,text);
+    const rows=expected(date,filter);
+    assert.equal(answer.activity.total,rows.length,text);
+    assert.equal(answer.activity.count,count,text);
+    assert.equal(answer.activity.period?.start,periods[date][0],text);
+    assert.deepEqual(answer.text.split("\n").filter(line=>line.includes(" …")).map(line=>line.split(" …")[0]),
+      (count?[]:rows.slice(0,8)).map(([name,time])=>"• "+time+" · "+name),text);
+    data.push({question:text,filter,date,count,expected:rows.length,answer:answer.text});
+  }
+  const failText="Which clients popped into our inbox yesterday?";
+  for(const bad of ["timeout","invalid","tools","truncated",{action:"list",filter:"all",when:"all"},{action:"send",name:"Avery"},
+    {action:"question",name:"Drew"},{action:"list",filter:"all",when:"yesterday",tool:"write"}]){
+    proposed=bad;
+    const preview=await askAdmin(failText);
+    assert.match(preview.reply,/Which customer or group/);
+    assert.doesNotMatch(preview.reply,/PRIVATE_TEST_TEXT|Drew|Avery/);
+    await deliverVoice(failText,preview.reply);
+  }
+  proposed={action:"question",name:"Avery"};
+  const named="那个客户 Avery 最在意的是什么？";
+  const answer=await askAdmin(named);
+  assert.match(answer.reply,/Avery/);
+  await deliverVoice(named,answer.reply);
+  const fresh=await askAdmin("Show new customers today");
+  await deliverVoice("Show new customers today",fresh.reply);
+  const subset=await askAdmin("Who needs a reply?",fresh.focus);
+  assert.match(subset.reply,/2024-03-06 HKT[\s\S]* · 2[\s\S]*Jo[\s\S]*Alex/);
+  assert.doesNotMatch(subset.reply,/Jules|Lou/);
+  await deliverVoice("Who needs a reply?",subset.reply);
+  const today=await askAdmin(query);
+  await deliverVoice(query,today.reply);
+  proposed={action:"list",filter:"waiting",when:"previous"};
+  const scoped=await askAdmin("这些客户里面哪些消息还搁着没回？",today.focus);
+  assert.match(scoped.reply,/Jo[\s\S]+Alex[\s\S]+Jules/);
+  const waiting=await askAdmin("哪些还没回复？",(await askAdmin(query)).focus);
+  assert.match(waiting.reply,/Jo[\s\S]+Alex[\s\S]+Jules/);
+  await deliverVoice("哪些还没回复？",waiting.reply);
+  proposed={action:"priority",filter:"previous",when:"previous"};
+  const priority=await askAdmin("哪个最重要？",waiting.focus);
+  assert.match(priority.reply,/最早[\s\S]+Jules/);
+  assert.doesNotMatch(priority.reply,/Alex|Jo/);
+  await deliverVoice("哪个最重要？",priority.reply);
+  proposed={action:"draft",name:"@previous"};
+  const draft=await askAdmin("帮我准备回复。",priority.focus);
+  assert.match(draft.reply,/Jules[\s\S]+草稿/);
+  await deliverVoice("帮我准备回复。",draft.reply);
+  assert.equal(analysisCalls,4);
+  assert.doesNotMatch(plannerInputs.join(" "),/PRIVATE_TEST_TEXT|8529000|HiddenGroup|WrongSession|Jules/);
+  assert.doesNotMatch((await askAdmin("帮我准备回复。",priority.focus)).reply,/Jules|PRIVATE_TEST_TEXT/);
+  await pool.query("UPDATE linked_messages SET text_body='urgent PRIVATE_TEST_TEXT' WHERE sent_at='2024-03-06 15:00+08'");
+  proposed={action:"priority",filter:"all",when:"last 7 days"};
+  const review=await askAdmin("最近有什么生意是我应该特别注意的？");
+  assert.match(review.reply,/2024-02-29 – 2024-03-06[\s\S]*紧迫[\s\S]*Alex/);
+  await deliverVoice("最近有什么生意是我应该特别注意的？",review.reply);
   const first=await ask(query);
   assert.ok(first && typeof first==="object" && first.activity);
   const scope={runId:first.runId,grant:first.grant,phone:first.phone,sender:boss};
@@ -173,7 +263,16 @@ try {
   },first);
   const pending=await ask("哪三个？",trigger.trigger_message_id);
   assert.ok(pending && typeof pending==="object" && pending.activity && pending.text===which.reply);
+  proposed={action:"list",filter:"inbound",when:"yesterday"};
+  revoke=true;
+  const stale=await ask(failText);
+  assert.ok(stale && typeof stale==="object" && !stale.activity && !stale.analysis);
+  assert.doesNotMatch(stale.text,/Drew|Jules/);
+  revoke=false;
+  const attempts=calls;
   await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
+  assert.match(String(await ask(failText)),/permission/);
+  assert.equal(calls,attempts);
   await assert.rejects(activityReport({...scope,runId:pending.runId},pending.activity),/access changed/);
   assert.match(String(await ask("Who messaged me today?")),/permission/);
   assert.match(String(await ask("昨天我跟谁对话过通过 WhatsApp Business？")),/没有查阅/);

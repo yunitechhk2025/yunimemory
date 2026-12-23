@@ -1,9 +1,10 @@
+import {semanticCandidate} from "../conversation/planner.ts";
 import {activityFollowUp} from "../conversation/activity.ts";
 import {systemIntent,explainSystem,businessNote} from "../conversation/system-knowledge.ts";
 import {writtenLanguage,oneTurn,say} from "../language.ts";
 import { executivePrompt } from "../executive.ts";
 import { startFocus,takeFocus,followUp,standaloneName } from "../conversation/follow-up.ts";
-import { archiveByPhone, customerLookup,continueCustomer,lookupStandalone } from "../conversation/archive.ts";
+import { archiveByPhone, semanticLookup, customerLookup,continueCustomer,lookupStandalone } from "../conversation/archive.ts";
 import { customerRequest, customerQuestion, privateRequest } from "../conversation/requirements.ts";
 import { consoleReader, answerCustomerQuestion } from "../conversation/customer-chats.ts";
 import { plainWhatsApp } from "../plain-whatsapp.ts";
@@ -45,7 +46,7 @@ function buildPrompt(body: unknown): ChatMessage[] | null {
   let remaining = Math.floor(config.agent.contextWindowTokens * 0.85) - estimatePromptTokens([system,current]);
   if (remaining < 0) return null;
   for (const turn of history.slice().reverse()) {
-    if (privateRequest(turn.text) || followUp(turn.text) || /^WhatsApp · (?:\d{4}-|All synced chats|全部已同步)/u.test(turn.reply) || /^.{0,64} …\d{4} · HKT\n/u.test(turn.reply)) continue;
+    if (privateRequest(turn.text) || semanticCandidate(turn.text,true) || followUp(turn.text) || /^WhatsApp · (?:\d{4}-|All synced chats|全部已同步)/u.test(turn.reply) || /^.{0,64} …\d{4} · HKT\n/u.test(turn.reply)) continue;
     const user: ChatMessage = {role:"user", content:redactSensitive(turn.text)};
     const assistant: ChatMessage = {role:"assistant", content:redactSensitive(turn.reply)};
     remaining -= estimateMessageTokens(user) + estimateMessageTokens(assistant);
@@ -80,17 +81,19 @@ agentChat.post("/", (req,res,next) => {
     }
     const follow=followUp(text);
     const resume=follow && (req.body.focus || follow==="messages");
-    const request = customerRequest(text) ?? (focus && "kind" in focus ? activityFollowUp(text,focus) : undefined);
+    const request = (focus && "kind" in focus ? activityFollowUp(text,focus) : undefined) ?? customerRequest(text);
     const open = request ? undefined : customerQuestion(text);
     const name=!follow && !request && !open && config.linked && config.agent.humanHistoryLimit>0 ? standaloneName(text) : undefined;
     const standalone=name ? await lookupStandalone(consoleReader,name,focus,lang) : undefined;
-    if (standalone || resume || request || open || privateRequest(text)) {
+    const semantic=!standalone && !resume && config.linked && config.agent.humanHistoryLimit>0
+      ? await semanticLookup(consoleReader,text,focus,request,open,lang) : undefined;
+    if (semantic || standalone || resume || request || open || privateRequest(text) || (!follow && semanticCandidate(text))) {
       if (!config.linked || !(config.agent.humanHistoryLimit>0)) {
         res.status(409).json({error:"Customer search is disabled."});
         return;
       }
       const chinese = lang ? lang!=="english" : Boolean(request?.chinese ?? open?.chinese);
-      const lookup = standalone ?? (resume ? await continueCustomer(consoleReader,text,focus,lang) : request || open ? await customerLookup(consoleReader,request,open,chinese,undefined,undefined,lang)
+      const lookup = semantic ?? standalone ?? (resume ? await continueCustomer(consoleReader,text,focus,lang) : request || open ? await customerLookup(consoleReader,request,open,chinese,undefined,undefined,lang)
         : await archiveByPhone(consoleReader,text,lang));
       let reply = typeof lookup==="string" ? lookup : lookup.text;
       if (typeof lookup!=="string" && lookup.analysis) {

@@ -16,6 +16,8 @@ export type Activity = {
   both?:number;
   total?:number;
   ambiguous?:boolean;
+  priority?:boolean;
+  within?:Activity['filter'][];
 };
 
 const relative = [
@@ -48,6 +50,9 @@ const dateToken = new RegExp([
   "(?:(?:last|past) [0-9]{1,3} days?|(?:最近|過去|过去)[0-9]{1,3}[天日])",
   ...relative.flat()
 ].join("|"),"u");
+export function activityDates(text:string) {
+  return Array.from(text.toLowerCase().matchAll(new RegExp(dateToken.source,"gu")),m=>m[0]);
+}
 function clean(input:string) {
   return input.toLowerCase().trim().replace(/[。！!？?.]+$/u,"").replace(/[’]/gu,"'")
     .replace(/\s+/gu," ").replace(/^(?:(?:(?:please |can you |could you )?(?:tell me ))|please |can you |could you |请问|請問|幫我睇下|帮我看看|請|请)/u,"")
@@ -98,13 +103,20 @@ export function activityRequest(input:string):Activity|undefined {
     || /^我(?:主[动動])?(?:联系|聯絡|聯繫|搵|找)(?:過|过|咗|了)?谁$/u.test(zh)) return result("outbound");
 }
 
+export function refineActivity(prior:Activity,next:Activity):Activity {
+  const within=new Set(prior.within);
+  if(prior.filter!=="all") within.add(prior.filter);
+  within.delete(next.filter);
+  return {...next,within:[...within]};
+}
+
 export function activityFollowUp(input:string,prior?:Activity):Activity|undefined {
   prior ??= {kind:"activity",filter:"all",count:false,language:"english",chinese:false};
   const text=clean(input);
   const detected=writtenLanguage(input);
   const language=prior.chinese && detected==="traditional" && !/[邊個幾兩雙尋噚頁週覆]/u.test(input)
     ? prior.language : detected;
-  const next={...prior,language,chinese:language!=="english",offset:0,ambiguous:false};
+  const next={...prior,language,chinese:language!=="english",offset:0,ambiguous:false,priority:false};
   const period=text.replace(/^(?:what about |how about |那|咁)/u,"").replace(/呢$/u,"");
   if(period.match(dateToken)?.[0]===period) {
     const range=activityPeriod(period);
@@ -112,7 +124,8 @@ export function activityFollowUp(input:string,prior?:Activity):Activity|undefine
   }
   if(/^(?:show more|more|next|next page|还有呢|還有呢|下一頁|下一页|更多)$/u.test(text)) return {...next,count:false,offset:(prior.offset??0)+(prior.count?0:prior.pageSize??8)};
   if(/^(?:who|which ones|show me|show them|list them|哪[几些]个?|哪幾個|邊幾個|邊啲|是誰|是谁)$/u.test(text)) return {...next,count:false};
-  if(/^(?:who (?:is waiting|needs a reply)|哪些未回[覆复]|邊啲未覆)$/u.test(text)) return {...next,count:false,filter:"waiting"};
+  if(/^(?:who (?:is waiting|needs a reply)|哪些(?:还没|還沒|未)回[覆复]|邊啲未覆)$/u.test(text)) return refineActivity(prior,{...next,count:false,filter:"waiting"});
+  if(/^(?:哪[个個位]最重要|先跟[进進]哪[个個位]|邊個最急|who (?:comes first|should (?:i|we) (?:prioriti[sz]e|reply to first)))$/u.test(text)) return {...next,count:false,priority:true};
   const subset=/^(?:which |哪|邊)(one|two|three|four|five|six|seven|eight|nine|ten|[一二三四五六七八九十]|\d+)[个個]?$/u.exec(text.replace(/[两兩]/u,"二"));
   if(subset) {
     const n=Number(subset[1]) || "一二三四五六七八九十".indexOf(subset[1])+1 ||
@@ -120,7 +133,7 @@ export function activityFollowUp(input:string,prior?:Activity):Activity|undefine
     const group=!prior.count && prior.filter==="all" && n!==prior.total;
     if(group && n===prior.waiting && n===prior.both) return {...next,ambiguous:true};
     const filter=group && n===prior.waiting ? "waiting" : group && n===prior.both ? "both" : prior.filter;
-    return {...next,count:false,filter};
+    return refineActivity(prior,{...next,count:false,filter});
   }
-  if(/^(?:both ways|two-way|雙向|双向)$/u.test(text)) return {...next,count:false,filter:"both"};
+  if(/^(?:both ways|two-way|雙向|双向)$/u.test(text)) return refineActivity(prior,{...next,count:false,filter:"both"});
 }

@@ -150,7 +150,7 @@ try {
       assert.equal(JSON.parse(prompt).tools,undefined);
     }
   }
-  for (const text of ["Hello","Thanks","Plan my day","what should I focus on today?","NoSuchPerson"]) {
+  for (const text of ["Hello","Thanks","Plan my day","what should I focus on today?","NoSuchPerson","Draft a follow-up"]) {
     assert.equal(await ask(text),undefined);
     const ordinary=await (await post("agent-chat",{text})).json();
     assert.equal(ordinary.private,undefined);

@@ -1,3 +1,4 @@
+import {semanticCandidate,planLookup} from "./planner.ts";
 import {activityFollowUp,type Activity} from "./activity.ts";
 import {activityReport} from "./activity-report.ts";
 import {languageRequest, say, writtenLanguage, isSimplified, type Language} from "../language.ts";
@@ -74,9 +75,10 @@ export async function archiveCommand(runId:string,run:Turn,lang?:Language,inboun
     return explainFailure(run.conversationId,run.afterId,lang ? lang!=="english" : /\p{Script=Han}/u.test(single),lang);
   }
   const follow=followUp(single);
-  const step=single && !request && !open && activityFollowUp(single);
+  const step=single && (!request || (request.kind==="activity" && !request.period)) && activityFollowUp(single);
   const name=!explicit && !request && !open && !follow ? standaloneName(single) : undefined;
-  if (!explicit && !request && !open && !follow && !name && !step) return;
+  const candidate=single && rows[0].trusted && semanticCandidate(single,true);
+  if (!explicit && !request && !open && !follow && !name && !step && !candidate) return;
   const phone = config.archiveId;
   const denied = lang ? say(lang,"Customer search is unavailable for this account.","此账号暂时无法查阅客户对话。","此帳號暫時無法查閱客戶對話。") : "Customer search is unavailable for this account. 此帳號未獲授權或查閱功能未啟用。";
   if (!phone || !(config.agent.humanHistoryLimit > 0)) return follow || name ? undefined : denied;
@@ -93,11 +95,12 @@ export async function archiveCommand(runId:string,run:Turn,lang?:Language,inboun
        AND m.type IN ('text','audio') AND r.id=$5 AND r.status='running'`,
     [run.waId, config.channels.agent?.phoneNumberId, run.conversationId, run.triggerMessageId, runId]);
   if (!access?.archive_grant || (!explicit && !rows.every(row=>row.trusted))) {
-    if (name) return;
+    if (name && !semanticCandidate(single)) return;
+    if(candidate && !request && !open && !semanticCandidate(single)) return;
     if (explicit) return denied;
     if (follow && (!access || follow!=="messages")) return;
-    if (!request && !access) return;
-    const language=lang ?? (request?.kind==="activity" ? request.language : undefined);
+    if (!request && !access && (open || !candidate)) return;
+    const language=lang ?? (request?.kind==="activity" ? request.language : candidate && !open && !request ? writtenLanguage(single!) : undefined);
     if(language) return say(language,permissionEn,permissionSimple,permissionZh);
     return ((request ?? open)?.chinese ?? /\p{Script=Han}/u.test(single ?? "")) ? permissionZh : permissionEn;
   }
@@ -109,16 +112,18 @@ export async function archiveCommand(runId:string,run:Turn,lang?:Language,inboun
       if(isSimplified(lang)) return "请每次查询一位客户或一个问题。";
       return chinese ? "請每次查詢一位客戶或一個問題。" : "Please ask one customer question at a time.";
     }
-    const focus=(follow || name || step) ? previousFocus(run,scope.grant,access.preceding,access.reply_to_wa_message_id) : undefined;
+    const focus=(follow || name || step || candidate) ? previousFocus(run,scope.grant,access.preceding,access.reply_to_wa_message_id) : undefined;
     if(step && single && focus && "kind" in focus) {
       const report=await activityReport(scope,activityFollowUp(single,focus)!,lang);
       return {...result(report.text),...report};
     }
-    if(step && !name && !follow) return;
+    if(step && !request && !name && !follow && !open) return;
     if (follow && !focus && follow!=="messages" && !access.reply_to_wa_message_id) return;
-    const reply = name ? await lookupStandalone(scope,name,focus,lang)
+    const semantic=single && candidate ? await semanticLookup(scope,single,focus,request,open,lang) : undefined;
+    if(!semantic && !name && !follow && !request && !open) return;
+    const reply = semantic ?? (name ? await lookupStandalone(scope,name,focus,lang)
       : follow && single ? await continueCustomer(scope,single,focus,lang)
-      : await customerLookup(scope,request,open,Boolean(chinese),undefined,undefined,lang);
+      : await customerLookup(scope,request,open,Boolean(chinese),undefined,undefined,lang));
     if (!reply) return;
     return typeof reply==="string" ? reply : {...result(reply.text),...reply};
   }
@@ -226,4 +231,39 @@ export async function customerLookup(scope:CustomerAccess,request:ReturnType<typ
   const analysis = await customerEvidence(scope,target,{...open,chinese},mode,lang);
   if (!analysis.evidence && !analysis.context?.facts.length) return result(heading+(isSimplified(lang)?"未找到可核实的消息。":chinese?"未找到可查證的訊息。":"No readable messages found."));
   return {customer:contact,text:heading+(analysis.context ? analysis.context.coverage+"\n" : ""),analysis};
+}
+
+export async function semanticLookup(scope:CustomerAccess,text:string,focus:CustomerFocus|undefined,
+  request:ReturnType<typeof customerRequest>,open:ReturnType<typeof customerQuestion>,lang?:Language):Promise<Exclude<Lookup,string>|undefined> {
+  if(!semanticCandidate(text,!!focus) || followUp(text) || request?.kind==="activity" || request?.kind==="source") return;
+  if(request?.kind==="recent" && !/优先|重要|先跟|優先|紧急|未回|未覆|還沒|还没|urgent|priority/iu.test(text)) return;
+  const language=lang ?? writtenLanguage(text);
+  const chinese=language!=="english";
+  const clarify={text:say(language,"Which customer or group should I check, and for which dates?",
+    "想查哪位客户，还是某段时间内的一组客户？","想查哪位客戶，還是某段時間內的一組客戶？")};
+  try {
+    const target=request && "target" in request ? request.target : open?.target;
+    if(target && await resolveCustomer(scope,target)!==undefined) return;
+    if(!request && !open){
+      const name=standaloneName(text);
+      if(name && await resolveCustomer(scope,name)!==undefined) return;
+    }
+    const plan=await planLookup(scope,text,focus);
+    if(!plan) return target ? undefined : clarify;
+    if(plan.activity) return await activityReport(scope,plan.activity,language);
+    const customer=plan.customer ?? (plan.name ? await resolveCustomer(scope,plan.name) : undefined);
+    if(!customer) return {text:say(language,"Please give the full saved name or international phone number.",
+      "请提供完整姓名或带国家代码的电话号码。","請提供完整姓名或帶國家碼的電話號碼。"),
+      clarification:{pending:"overview",whatsAppOnly:true,chinese}};
+    const {task}=plan;
+    const named=task==="messages" || task==="latest" || task==="chat" || task==="requirements";
+    const reply=await customerLookup(scope,named?{kind:task==="latest"?"messages":task,target:"",chinese,
+      day:messageDay(text),latestOnly:task==="latest"}:undefined,
+      named?undefined:{text,chinese,target:undefined,status:false,overview:task==="overview",whatsAppOnly:true},
+      chinese,customer,task==="draft"?"draft":undefined,language);
+    return typeof reply==="string"?{text:reply}:reply;
+  } catch {
+    return {text:say(language,"I couldn’t verify the customer records. Please try again.",
+      "暂时无法核实客户记录，请稍后再试。","暫時無法核實客戶紀錄，請稍後再試。")};
+  }
 }
