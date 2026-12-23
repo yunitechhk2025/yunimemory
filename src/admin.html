@@ -602,9 +602,9 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
-async function api(path) {
+async function api(path, signal) {
   // location.origin drops user:pass@, which fetch() refuses in URLs.
-  const res = await fetch(location.origin + "/admin/api/" + path, { credentials: "same-origin" });
+  const res = await fetch(location.origin + "/admin/api/" + path, { credentials: "same-origin", signal });
   if (!res.ok) throw new Error(path + ": HTTP " + res.status);
   return res.json();
 }
@@ -680,7 +680,7 @@ async function loadConversations(append = false) {
     const limit = Math.min(1000, visibleLimit + 1 - offset);
     params.set("limit", limit);
     params.set("offset", offset);
-    const rows = await api(path + params);
+    const rows = await api(path + params, AbortSignal.timeout(8000));
     if (request !== latestList || state.view !== "chats") return;
     result.push(...rows);
     offset += rows.length;
@@ -1413,6 +1413,7 @@ async function switchView(page, run) {
   const setting = [...byId("settingsNav").querySelectorAll("button[data-page]")].find(b => b.dataset.page === page);
   const primary = wikiPage ? "wiki" : agentPage ? "ask" : setting ? "connections" : page;
   state.view = wikiPage ? "wiki" : chatPage ? "chats" : page;
+  updateChatStream();
   if (!chatPage) {
     clearTimeout(searchTimer);
     moreObserver.disconnect();
@@ -1780,7 +1781,7 @@ async function phoneStatus() {
   if (!linked) { setStatus("Cloud archive · read only", "ok"); return; }
   const seq = ++statusRequest;
   try {
-    const data = await api("number-a/status");
+    const data = await api("number-a/status", AbortSignal.timeout(8000));
     if (seq !== statusRequest) return;
     const phase = data.phase;
     byId("refreshNames").hidden = phase !== "connected";
@@ -1946,16 +1947,30 @@ document.getElementById("googleTest").addEventListener("click", async () => {
   }
 });
 
-if (window.EventSource) {
-  const updates = new EventSource(location.origin + "/admin/api/chat-updates");
+let chatUpdates = null;
+function closeChatStream() {
+  chatUpdates?.close();
+  chatUpdates = null;
+}
+function updateChatStream() {
+  if (document.hidden || state.view !== "chats") return closeChatStream();
+  if (!window.EventSource || chatUpdates) return;
+  const stream = new EventSource(location.origin + "/admin/api/chat-updates");
+  chatUpdates = stream;
   let scheduled = false;
-  updates.onmessage = () => {
-    if (scheduled || document.hidden || state.view !== "chats") return;
+  stream.onmessage = () => {
+    if (scheduled || stream !== chatUpdates) return;
     scheduled = true;
-    setTimeout(() => { scheduled = false; refresh(); }, 200);
+    setTimeout(() => {
+      scheduled = false;
+      if (stream === chatUpdates) refresh();
+    }, 200);
   };
 }
+window.addEventListener("pagehide", closeChatStream);
+window.addEventListener("pageshow", updateChatStream);
 document.addEventListener("visibilitychange", () => {
+  updateChatStream();
   if (!document.hidden && (state.view === "chats" || state.view === "connections")) refresh();
 });
 const initialView = new URLSearchParams(location.search).get("view");
