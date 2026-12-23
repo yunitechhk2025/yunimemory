@@ -218,7 +218,7 @@ try {
       assert.equal(preview.reply,lookup.text,text);
       assert.ok(lookup.text.includes(person.marker),text);
       assert.doesNotMatch(lookup.text,/STAFF_PROPOSAL/,text);
-      assert.equal(lookup.text.includes("OLD_REQUEST"),!/(?:last|latest) message\b/iu.test(text),text);
+      assert.equal(lookup.text.includes("OLD_REQUEST"),!/(?:last|latest) message\b|最[後后]一[條条]/iu.test(text),text);
     } else {
       assert.equal(calls.length,2,text);
       assert.doesNotMatch(calls[1],/REVISED_QUOTE|DRIVE_MARKER|MEETING_MARKER/,text);
@@ -247,7 +247,21 @@ try {
   const chosen=await follow("Robin Yu",ambiguous.focus);
   assert.match(chosen.reply,/YU_MARKER/);
   assert.doesNotMatch(chosen.reply,/MA_MARKER|OLD_REQUEST|STAFF_PROPOSAL/);
-  assert.match((await follow("What did she send?",chosen.focus)).reply,/YU_MARKER/);
+  const confirmed=await follow("What did she send?",chosen.focus);
+  assert.match(confirmed.reply,/YU_MARKER/);
+  const latest=await follow("What was her last message?",confirmed.focus);
+  assert.match(latest.reply,/YU_MARKER/);
+  assert.doesNotMatch(latest.reply,/MA_MARKER|OLD_REQUEST|STAFF_PROPOSAL/);
+  const switched=await follow("Robin Ma",latest.focus);
+  assert.match(switched.reply,/Robin Ma/);
+  const lastMessage=await follow("佢最後一條訊息係咩？",switched.focus);
+  assert.match(lastMessage.reply,/MA_MARKER/);
+  assert.doesNotMatch(lastMessage.reply,/YU_MARKER|OLD_REQUEST|STAFF_PROPOSAL/);
+  const general=await (await post("agent-chat",{text:"Give me a writing exercise",history:[
+    {text:"robin ma",reply:lastMessage.reply},{text:"My topic",reply:"ORDINARY_HISTORY"}]})).json();
+  assert.equal(general.private,undefined);
+  assert.match(prompts.at(-1)!,/ORDINARY_HISTORY/);
+  assert.doesNotMatch(prompts.at(-1)!,/MA_MARKER/);
   for (const text of ["Plan my day","What can you do?","你可以讀取 WhatsApp 對話嗎？","My calendar"]) {
     const changed=await follow(text,(await follow("robin")).focus);
     assert.equal(changed.focus,undefined,text);

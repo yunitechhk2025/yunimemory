@@ -1,7 +1,7 @@
 import {languageRequest, say, writtenLanguage, isSimplified, type Language} from "../language.ts";
 import {systemIntent,explainSystem} from "./system-knowledge.ts";
 import { previousFocus, followUp, standaloneName, type CustomerFocus, type Clarification, type CustomerRef } from "./follow-up.ts";
-import { customerRequest, customerQuestion, messageDay } from "./requirements.ts";
+import { customerRequest, customerQuestion, messageDay, latestMessageOnly } from "./requirements.ts";
 import { recentCustomers, resolveCustomer, customerMessages, customerEvidence, customerRequirements, consoleReader, type CustomerAccess } from "./customer-chats.ts";
 import { customerWiki, wikiBrief, followUpSuggestion } from "../sales-wiki.ts";
 import { archiveRows, maskLoginPair } from "../number-a-archive.ts";
@@ -186,7 +186,7 @@ export async function continueCustomer(scope:CustomerAccess,text:string,customer
   const chinese=lang ? lang!=="english" : /\p{Script=Han}/u.test(text);
   if (!customer || "pending" in customer || !kind) return isSimplified(lang) ? "你指哪位客户？" : chinese ? "你指哪位客戶？" : "Which customer do you mean?";
   if (kind==="messages") {
-    return customerLookup(scope,{kind,target:"",chinese,day:messageDay(text)},undefined,chinese,customer,undefined,lang);
+    return customerLookup(scope,{kind,target:"",chinese,day:messageDay(text),latestOnly:latestMessageOnly(text)},undefined,chinese,customer,undefined,lang);
   }
   const open={text,chinese,overview:false,status:false,whatsAppOnly:true,target:undefined};
   return customerLookup(scope,undefined,open,chinese,customer,kind,lang);

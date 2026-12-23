@@ -60,6 +60,7 @@ export function standaloneName(text?:string) {
 export function followUp(text:string|null|undefined) {
   if (!text || text.length>180) return;
   const query=text.trim().replace(/[。！!？?.]+$/u,"").replace(/^(?:please |can you |could you |請|请|麻煩|麻烦)?(?:幫我|帮我)?\s*/iu,"");
+  if (/^(?:(?:what (?:was|is) |show (?:me )?)?(?:his|her|their) (?:last|latest) message|(?:show (?:me )?)?(?:the )?(?:last|latest) message from (?:him|her|them)|[佢他她](?:的|嘅)?最[後后]一[條条](?:訊息|消息|信息|讯息)(?:係咩|是什麼|是什么)?)$/iu.test(query)) return "messages";
   if (/^(?:what (?:did|has|have) (?:he|she|they) (?:recently )?(?:send|sent|say|said|write|written|text|tell|message)(?: (?:to )?(?:me|us))?(?: recently| last| yesterday| today)?|(?:show (?:me )?)?(?:recent |latest )?messages from (?:him|her|them)|[他她佢](?:今日|今天|昨天|昨日|尋日|噚日|最近|上次)?(?:給我|给我|俾我)?(?:發|发|講|讲|傳|传|說|说|send)(?:了|咗)?(?:什麼|什么|咩|乜嘢)(?:消息|訊息|信息|嘢)?(?:給我|给我|俾我)?(?:呀|呢)?)$/iu.test(query)) return "messages";
   if (/^(?:(?:draft|write|prepare) (?:me )?(?:a |the )?(?:follow[- ]?up(?: message| reply)?|reply|response)(?: (?:to|for) (?:him|her|them))?|(?:起草|寫|写|草擬|草拟)(?:一[條条個个封])?(?:跟[進进])?(?:訊息|消息|回覆|回复)|(?:回覆|回复|覆)[他她佢])$/iu.test(query)) return "draft";
   if (/^(?:(?:any |show (?:me )?)?(?:related |relevant |his |her |their )?(?:documents|files)|(?:有冇|有沒有|有没有)?(?:相關|相关)(?:文件|文檔|文档)(?:嗎|吗)?)$/iu.test(query)) return "documents";

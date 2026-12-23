@@ -44,7 +44,7 @@ function buildPrompt(body: unknown): ChatMessage[] | null {
   let remaining = Math.floor(config.agent.contextWindowTokens * 0.85) - estimatePromptTokens([system,current]);
   if (remaining < 0) return null;
   for (const turn of history.slice().reverse()) {
-    if (privateRequest(turn.text) || followUp(turn.text)) continue;
+    if (privateRequest(turn.text) || followUp(turn.text) || /^.{0,64} …\d{4} · HKT\n/u.test(turn.reply)) continue;
     const user: ChatMessage = {role:"user", content:redactSensitive(turn.text)};
     const assistant: ChatMessage = {role:"assistant", content:redactSensitive(turn.reply)};
     remaining -= estimateMessageTokens(user) + estimateMessageTokens(assistant);

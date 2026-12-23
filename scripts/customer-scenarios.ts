@@ -20,7 +20,7 @@ export function* customerScenarios() {
       const messages = [
         "what did "+name+" send me recently", "What did "+name+" say?", "Latest messages from "+name,
         "Show me the last message from "+name, "What was "+name+"'s last message?",
-        name+"发了什么消息给我",name+"最近讲了什么？", name+"最近講咗咩？",name+"上次講咗咩？"
+        name+"最後一條訊息係咩？",name+"最后一条消息是什么？",name+"发了什么消息给我",name+"最近讲了什么？", name+"最近講咗咩？",name+"上次講咗咩？"
       ];
       for (const kind of ["overview","status","messages"] as const) {
         for (const text of ({overview,status,messages})[kind]) yield {person,kind,text};
