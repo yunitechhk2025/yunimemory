@@ -61,6 +61,9 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
   const criteria:Filter[]=[...goal.within??[],goal.filter];
   if(report==="followup") criteria.push("waiting");
   const args:unknown[]=[config.archiveId,start,end,previous,criteria,report,goal.count?0:limit,goal.offset??0,!!expert,goal.afterMessage];
+  const nextReply=report==="response" ?
+    "min(sent_at) FILTER(WHERE NOT incoming) OVER(PARTITION BY id ORDER BY sent_at,message_id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)" :
+    "NULL::timestamptz";
   const {rows:[row]}=await pool.query(`
     WITH gate AS (SELECT ${permission(scope,args)} AS ok),
     base AS (
@@ -70,7 +73,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
         AND contact_wa_id ~ '^[1-9][0-9]{5,14}$' AND sent_at<=now()
     ), events AS (
       SELECT *, day BETWEEN coalesce($2::date,'-infinity') AND coalesce($3::date,'infinity') AS inside,
-        min(sent_at) FILTER(WHERE NOT incoming) OVER(PARTITION BY id ORDER BY sent_at,message_id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS following
+        ${nextReply} AS following
       FROM base
     ), measured AS (
       SELECT id,max(name) AS name,count(*) FILTER(WHERE inside)::int AS n,
@@ -110,7 +113,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     const ref="{C"+(i+1)+"}";
     names.set(ref,label(e.name,e.id));
     return {ref,messages:e.n,activeDays:e.days,last:e.last,incoming:e.received,waiting:e.waiting,
-      previousMessages:e.prev,meanMinutesToNextStaffMessage:e.reply_minutes,
+      previousMessages:e.prev,...(report==="response" && {meanMinutesToNextStaffMessage:e.reply_minutes}),
       samples:e.samples?.map(x=>({...x,body:safe(x.body).slice(0,160)}))};
   });
   const facts={source:"Synced team WhatsApp, Hong Kong dates",report,period,criteria,latest:row.latest,

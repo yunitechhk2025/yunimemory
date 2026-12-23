@@ -1,3 +1,4 @@
+import {elapsed,failure,StageError} from "../diagnostics.ts";
 import { rememberDelivered } from "./follow-up.ts";
 import { activeRevision } from "../customer/store.ts";
 import { currentWikiVersions } from "../boss-wiki.ts";
@@ -46,13 +47,18 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
   if (!run) {
     await pool.query(
       `UPDATE agent_runs SET status = 'skipped', delivery_state = 'skipped', finished_at = now(),
+         stage_timings=stage_timings || jsonb_build_object('stage','delivery','ms',0,'reason',
+           CASE WHEN delivery_deadline<=clock_timestamp() THEN 'window' ELSE 'access' END),
          error = 'Reply authorization or service window expired'
        WHERE id = $1 AND status = 'running' AND delivery_state = 'ready'`, [id]);
     return;
   }
+  const start=performance.now();
+  let confirmed=false;
   try {
     const sent = await send(channel, run.delivery_recipient, privateReply?.text ?? run.output);
-    if (!sent.waMessageId) throw new Error("Missing WhatsApp message ID");
+    if (!sent.waMessageId) throw new StageError("not_confirmed","Missing WhatsApp message ID");
+    confirmed=true;
     await pool.query(
       `WITH saved AS (
          INSERT INTO messages (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
@@ -62,17 +68,21 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
        )
        UPDATE agent_runs SET status = CASE WHEN error IS NULL THEN 'replied' ELSE 'failed' END,
          delivery_state = 'sent', reply_message_id = saved.id, finished_at = now(),
+         stage_timings=stage_timings || $7::jsonb,
          latency_ms = (extract(epoch FROM now() - created_at) * 1000)::int
        FROM saved WHERE agent_runs.id = $1`,
-      [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(privateReply ? {} : sent.request), memory ? "memory-api" : wiki ? "wiki-api" : archive ? "archive-api" : run.delivery_source],
+      [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(privateReply ? {} : sent.request), memory ? "memory-api" : wiki ? "wiki-api" : archive ? "archive-api" : run.delivery_source,
+        JSON.stringify({stage:"delivery",ms:elapsed(start)})],
     );
     const focus=archive?.customer ?? archive?.clarification ?? archive?.activity;
     if (archive && focus) rememberDelivered(run.conversation_id,run.delivery_recipient,archive.grant,run.trigger_message_id,sent.waMessageId,focus);
-  } catch {
+  } catch (err) {
     await pool.query(
       `UPDATE agent_runs SET status = 'failed', delivery_state = 'unknown', finished_at = now(),
+         stage_timings=stage_timings || $2::jsonb,latency_ms=round(extract(epoch FROM now()-created_at)*1000)::int,
          error = 'WhatsApp delivery unconfirmed. Check before retrying.'
-       WHERE id = $1 AND delivery_state = 'sending'`, [id]);
+       WHERE id = $1 AND delivery_state = 'sending'`, [id,JSON.stringify({stage:confirmed?"receipt":"delivery",
+        ms:elapsed(start),reason:confirmed?"storage":failure(err),http:err instanceof StageError?err.http:undefined})]);
     console.error(`Agent run ${id} delivery unconfirmed`);
   }
 }

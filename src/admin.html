@@ -581,7 +581,7 @@
   <section class="view" id="runs">
     <div class="tablewrap">
       <table>
-        <thead><tr><th>ID</th><th>Created</th><th>Contact</th><th>Status</th><th>Model</th><th>Latency</th><th>Output / error</th></tr></thead>
+        <thead><tr><th>ID</th><th>Created</th><th>Contact</th><th>Status</th><th>Model</th><th>Total time</th><th>Processing stages</th><th>Output / error</th></tr></thead>
         <tbody id="runRows"></tbody>
       </table>
     </div>
@@ -1249,6 +1249,25 @@ async function loadUsage() {
   );
 }
 
+function runTime(ms) {
+  if(ms==null) return "—";
+  return ms>=1000?(ms/1000).toFixed(1)+" s":ms+" ms";
+}
+
+function runDetails(run) {
+  const events=run.stages || [];
+  if(!events.length) return "No stage records";
+  const issue=events.findLast(event=>event.reason);
+  const slow=events.reduce((a,b)=>b.ms>a.ms?b:a);
+  const label=e=>e.stage+" · "+(e.reason?e.reason.replaceAll("_"," ")+" · ":"")+
+      (e.http?"HTTP "+e.http+" · ":"")+runTime(e.ms);
+  return el("details",{},
+    el("summary",{class:run.status==="failed"?"fail":"link"},
+      issue?(run.status==="replied"?"Review · ":"")+label(issue):label(slow)),
+    el("p",{class:"sub"},"Includes retries and nested steps. Times may overlap."),
+    ...events.map(e=>el("div",{class:e.reason?"fail":"sub"},label(e),e.attempt?" · attempt "+e.attempt:"")));
+}
+
 async function loadRuns() {
   const rows = await api("agent-runs");
   const numbers = new Intl.NumberFormat();
@@ -1259,7 +1278,9 @@ async function loadRuns() {
     el("td", {}, el("span", { class: r.status === "replied" ? "ok" : r.status === "failed" ? "fail" : "pending" },
       r.delivery_state ? r.status + " · " + r.delivery_state : r.status)),
     el("td", {}, r.model || "—"),
-    el("td", {}, r.latency_ms != null ? r.latency_ms + " ms" : "—"),
+    el("td", {}, runTime(r.total_ms),el("div",{class:"sub"},"Before AI · "+runTime(r.wait_ms)),
+      el("div",{class:"sub"},"Processing · "+runTime(r.latency_ms))),
+    el("td", {class:"wrap"},runDetails(r)),
     el("td", { class: "wrap" },
       r.error ? el("div", { class: "fail" }, r.error) : null,
       r.output || "",
@@ -1278,7 +1299,7 @@ async function loadRuns() {
       r.input ? el("details", {}, el("summary", {}, "prompt (" + r.input.length + " messages)"),
         r.input.map((p) => el("pre", {}, p.role + ":\n" + p.content))) : null),
   )));
-  if (!rows.length) document.getElementById("runRows").replaceChildren(el("tr", {}, el("td", { colspan: 7, class: "empty" }, "No agent runs")));
+  if (!rows.length) document.getElementById("runRows").replaceChildren(el("tr", {}, el("td", { colspan: 8, class: "empty" }, "No agent runs")));
 }
 
 let briefReady = false;

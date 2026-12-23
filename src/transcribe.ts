@@ -1,3 +1,4 @@
+import {failure,measure,StageError} from "./diagnostics.ts";
 import { numberASession } from "./number-a.ts";
 // Speech-to-text target. An enabled Gemini route is used first. A row in
 // transcribe_config (or env TRANSCRIBE_*) is the Whisper-compatible fallback.
@@ -47,29 +48,28 @@ export async function transcribeAudio(input: {
   mime: string | null;
   filename: string;
 }): Promise<{ text: string; model: string; language: string | null; usage: ModelUsage }> {
-  const whisper = await activeTranscribe();
-  const gemini = await enabledGeminiModel();
-  if (!gemini && !whisper) throw new Error("Transcription is not configured");
+  const [whisper,gemini]=await Promise.all([activeTranscribe(),enabledGeminiModel()]);
+  if (!gemini && !whisper) throw new StageError("unavailable","Transcription is not configured");
 
   let geminiError: string | null = null;
   if (gemini) {
     try {
-      const prepared = await audioForGemini(input.data, input.mime);
-      const result = await transcribeWithGemini(prepared.data, prepared.format);
+      const prepared = await measure("conversion",()=>audioForGemini(input.data,input.mime));
+      const result = await measure("speech",()=>transcribeWithGemini(prepared.data,prepared.format));
       return { text: redactSensitive(result.text), model: result.model, language: null, usage: result.usage };
     } catch (err) {
       geminiError = (err instanceof Error ? err.message : String(err)).slice(0, 300);
-      console.error(`Gemini transcription failed: ${geminiError}`);
-      if (!whisper) throw new Error(geminiError);
+      console.error("Gemini transcription failed",failure(err));
+      if (!whisper) throw new StageError(failure(err),geminiError);
     }
   }
 
   if (!whisper) throw new Error(geminiError ?? "Transcription is not configured");
   try {
-    return await whisperTranscribe(whisper, input);
+    return await measure("speech",()=>whisperTranscribe(whisper,input));
   } catch (err) {
     const message = redact(err instanceof Error ? err.message : String(err), whisper.apiKey).slice(0, 300);
-    throw new Error(geminiError ? `${geminiError} | ${message}` : message);
+    throw new StageError(failure(err),geminiError ? `${geminiError} | ${message}` : message);
   }
 }
 
@@ -297,18 +297,18 @@ async function whisperTranscribe(target: TranscribeTarget, input: {
 }): Promise<{ text: string; model: string; language: string | null; usage: ModelUsage }> {
   // verbose_json includes duration, which is what Whisper bills. Fall back when the server rejects that format.
   let res = await whisperRequest(target, input, "verbose_json");
-  if (!res.ok) {
-    await res.text().catch(() => "");
+  if ([400,415,422].includes(res.status)) {
+    await res.body?.cancel();
     res = await whisperRequest(target, input, "json");
   }
   if (!res.ok) {
     await res.body?.cancel();
-    throw new Error(`Transcription failed with HTTP ${res.status}`);
+    throw new StageError("provider",`Transcription failed with HTTP ${res.status}`,res.status);
   }
   const result = (await res.json()) as { text?: string; language?: string };
   const usage = readModelUsage(result);
   await recordModelUsage({ kind: "transcription", model: target.model, usage });
   const text = result.text?.trim();
-  if (!text) throw new Error("Transcription response had no text");
+  if (!text) throw new StageError("incomplete","Transcription response had no text");
   return { text: redactSensitive(text), model: target.model, language: result.language ?? null, usage };
 }

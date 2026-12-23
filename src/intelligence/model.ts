@@ -1,3 +1,4 @@
+import {StageError,type Stage} from "../diagnostics.ts";
 import {AsyncLocalStorage} from "node:async_hooks";
 import { privatePlan } from "../llm.ts";
 import { systemKnowledge } from "../conversation/system-knowledge.ts";
@@ -8,7 +9,7 @@ import { hongKongNow, addDays, nextMonday } from "../hk-time.ts";
 import { isSimplified,languages, type Language } from "../language.ts";
 import type { CustomerFocus } from "../conversation/follow-up.ts";
 
-export type ModelTrace={model?:string;feedbackRoute?:string;team?:string[];personalized?:boolean};
+export type ModelTrace={route?:string;model?:string;feedbackRoute?:string;team?:string[];personalized?:boolean};
 export const trace=new AsyncLocalStorage<ModelTrace>();
 export type Authorize = () => Promise<boolean>;
 export type Json = Record<string,unknown>;
@@ -29,10 +30,10 @@ export type Plan = {
   quote?:string; id?:string; minute?:number; weekday?:number; event?:boolean; write:boolean;
 };
 
-export async function decide<T>(role:string,instructions:string,facts:unknown,authorize:Authorize,
+export async function decide<T>(role:Stage,instructions:string,facts:unknown,authorize:Authorize,
   validate:(value:unknown)=>T|undefined,attempts=2):Promise<T> {
   for(let i=0;i<attempts;i++) {
-    if(!await authorize()) throw Error("Access changed");
+    if(!await authorize()) throw new StageError("access","Access changed");
     let accepted:T|undefined;
     await privatePlan([
       {role:"system",content:"Yuni role "+role+". "+instructions+
@@ -45,8 +46,8 @@ export async function decide<T>(role:string,instructions:string,facts:unknown,au
       const turn=trace.getStore();
       if(turn && role==="writer") Object.assign(turn,{model,feedbackRoute});
       return true;
-    });
-    if(!await authorize()) throw Error("Access changed");
+    },role,i+1);
+    if(!await authorize()) throw new StageError("access","Access changed");
     if(accepted!==undefined) return accepted;
   }
   throw Error("No verified model result for "+role);
@@ -95,7 +96,7 @@ export function decode(v:unknown,text:string,today:string):Plan|undefined {
 
 const planInstructions = [
   "Understand the full user objective semantically, including spoken Mandarin, Cantonese, English and mixed transcripts. Do not answer yet.",
-  'Schema {"action":"...","language":"simplified|traditional|cantonese|mandarin|english"} plus relevant optional fields only. Omit unused keys, no nulls.',
+  'Schema {"action":"...","language":"simplified|traditional|cantonese|mandarin|english"} plus relevant optional fields only. Omit unused keys and default values. No nulls or explanation.',
   "Choose output language by explicit one-turn instruction then active preferences then user's language. Default Mandarin to simplified.",
   "chat for ordinary conversation, planning, writing, greetings. clarify only when genuinely necessary. capability for what you can do, how business lines work and their corrections. Number A is a business archive, never a person. explain only for actual questions about your previous wording or error.",
   "customers for cross-contact WhatsApp or business activity, counts (including spoken typos), analysis or comparisons. A question asking which ONE customer ranks highest is cross-contact even with conversational prefixes. No contact name required.",
@@ -138,20 +139,21 @@ export async function writeAnswer(input:Draft,authorize:Authorize,verify=false,r
   for(let i=0;i<2;i++){
     const answer=await decide("writer",executiveRole+" "+systemKnowledge+
       ' You alone write the entire visible response. Return {"answer":"..."}. Respect the supplied language and the verified outcome. No internal labels, raw IDs except user-manageable rule or schedule IDs, or implementation details. '+
-      "Use ordinary language, short paragraphs. For a system capability question give at most two short sentences. Never repeat internal channel names. No fixed report layout. Preserve evidence, uncertainty, dates, counts, direction and citations. Use required reference tokens literally, they are replaced after validation. Never name an unlisted person. Use the supplied data only. Clarify a person only for an unresolved individual, never for a group. No claims of success without a receipt.",
+      "Answer first. For counts, lists and message frequency, use at most three short sentences unless details are requested. Omit generic offers. Keep all required tokens. Use short paragraphs. For a system capability question give at most two short sentences. Never repeat internal channel names. No fixed report layout. Preserve evidence, uncertainty, dates, counts, direction and citations. Use required reference tokens literally, they are replaced after validation. Never name an unlisted person. Use the supplied data only. Clarify a person only for an unresolved individual, never for a group. No claims of success without a receipt.",
       {...input,required,issue},authorize,v=>{
         if(!record(v) || typeof v.answer!=="string" || Object.keys(v).length!==1) return;
         const clean=plainWhatsApp(redactSensitive(v.answer.trim()),isSimplified(input.language)).trim();
-        if(!clean || clean.length>4096 || !includesFacts(clean,required)) return;
+        if(!clean || clean.length>4096) return;
+        if(!includesFacts(clean,required)) throw new StageError("missing_facts","Required evidence missing");
         return clean;
       });
     if(!verify) return answer;
     const verdict=await decide("verifier",systemKnowledge+
       " The product names used in questions must be expressed as everyday descriptions in replies. For capability questions reject any request for a customer identity or confusion between the archive and an individual. "+
-      'Check the proposed reply independently against the task, facts, language and action receipts. Return {"valid":true} or {"valid":false,"issue":"brief correction"}. Reject reversed rankings, invented identities or numbers, false denial of access, omitted key answer, incorrect scopes, promises or unsupported outcomes. Distinguish suggested priorities from actual revenue. Do not require extra facts or a fixed wording.',
+      'Check the proposed reply independently against the task, facts, language and action receipts. Return {"valid":true} or {"valid":false,"issue":"one short correction"}. Reject reversed rankings, invented identities or numbers, false denial of access, omitted key answer, incorrect scopes, promises or unsupported outcomes. Distinguish suggested priorities from actual revenue. Do not require extra facts or a fixed wording.',
       {...input,answer},authorize,v=>record(v) && typeof v.valid==="boolean"?v:undefined);
     if(verdict.valid) return answer;
     issue=typeof verdict.issue==="string"?verdict.issue.slice(0,240):"Recheck evidence";
   }
-  throw Error("Unverified answer");
+  throw new StageError("rejected","Unverified answer");
 }

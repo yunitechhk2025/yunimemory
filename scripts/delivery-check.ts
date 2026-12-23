@@ -80,9 +80,13 @@ try {
   await resumePrepared(send);
   assert.deepEqual(sends, [boss + "/private", customer + "/timeout", customer + "/normal"]);
   const { rows } = await pool.query(
-    "SELECT delivery_state FROM agent_runs WHERE conversation_id IN ($1,$2) ORDER BY id", [a, b]);
+    "SELECT delivery_state,stage_timings FROM agent_runs WHERE conversation_id IN ($1,$2) ORDER BY id", [a, b]);
   assert.deepEqual(rows.map(row => row.delivery_state),
     ["sent", "skipped", "skipped", "skipped", "unknown", "skipped", "skipped", "sending", null, "sent"]);
+  assert.equal(rows[4].stage_timings.at(-1).stage,"delivery");
+  assert.ok(rows[4].stage_timings.at(-1).reason);
+  assert.equal(rows[5].stage_timings.at(-1).reason,"window");
+  assert.equal(rows[6].stage_timings.at(-1).reason,"access");
   for (const change of ["revoke", "regrant", "restart", "remove"]) {
     const grant = randomUUID();
     await pool.query("UPDATE boss_numbers SET archive_grant=$2 WHERE wa_id=$1",[boss,grant]);

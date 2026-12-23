@@ -1,3 +1,4 @@
+import {failure,mark,measure,StageError,type Stage} from "./diagnostics.ts";
 import type {Language} from "./language.ts";
 // Tries configured models in priority order. The env LLM_* model joins that order
 // via app_settings.llm_env_priority (default 1000, so it stays last until dragged).
@@ -154,7 +155,10 @@ export async function completeChat(
   privacy?: {authorize?: () => Promise<boolean>},
 ): Promise<{ text: string; model: string; feedbackRoute: string; messages: ChatMessage[]; usage: ModelUsage; executionError?: string }> {
   const routes = await enabledRoutes();
-  if (routes.length === 0) throw new Error("No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
+  if (routes.length === 0) {
+    mark("chat",performance.now(),"missing_model");
+    throw new StageError("missing_model","No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
+  }
   const errors: string[] = [];
   // Give every route a chance to read the picture before replying from text alone.
   const inputs = textFallback ? [messages, textFallback] : [messages];
@@ -173,11 +177,11 @@ export async function completeChat(
     if (privacy?.authorize && (activeTools || !await privacy.authorize())) throw new Error("Private wiki access expired");
     try {
       if (!activeTools) {
-        const one = await callOne(route, input);
+        const one = await measure("chat",()=>callOne(route,input));
         return { text: one.text, feedbackRoute: routeKey(route), model: route.model, messages: input, usage: one.usage };
       }
       const exchange = [...input];
-      const ran = await runWithTools(route, exchange, activeTools, deadline, contextWindowTokens);
+      const ran = await measure("workspace",()=>runWithTools(route, exchange, activeTools, deadline, contextWindowTokens));
       return { ...ran, feedbackRoute: routeKey(route), model: route.model, messages: exchange };
     } catch (err) {
       const reason = privacy ? "Private chat request failed" : err instanceof Error ? err.message : String(err);
@@ -336,13 +340,13 @@ export async function transcribeWithGemini(
   });
   if (!res.ok) {
     await res.body?.cancel();
-    throw new Error(`Gemini transcription failed with HTTP ${res.status}`);
+    throw new StageError("provider",`Gemini transcription failed with HTTP ${res.status}`,res.status);
   }
   const result = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
   const usage = readModelUsage(result);
   await recordModelUsage({ kind: "transcription", model: route.model, usage });
   const text = messageText(result.choices?.[0]?.message?.content);
-  if (!text) throw new Error("Transcription response had no text");
+  if (!text) throw new StageError("incomplete","Transcription response had no text");
   return { text, model: route.model, usage };
 }
 
@@ -397,7 +401,7 @@ export async function officialGeminiApiKey(preferredModel: string): Promise<stri
 async function callOne(route: Route, messages: ChatMessage[]): Promise<{ text: string; usage: ModelUsage }> {
   const turn = await request(route, messages);
   const content = messageText(turn.message.content);
-  if (!content) throw new Error("response had no content");
+  if (!content) throw new StageError("incomplete","response had no content");
   return { text: content, usage: turn.usage };
 }
 
@@ -450,7 +454,7 @@ async function runWithTools(
     }
     if (!calls.length) {
       const text = execution.finish(messageText(turn.message.content));
-      if (!text) throw new Error("response had no content");
+      if (!text) throw new StageError("incomplete","response had no content");
       return { text, usage };
     }
     exchange.push(turn.message);
@@ -509,13 +513,13 @@ async function request(
   });
   if (!res.ok) {
     await res.body?.cancel();
-    throw new Error(`Chat request failed with HTTP ${res.status}`);
+    throw new StageError("provider",`Chat request failed with HTTP ${res.status}`,res.status);
   }
   const result = (await res.json()) as { choices?: { message?: ChatMessage; finish_reason?: string }[] };
   const usage = readModelUsage(result);
   await recordModelUsage({ kind: "chat", model: route.model, usage });
   const message = result.choices?.[0]?.message;
-  if (!message) throw new Error("response had no message");
+  if (!message) throw new StageError("incomplete","response had no message");
   return { message: { ...message, role: "assistant" }, usage, finishReason: result.choices?.[0]?.finish_reason };
 }
 
@@ -543,24 +547,44 @@ export async function describeWikiPhoto(image:ImagePart, allowed:()=>Promise<boo
 }
 
 export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<boolean>,limit=1024,
-  accept?:(value:unknown,model:string,key:string)=>boolean) {
+  accept?:(value:unknown,model:string,key:string)=>boolean,stage:Stage="planner",attempt=1) {
+  const begin=performance.now();
   const routes=await enabledRoutes();
+  if(!routes.length) mark(stage,begin,"missing_model",attempt);
   const deadline=performance.now()+15000;
   for(const [index,route] of routes.entries()){
-    const remaining=deadline-performance.now();
+    const start=performance.now();
+    const remaining=deadline-start;
     if(remaining<=0) return;
     const signal=AbortSignal.timeout(Math.ceil(remaining/Math.min(routes.length-index,2)));
-    if(signal.aborted || !await authorized()) return;
+    if(!await authorized()) {
+      mark(stage,start,"access",attempt);
+      return;
+    }
     try {
       const {message,finishReason}=await request(route,messages,undefined,undefined,signal,2048);
-      if(message.tool_calls?.length || (finishReason && finishReason!=="stop")) continue;
+      if(message.tool_calls?.length || (finishReason && finishReason!=="stop")){
+        mark(stage,start,"incomplete",attempt);
+        continue;
+      }
       const content=messageText(message.content).trim();
-      if(content.length>limit) continue;
+      if(!content || content.length>limit){
+        mark(stage,start,"invalid_reply",attempt);
+        continue;
+      }
       const plan:unknown=JSON.parse(content.replace(/^```(?:json)?\s*([\s\S]*)\s*```$/iu,"$1"));
-      if(!await authorized()) return;
-      if(!accept || accept(plan,route.model,routeKey(route))) return plan;
-    } catch {
-      continue;
+      if(!await authorized()){
+        mark(stage,start,"access",attempt);
+        return;
+      }
+      if(accept && !accept(plan,route.model,routeKey(route))){
+        mark(stage,start,"invalid_schema",attempt);
+        continue;
+      }
+      mark(stage,start,stage==="verifier" && (plan as {valid?:boolean})?.valid===false?"rejected":undefined,attempt);
+      return plan;
+    } catch (err) {
+      mark(stage,start,signal.aborted?"timeout":failure(err),attempt,err instanceof StageError?err.http:undefined);
     }
   }
 }

@@ -1,3 +1,4 @@
+import { StageError } from "../diagnostics.ts";
 // Calls to the WhatsApp Cloud API (Graph API).
 import { config, type ChannelConfig } from "../config.ts";
 
@@ -12,13 +13,13 @@ export async function downloadMedia(
 
   // Step 1: media ID -> short-lived download URL.
   const metaRes = await fetch(`${config.graphUrl}/${encodeURIComponent(waMediaId)}`, { headers, signal });
-  if (!metaRes.ok) throw new Error(`Media lookup failed: ${metaRes.status}`);
+  if (!metaRes.ok) throw new StageError("provider",`Media lookup failed: ${metaRes.status}`,metaRes.status);
   const meta = (await metaRes.json()) as { url?: string; mime_type?: string };
   if (!meta.url) throw new Error("Media lookup returned no url");
 
   // Step 2: download the file itself (also needs the token).
   const fileRes = await fetch(meta.url, { headers, signal });
-  if (!fileRes.ok) throw new Error(`Media download failed: ${fileRes.status}`);
+  if (!fileRes.ok) throw new StageError("provider",`Media download failed: ${fileRes.status}`,fileRes.status);
   const mimeType = meta.mime_type ?? null;
   return { data: await readLimitedMedia(fileRes, maxBytes), mimeType };
 }
@@ -115,6 +116,6 @@ async function post(channel: ChannelConfig, request: object, signal?: AbortSigna
     body: JSON.stringify(request),
     signal,
   });
-  if (!res.ok) throw new Error(`Send failed: ${res.status}`);
+  if (!res.ok) throw new StageError("provider",`Send failed: ${res.status}`,res.status);
   return res.json();
 }

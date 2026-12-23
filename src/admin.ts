@@ -1,3 +1,4 @@
+import {safeTimings} from "./diagnostics.ts";
 import {memory} from "./admin/memory.ts";
 import { agentChat } from "./admin/agent-chat.ts";
 import { router as bossWiki } from "./admin/boss-wiki.ts";
@@ -142,19 +143,34 @@ export function createAdminRouter(wakeWorker: () => void, chat=agentChat) {
   });
 
   admin.get("/api/agent-runs", async (req, res) => {
-    const { rows } = await pool.query<{ input: unknown }>(
+    const { rows } = await pool.query<{input:unknown;stages:unknown}>(
       `SELECT r.id, r.conversation_id, r.status, r.delivery_state, r.model, CASE WHEN r.delivery_source='boss-api' THEN NULL ELSE r.input END AS input, r.output, r.error, r.latency_ms,
               r.created_at, r.finished_at, c.wa_id, c.profile_name, r.context_usage,
-              r.input_tokens, r.output_tokens
+              r.input_tokens, r.output_tokens,
+              greatest(0,round(extract(epoch FROM r.created_at-batch.received)*1000))::float8 AS wait_ms,
+              round(extract(epoch FROM r.finished_at-batch.received)*1000)::float8 AS total_ms,
+              coalesce(batch.media,'[]'::jsonb) || r.stage_timings AS stages
        FROM agent_runs r
        JOIN conversations cv ON cv.id = r.conversation_id
        JOIN contacts c ON c.id = cv.contact_id
+       LEFT JOIN LATERAL (
+         SELECT min(m.created_at) AS received,
+           jsonb_agg(t.item ORDER BY m.id,t.ordinality) FILTER (WHERE t.item IS NOT NULL) AS media
+         FROM messages m
+         LEFT JOIN media md ON md.message_id=m.id
+         LEFT JOIN LATERAL jsonb_array_elements(md.stage_timings) WITH ORDINALITY t(item,ordinality) ON true
+         WHERE m.conversation_id=cv.id AND m.direction='inbound' AND m.id<=r.trigger_message_id
+           AND m.id>COALESCE((SELECT max(prev.trigger_message_id) FROM agent_runs prev
+             WHERE prev.conversation_id=cv.id AND prev.trigger_message_id<r.trigger_message_id),0)
+       ) batch ON true
+       WHERE cv.channel='agent' AND cv.business_phone_number_id=$2
        ORDER BY r.id DESC
        LIMIT $1`,
-      [limit(req.query.limit, 100, 500)],
+      [limit(req.query.limit,100,500),config.channels.agent?.phoneNumberId],
     );
     // Older diagnostics recorded the full tool transcript without reliable tool names.
     for (const row of rows) {
+      row.stages=safeTimings(row.stages);
       if (
         Array.isArray(row.input) &&
         row.input.some((message) => message?.role === "tool") &&

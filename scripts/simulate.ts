@@ -13,6 +13,9 @@ let base = `http://localhost:${process.env.PORT || 3000}`;
 const sent: { phoneId: string; body: any }[] = [];
 const pictureBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==", "base64");
 const voiceRequests: string[] = [];
+let slowStarted=false;
+let releaseSlow:()=>void;
+const slowGate=new Promise<void>(resolve=>{releaseSlow=resolve});
 const pictureCaption = "这张图片里面有什么？";
 const card = "4111 1111 1111 1111";
 const hkid = "A123456(3)";
@@ -70,11 +73,20 @@ const mock = createServer(async (req, res) => {
       { type: "model_output", content: [{ type: "text", text: videoAnswer }] },
     ] }));
   } else if (url.endsWith("/audio/transcriptions")) {
-    voiceRequests.push(await readBody(req));
-    res.end(JSON.stringify({ text: voiceRequests.at(-1)?.includes("system-correction")
+    const recording=await readBody(req);
+    voiceRequests.push(recording);
+    if(recording.includes("retry-voice") && voiceRequests.filter(r=>r.includes("retry-voice")).length===1){
+      res.writeHead(429).end("PRIVATE_CANARY");
+      return;
+    }
+    if(recording.includes("held-voice")){
+      slowStarted=true;
+      await slowGate;
+    }
+    res.end(JSON.stringify({ text: recording.includes("system-correction")
       ? "你唔知number A係邊個？\nnumber A就係，呃，綁定咗一個WhatsApp Business。SystemVoiceCanary 我哋將對話上傳到雲端，由你搵資料覆我。"
-      : voiceRequests.at(-1)?.includes("requirements-question")
-      ? "幫我總結下 +" + humanCustomer + " 嘅要求呀。" : voiceRequests.at(-1)?.includes("archive-question")
+      : recording.includes("requirements-question")
+      ? "幫我總結下 +" + humanCustomer + " 嘅要求呀。" : recording.includes("archive-question")
       ? "你可唔可以睇到 Number A 嘅客戶資料？" : "Voice test CVV is 123" }));
   } else if (url.endsWith("/chat/completions")) {
     const json = await readBody(req);
@@ -141,7 +153,7 @@ const mock = createServer(async (req, res) => {
     if (url.startsWith("/download/")) {
       res.setHeader("content-type", mime);
       if (url.includes("MEDIA_VIDEO_OVERSIZE")) res.setHeader("content-length", 16 * 1024 * 1024 + 1);
-      res.end(txt ? Buffer.from("Sample fabric quantity 3 · "+card) : video ? videoBytes : image ? pictureBytes : Buffer.from(url.includes("MEDIA_SYSTEM") ? "OggS-system-correction" : url.includes("MEDIA_REQUIREMENTS") ?
+      res.end(txt ? Buffer.from("Sample fabric quantity 3 · "+card) : video ? videoBytes : image ? pictureBytes : Buffer.from(url.includes("MEDIA_RETRY") ? "OggS-retry-voice" : url.includes("MEDIA_HELD") ? "OggS-held-voice" : url.includes("MEDIA_SYSTEM") ? "OggS-system-correction" : url.includes("MEDIA_REQUIREMENTS") ?
         "OggS-local-test-requirements-question" : url.includes("MEDIA_ARCHIVE") ? "OggS-local-test-archive-question" : "OggS-local-test"));
     } else {
       res.end(JSON.stringify({ url: `${mockOrigin}/download/${url.split("/").at(-1)}`, mime_type: mime }));
@@ -389,13 +401,62 @@ try {
     assert.match(await sendMemoryText(bossNumber,"你记住了什么"),/用简体中文回答/);
     assert.doesNotMatch(await sendMemoryText(otherBoss,"你记住了什么"),/用简体中文回答/);
     const start=sent.length;
+    if(isolated){
+      await postWebhook({channel:"agent",payload:envelope(agentPhone,"85230000001","messages",{
+        messages:[{from:testCustomer,id:"wamid.held."+run,timestamp:String(Math.floor(Date.now()/1000)),
+          type:"audio",audio:{id:"MEDIA_HELD_"+run,mime_type:"audio/ogg",voice:true}}]})});
+      for(let i=0;i<100 && !slowStarted;i++) await new Promise(resolve=>setTimeout(resolve,50));
+      assert.ok(slowStarted);
+    }
     const inbound={channel:"agent" as const,payload:envelope(agentPhone,"85230000001","messages",{
       messages:[{from:bossNumber,id:"wamid.archive.voice."+run,timestamp:String(Math.floor(Date.now()/1000)),
         type:"audio",audio:{id:"MEDIA_ARCHIVE_"+run,mime_type:"audio/ogg",voice:true}}]})};
     await postWebhook(inbound);
     await postWebhook(inbound);
     const answers=()=>sent.slice(start).filter(item=>item.body.type==="text" && item.body.to===bossNumber);
-    for(let i=0;i<80 && !answers().length;i++) await new Promise(resolve=>setTimeout(resolve,250));
+    try {
+      for(let i=0;i<100 && !answers().length;i++) await new Promise(resolve=>setTimeout(resolve,50));
+      assert.equal(answers().length,1,"A slow voice request in another conversation must not block this reply");
+      assert.ok(!sent.slice(start).some(item=>item.body.type==="text" && item.body.to===testCustomer));
+    }finally{releaseSlow!()}
+    if(isolated){
+      const held=()=>sent.slice(start).filter(item=>item.body.type==="text" && item.body.to===testCustomer);
+      for(let i=0;i<100 && !held().length;i++) await new Promise(resolve=>setTimeout(resolve,50));
+      assert.equal(held().length,1);
+      assert.equal(voiceRequests.filter(body=>body.includes("held-voice")).length,1);
+      assert.equal(voiceRequests.filter(body=>body.includes("archive-question")).length,1);
+      const auth="Basic "+Buffer.from("fixture:"+process.env.ADMIN_PASSWORD).toString("base64");
+      const results=await fetch(base+"/admin/api/agent-runs",{headers:{Authorization:auth}});
+      assert.ok(results.ok);
+      const row=(await results.json()).find((r:any)=>r.wa_id===bossNumber);
+      const labels=row.stages.map((s:any)=>s.stage);
+      for(const name of ["download","speech","transcription","planner","writer","verifier","delivery"])
+        assert.ok(labels.includes(name),name+" missing from "+labels);
+      for(const stage of ["download","speech","transcription"])
+        assert.equal(labels.filter((name:string)=>name===stage).length,1);
+      assert.equal(row.status,"replied");
+      assert.ok(row.total_ms>=row.wait_ms && row.wait_ms>=0);
+      assert.doesNotMatch(JSON.stringify(row.stages),/MEDIA_|fixture|Voice test|85290000/);
+      console.log("Independent voice replies and single transcription per media passed. Fast turn while blocked (ms)",row.total_ms);
+      const mediaId="MEDIA_RETRY_"+run;
+      await postWebhook({channel:"agent",payload:envelope(agentPhone,"85230000001","messages",{
+        messages:[{from:testCustomer,id:"wamid.retry."+run,timestamp:String(Math.floor(Date.now()/1000)),
+          type:"audio",audio:{id:mediaId,mime_type:"audio/ogg",voice:true}}]})});
+      for(let i=0;i<100 && !voiceRequests.some(r=>r.includes("retry-voice"));i++)
+        await new Promise(resolve=>setTimeout(resolve,50));
+      await new Promise(resolve=>setTimeout(resolve,250));
+      assert.equal(voiceRequests.filter(r=>r.includes("retry-voice")).length,1,"Do not resubmit a rate-limited recording as JSON");
+      assert.equal(held().length,1,"Do not claim the turn before transcription finishes");
+      for(let i=0;i<250 && held().length<2;i++) await new Promise(resolve=>setTimeout(resolve,50));
+      assert.equal(held().length,2);
+      const {rows:[retry]}=await db.query("SELECT attempts,transcribe_attempts,transcribe_error,stage_timings FROM media WHERE wa_media_id=$1",[mediaId]);
+      assert.equal(retry.attempts,1);
+      assert.equal(retry.transcribe_attempts,1);
+      assert.equal(retry.transcribe_error,null);
+      assert.deepEqual(retry.stage_timings.filter((s:any)=>s.stage==="speech").map((s:any)=>s.http),[429,undefined]);
+      assert.doesNotMatch(JSON.stringify(retry),/PRIVATE_CANARY/);
+      console.log("Rate limit, stored voice retry and single delivery passed.");
+    }
     assert.deepEqual(answers().map(x=>x.body.text.body),["AI capability []"]);
     assert.equal((await db.query("SELECT id FROM messages WHERE wa_message_id=$1",["wamid.archive.voice."+run])).rowCount,1);
     console.log("Current production entry passed signed text, memory isolation, voice transcription, duplicate webhook, media and privacy checks.");
@@ -892,6 +953,7 @@ try {
   }
   console.log("Privacy simulation passed for webhook storage, screened media, duplicate delivery, and model requests.");
 } finally {
+  releaseSlow!();
   await db.end();
   await app?.close();
   mock.close();

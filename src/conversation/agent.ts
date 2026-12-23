@@ -1,3 +1,4 @@
+import {failure,mark,measure,StageError,timings,type Stage} from "../diagnostics.ts";
 import { identify,checkOwner } from "../intelligence/owner.ts";
 import { orchestrate,recentConversation,type Response } from "../intelligence/orchestrator.ts";
 import { trace,writeAnswer,type ModelTrace } from "../intelligence/model.ts";
@@ -113,39 +114,48 @@ async function answer(run: {
   }
   const runId = claim.rows[0].id;
   const started = Date.now();
+  const metrics:ModelTrace={};
+  let ownerSince:string|undefined;
+  let stage:Stage="authorize";
+  let stageStart=performance.now();
 
   try {
     if (started - run.lastInboundAt.getTime() > SERVICE_WINDOW_MS) {
       await pool.query(
-        `UPDATE agent_runs SET status = 'skipped', error = $2, finished_at = now() WHERE id = $1`,
+        `UPDATE agent_runs SET status = 'skipped', error = $2, finished_at = now(),
+          stage_timings='[{"stage":"authorize","ms":0,"reason":"window"}]'::jsonb WHERE id = $1`,
         [runId, "Outside the 24-hour customer service window"],
       );
       return;
     }
 
     keepTyping(run.waId,run.waMessageId,true);
-    const [owner,inbound]=await Promise.all([identify(runId,run),inboundTurn(run)]);
+    const [owner,inbound,{rows:[role]}]=await measure("authorize",()=>Promise.all([
+      identify(runId,run),inboundTurn(run),
+      pool.query("SELECT created_at::text AS epoch FROM boss_numbers WHERE wa_id=$1",[run.waId]),
+    ]));
+    ownerSince=role?.epoch;
     const text=redactSensitive(inbound.slice().reverse().map(row=>row.content).filter(Boolean).join("\n")).trim();
-    const {rows:[role]}=await pool.query("SELECT created_at::text AS epoch FROM boss_numbers WHERE wa_id=$1",[run.waId]);
     const isBoss=Boolean(role);
     let response:Response;
-    const metrics:ModelTrace={};
+    stage="prepare";
+    stageStart=performance.now();
     if(owner && owner.epoch===role?.epoch && text && inbound.every(row=>row.trusted)) {
       const demo=owner.mutable ? await demoCommand(run) : null;
       if(demo) {
         const body=await trace.run(metrics,()=>writeAnswer({question:text,language:"english",purpose:"Demo case receipt",facts:demo},checkOwner(owner),true));
         response={text:body,route:"demo",private:true};
       } else {
-        response=await trace.run(metrics,async()=>orchestrate(text,{owner,history:await recentConversation(owner)}));
+        response=await trace.run(metrics,async()=>orchestrate(text,{owner,history:await measure("history",()=>recentConversation(owner))}));
       }
-      if(!await checkOwner(owner)()) throw Error("Owner expired");
+      if(!await checkOwner(owner)()) throw new StageError("access","Owner expired");
     } else {
-      if(isBoss && inbound.every(row=>row.trusted) && text) throw Error("Role changed");
+      if(isBoss && inbound.every(row=>row.trusted) && text) throw new StageError("access","Role changed");
       const video=await findVideoInput(run,channel);
       const staff=!isBoss && (!video || await visualEnabled("video")) ?
         await humanChannelContext(run.conversationId,run.triggerMessageId,run.waId):null;
       if(video) {
-        const answer=await replyToVideo(video,channel,staff);
+        const answer=await measure("video",()=>replyToVideo(video,channel,staff));
         response={text:answer,private:false,route:"video"};
         metrics.model=VIDEO_MODEL;
       } else {
@@ -161,23 +171,28 @@ async function answer(run: {
         metrics.feedbackRoute=result.feedbackRoute;
       }
     }
+    stage="format";
+    stageStart=performance.now();
     const reply=redactSensitive(plainWhatsApp(response.text)).trim();
-    if(!reply || reply.length>WHATSAPP_TEXT_LIMIT) throw Error("Invalid message");
+    if(!reply || reply.length>WHATSAPP_TEXT_LIMIT) throw new StageError("invalid_reply","Invalid message");
     const e=response.evidence, focus=e?.scope;
     const archive:ArchiveResult|undefined=e && owner?.grant && config.archiveId ?
       {runId,grant:owner.grant,phone:config.archiveId,text:reply,analysis:e.analysis,
         ...(focus && ("kind" in focus?{activity:focus}:"phone" in focus?{customer:focus}:{clarification:focus}))}:undefined;
-    if(e && (!archive || !await e.authorize())) throw Error("Customer grant expired");
+    if(e && (!archive || !await e.authorize())) throw new StageError("access","Customer grant expired");
     const versions=response.versions;
     const memory=response.private && !archive && !versions ? owner?.epoch:undefined;
-    if(response.private && !memory && !archive && !versions) throw Error("Missing private scope");
+    if(response.private && !memory && !archive && !versions) throw new StageError("access","Missing private scope");
     const stored=archive?"[Number A private lookup]":versions?"[Private wiki answer]":memory?"[Private rule reply]":reply;
+    mark(stage,stageStart);
+    stage="prepare";
+    stageStart=performance.now();
     await pool.query(`UPDATE agent_runs SET ai_route=$2,ai_owner_since=$3,model=$4,output=$5,
       delivery_state='ready',delivery_recipient=$6,delivery_phone=$7,delivery_source=$8,delivery_deadline=$9,
-      archive_grant=$10,boss_wiki_versions=$11,rule_owner_since=$12,feedback_route=$13,team_defaults=$14,reply_personalized=$15
+      archive_grant=$10,boss_wiki_versions=$11,rule_owner_since=$12,feedback_route=$13,team_defaults=$14,reply_personalized=$15,stage_timings=$16::jsonb
       WHERE id=$1 AND status='running' AND delivery_state IS NULL`,[runId,response.route,role?.epoch,metrics.model,stored,run.waId,
       channel.phoneNumberId,isBoss?"boss-api":"api",new Date(run.lastInboundAt.getTime()+SERVICE_WINDOW_MS),
-      archive?.grant,versions,memory,metrics.feedbackRoute,metrics.team,metrics.personalized]);
+      archive?.grant,versions,memory,metrics.feedbackRoute,metrics.team,metrics.personalized,JSON.stringify(timings.getStore()??[])]);
     if(metrics.feedbackRoute && (response.route==="chat" || response.route==="correction" || !isBoss && response.route==="assistant") &&
       text && text.length<=2000 && inbound.length===1 && inbound[0].trusted && (!owner || owner.mutable)){
       await pool.query(`WITH active AS (
@@ -194,9 +209,13 @@ async function answer(run: {
     }
     await deliverPrepared(runId,undefined,archive ?? (versions ? {runId,versions,text:reply} :
       memory ? {runId,ownerSince:memory,text:reply}:undefined));
-  } catch {
-    await pool.query(`UPDATE agent_runs SET status='failed',finished_at=now(),error='No verified response'
-      WHERE id=$1 AND status='running' AND delivery_state IS NULL`,[runId]);
+  } catch (err) {
+    const reason=failure(err);
+    if(!timings.getStore()?.at(-1)?.reason || reason==="access")
+      mark(reason==="access"?"authorize":reason==="invalid_reply"?"format":stage,stageStart,reason);
+    await pool.query(`UPDATE agent_runs SET status='failed',finished_at=now(),error='No verified response',
+      latency_ms=round(extract(epoch FROM now()-created_at)*1000)::int,stage_timings=$2::jsonb,ai_route=$3,ai_owner_since=$4
+      WHERE id=$1 AND status='running' AND delivery_state IS NULL`,[runId,JSON.stringify(timings.getStore()??[]),metrics.route,ownerSince]);
   } finally {
     endTyping(run.waId);
   }
@@ -244,7 +263,7 @@ export async function replyToAgentConversations(onComplete?: () => void): Promis
     if (active.size >= maxReplies) break;
     if (active.has(row.conversation_id) || (row.boss && [...active.values()].includes(true))) continue;
     active.set(row.conversation_id, row.boss);
-    const task = answer({
+    const task = timings.run([],()=>answer({
       conversationId: row.conversation_id,
       waId: row.wa_id,
       afterId: row.after_id,
@@ -252,7 +271,7 @@ export async function replyToAgentConversations(onComplete?: () => void): Promis
       waMessageId: row.wa_message_id,
       lastInboundAt: row.last_inbound_at,
       transcribing,
-    }).finally(() => active.delete(row.conversation_id));
+    })).finally(() => active.delete(row.conversation_id));
     if (onComplete) void task.then(onComplete, () => console.error("Agent reply failed"));
     else pending.push(task);
   }

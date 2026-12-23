@@ -666,3 +666,6 @@ CREATE TABLE IF NOT EXISTS boss_rule_history (
 );
 CREATE INDEX IF NOT EXISTS boss_rule_history_recent ON boss_rule_history(boss_wa_id,owner_since,conversation_id,id DESC);
 ALTER TABLE yuni_reports ADD COLUMN IF NOT EXISTS period_selector jsonb NOT NULL DEFAULT '"all"'::jsonb;
+
+ALTER TABLE media ADD COLUMN IF NOT EXISTS stage_timings jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS stage_timings jsonb NOT NULL DEFAULT '[]'::jsonb;

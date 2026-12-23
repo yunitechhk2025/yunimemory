@@ -1,3 +1,4 @@
+import {writeFile} from "node:fs/promises";
 import assert from "node:assert/strict";
 import {mock} from "node:test";
 import {randomUUID} from "node:crypto";
@@ -26,6 +27,16 @@ const deliveries:{to:string;body:string}[]=[];
 let current:Record<string,unknown>={};
 let facts:any,fail=false,revoke=false,wrong=false,approved=true;
 let wrote=0,reviewed=0;
+let fault="";
+const probes=[
+  ["planner","timeout","昨天我和哪些客户聊过？"],
+  ["planner","invalid_json","Who messaged me yesterday?"],
+  ["planner","invalid_schema","昨天谁找我？"],
+  ["writer","missing_facts","哪个客户聊得最多？"],
+  ["writer","provider","Who did we talk to most?"],
+  ["verifier","rejected","这一个月聊得最多的客户是哪个？"],
+  ["verifier","timeout","Who sent the most messages?"],
+] as const;
 const handlers:string[]=[];
 globalThis.fetch=async(url,init)=>{
   if(String(url)==="https://planner.invalid/chat/completions"){
@@ -34,6 +45,13 @@ globalThis.fetch=async(url,init)=>{
     const task=messages[0].content.split(" ")[2].split(".")[0];
     const input=JSON.parse(messages[1].content);
     handlers.push(task);
+    if(fault.startsWith(task+"/")){
+      if(fault.endsWith("timeout")) throw new DOMException("PRIVATE_CANARY","TimeoutError");
+      if(fault.endsWith("provider")) return new Response("PRIVATE_CANARY",{status:429});
+      const content=fault.endsWith("invalid_json")?"PRIVATE_CANARY":
+        JSON.stringify(task==="writer"?{answer:"PRIVATE_CANARY"}:task==="verifier"?{valid:false,issue:"PRIVATE_CANARY"}:{action:"PRIVATE_CANARY"});
+      return Response.json({choices:[{message:{content}}]});
+    }
     let output;
     if(task==="planner") {
       assert.doesNotMatch(JSON.stringify(input),/FORBIDDEN|HIDDEN_GROUP/);
@@ -268,13 +286,50 @@ try{
     (raw<>'{}'::jsonb OR text_body LIKE '%MODEL%' OR text_body LIKE '%Avery%')`);
   assert.equal(stored.rowCount,0);
   current={action:"customers",report:"volume"};
+  const runApi=api.replace("agent-chat","agent-runs")+"?limit=1";
+  assert.equal((await fetch(runApi)).status,401);
+  const latest=async()=>{
+    const res=await fetch(runApi,{headers});
+    assert.equal(res.status,200);
+    const [row]=await res.json();
+    assert.ok(row.wait_ms>=0 && row.total_ms>=0);
+    for(const event of row.stages) {
+      assert.ok(Number.isInteger(event.ms) && event.ms>=0);
+      assert.ok(Object.keys(event).every(k=>["stage","ms","reason","attempt","http"].includes(k)));
+    }
+    assert.doesNotMatch(JSON.stringify(row.stages),/PRIVATE_CANARY|Avery|8529000|fixture|简体/);
+    return row;
+  };
+  const checked=[];
+  for(const [stage,reason,question] of probes){
+    fault=stage+"/"+reason;
+    assert.equal(await voice(question),null);
+    const {status,delivery_state,stages}=await latest();
+    assert.equal(status,"failed");
+    assert.equal(delivery_state,null);
+    assert.equal(stages.at(-1).stage,stage);
+    assert.equal(stages.at(-1).reason,reason);
+    if(reason==="provider")assert.equal(stages.at(-1).http,429);
+    assert.equal(stages.filter((e:{stage:string})=>e.stage===stage).length,2);
+    checked.push({question,expected:{stage,reason},actual:stages.at(-1),sent:false});
+  }
+  fault="";
+  wrong=true;
+  assert.match(await voice("谁聊得最多？")??"",/Avery/);
+  const recoveredTrace=await latest();
+  assert.equal(recoveredTrace.stages.at(-1).stage,"delivery");
+  assert.ok(recoveredTrace.stages.some((e:{reason:string})=>e.reason==="rejected"));
+  assert.equal(recoveredTrace.status,"replied");
   revoke=true;
   assert.equal(await voice("rank"),null);
+  assert.equal((await latest()).stages.at(-1).reason,"access");
   fail=true;
   assert.equal(await voice("rank"),null);
   assert.equal((await pool.query("SELECT 1 FROM agent_runs WHERE status='running'")).rowCount,0);
   assert.ok(handlers.includes("sales") && reviewed>0 && wrote>reviewed);
   await exportQA(data);
+  await writeFile("data/qa/customer-qa.diagnostics.json",JSON.stringify(checked,null,2));
+  console.log(checked.length,"stage failures, safe diagnostics, retry recovery and access checks passed");
   console.log(data.length,"new QA rows, source isolation, retries, confirmation, private monitoring, revocation and terminal model failure passed");
 }finally{
   mock.timers.reset();
