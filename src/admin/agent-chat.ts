@@ -1,3 +1,5 @@
+import {phrase} from "../conversation/compose.ts";
+import {assistantIntent,explainAssistant,falseDenial} from "../conversation/assistant-intent.ts";
 import {semanticCandidate} from "../conversation/planner.ts";
 import {activityFollowUp} from "../conversation/activity.ts";
 import {systemIntent,explainSystem,businessNote} from "../conversation/system-knowledge.ts";
@@ -46,7 +48,7 @@ function buildPrompt(body: unknown): ChatMessage[] | null {
   let remaining = Math.floor(config.agent.contextWindowTokens * 0.85) - estimatePromptTokens([system,current]);
   if (remaining < 0) return null;
   for (const turn of history.slice().reverse()) {
-    if (privateRequest(turn.text) || semanticCandidate(turn.text,true) || followUp(turn.text) || /^WhatsApp · (?:\d{4}-|All synced chats|全部已同步)/u.test(turn.reply) || /^.{0,64} …\d{4} · HKT\n/u.test(turn.reply)) continue;
+    if (assistantIntent(turn.text) || activityFollowUp(turn.text) || privateRequest(turn.text) || semanticCandidate(turn.text,true) || followUp(turn.text) || /^WhatsApp · (?:\d{4}-|All synced chats|全部已同步)/mu.test(turn.reply) || /^.{0,64} …\d{4} · HKT\n/u.test(turn.reply)) continue;
     const user: ChatMessage = {role:"user", content:redactSensitive(turn.text)};
     const assistant: ChatMessage = {role:"assistant", content:redactSensitive(turn.reply)};
     remaining -= estimateMessageTokens(user) + estimateMessageTokens(assistant);
@@ -68,8 +70,17 @@ agentChat.post("/", (req,res,next) => {
     const original=String(prompt.at(-1)!.content);
     const override=oneTurn(original);
     const text=override?.question ?? original;
-    const lang=override?.lang;
+    const lang=override?.lang ?? (writtenLanguage(text)==="simplified" ? "simplified" : undefined);
     const focus=takeFocus(req.body.focus);
+    const personal=assistantIntent(text);
+    const canRead=Boolean(config.linked && config.archiveId && config.agent.humanHistoryLimit>0);
+    if(personal && !(personal==="retry" && focus && "kind" in focus)) {
+      const language=lang ?? writtenLanguage(text);
+      const fallback=explainAssistant(personal,language,canRead,true);
+      const reply=personal==="rules" || personal==="uncertain" || !canRead ? fallback : await phrase(personal,language,async()=>true,fallback);
+      res.json({text:original,private:true,reply});
+      return;
+    }
     if(businessNote(text)) {
       res.json({text:original,private:true,reply:say(writtenLanguage(text),"This preview is read-only. No business note was saved.","此预览只供查阅，未保存业务笔记。","此預覽只供查閱，未儲存業務筆記。")});
       return;
@@ -81,7 +92,7 @@ agentChat.post("/", (req,res,next) => {
     }
     const follow=followUp(text);
     const resume=follow && (req.body.focus || follow==="messages");
-    const request = (focus && "kind" in focus ? activityFollowUp(text,focus) : undefined) ?? customerRequest(text);
+    const request = personal==="retry" && focus && "kind" in focus ? focus : (focus && "kind" in focus ? activityFollowUp(text,focus) : undefined) ?? customerRequest(text);
     const open = request ? undefined : customerQuestion(text);
     const name=!follow && !request && !open && config.linked && config.agent.humanHistoryLimit>0 ? standaloneName(text) : undefined;
     const standalone=name ? await lookupStandalone(consoleReader,name,focus,lang) : undefined;
@@ -111,7 +122,7 @@ agentChat.post("/", (req,res,next) => {
       return;
     }
     const result = await completeChat(prompt, undefined, undefined, undefined, {});
-    res.json({text:prompt.at(-1)!.content, reply:redactSensitive(plainWhatsApp(result.text)).slice(0,maxLength)});
+    res.json({text:prompt.at(-1)!.content, reply:redactSensitive(plainWhatsApp(canRead && falseDenial(result.text)?explainAssistant("access",lang ?? writtenLanguage(text),true):result.text)).slice(0,maxLength)});
   } catch {
     res.status(503).json({error:"Yuni couldn’t reply. Check Settings → AI models or try again."});
   }

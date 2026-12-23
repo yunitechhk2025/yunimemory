@@ -516,7 +516,7 @@ try {
   }
   const recent = await askVoice("可以知道我最近联系的客户的信息吗");
   assert.ok(recent && typeof recent==="object" && recent.grant);
-  assert.match(recent.text,/團隊最近聯絡的客戶[\s\S]+Morgan/);
+  assert.match(recent.text,/团队最近联系的客户[\s\S]+Morgan/);
   assert.doesNotMatch(recent.text,/legacy-private|STAFF_ONLY/);
   await pool.query(`INSERT INTO linked_messages(session_id,wa_message_id,chat_jid,sent_at,raw_type,text_body)
     VALUES ($1,'old-specific',$2,now()-interval '45 days','text','Orchid velvet sample')`,[numberASession,jid]);
@@ -537,8 +537,8 @@ try {
   await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[other]);
   assert.equal(await question.analysis.authorize(),false);
   await pool.query("INSERT INTO linked_chats(session_id,jid,saved_name) VALUES ($1,'88776655@lid','Morgan Lam')",[numberASession]);
-  assert.match(clarificationText(await askVoice("morgan发了什么消息给我")),/完整.*電話/);
-  assert.match((await askConsole("morgan发了什么消息给我")).reply,/完整.*電話/);
+  assert.match(clarificationText(await askVoice("morgan发了什么消息给我")),/完整.*电话/);
+  assert.match((await askConsole("morgan发了什么消息给我")).reply,/完整.*电话/);
   await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
   await askVoice("number a 信息");
   const {rows:[batch]} = await pool.query(`WITH t AS (

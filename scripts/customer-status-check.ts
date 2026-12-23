@@ -19,7 +19,7 @@ const server=createApp(()=>assert.fail("Unexpected action")).listen(0,"127.0.0.1
 const original=globalThis.fetch;
 const email="fixture.sales@example.org", own="team@example.org";
 const boss="85290001212",phone="85290001211";
-const prompts:string[]=[];
+const prompts:string[]=[],phrasing:string[]=[];
 let failDrive=false, wrongBearer=false, paused=false;
 let waiting!:()=>void,resume!:()=>void;
 const started=new Promise<void>(resolve=>waiting=resolve),released=new Promise<void>(resolve=>resume=resolve);
@@ -33,6 +33,11 @@ globalThis.fetch=async(input,init)=>{
     return Response.json({access_token:key,expires_in:3600});
   }
   if (url.hostname==="sales.invalid") {
+    const payload=JSON.parse(String(init?.body));
+    if(payload.messages[0].content.startsWith("Write one short natural sentence")){
+      phrasing.push(String(init?.body));
+      return Response.json({choices:[{message:{content:"{}"},finish_reason:"stop"}]});
+    }
     prompts.push(String(init?.body));
     return Response.json({choices:[{message:{role:"assistant",content:"Status fixture"},finish_reason:"stop"}],
       usage:{prompt_tokens:100,completion_tokens:5}});
@@ -132,6 +137,8 @@ try {
     else assert.match(String(await ask(text)),/permission/);
   }
   assert.equal(prompts.length,2);
+  assert.equal(phrasing.length,1);
+  assert.doesNotMatch(phrasing[0],/WA_MARKER|REVISED_QUOTE|MEETING_MARKER|Skyler|DRIVE_MARKER|8529000/);
   assert.match(String(await ask()),/permission/);
   await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
   for (const text of overviewQuestions) {
@@ -332,6 +339,7 @@ try {
   assert.doesNotMatch(JSON.stringify(await ask()),/DRIVE_MARKER|REVISED_QUOTE/);
   await pool.query("UPDATE google_account SET refresh_token=NULL WHERE id=1");
   assert.equal((await state()).link,null);
+  assert.doesNotMatch(phrasing.join(" "),/WA_MARKER|REVISED_QUOTE|MEETING_MARKER|Skyler|DRIVE_MARKER|8529000/);
   console.log("Customer status checks passed for all sources, account changes, delivery, stale data and role isolation.");
 } finally {
   globalThis.fetch=original;

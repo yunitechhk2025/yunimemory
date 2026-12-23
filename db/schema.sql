@@ -619,3 +619,5 @@ CREATE OR REPLACE VIEW customer_directory AS
   WHERE NOT c.is_group AND c.phone_digits ~ '^[1-9][0-9]{5,14}$'
     AND c.jid=c.phone_digits || '@s.whatsapp.net'
     AND EXISTS (SELECT 1 FROM linked_messages m WHERE m.session_id=c.session_id AND m.chat_jid=c.jid);
+
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS rule_owner_since timestamptz;

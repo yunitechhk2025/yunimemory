@@ -6,6 +6,60 @@ The business-only archive was verified locally on 18 December 2026 with disposab
 
 The **Demo cases** workspace provides case-owned sources, drafts, quotes and follow-ups. See [Demo implementation and verification](YUNI_AI_DEMO_IMPLEMENTATION.md).
 
+## Current agent structure
+
+**23 December 2026 · Local development on top of 1132854.** This section describes the revised source. The last verified production version is 1132854. Local development and production can differ. The dashboard preview is read-only.
+
+```mermaid
+flowchart TD
+  A["Business WhatsApp · read only"] --> S["Eligible direct chats and messages"]
+  S --> DB[("PostgreSQL · customer evidence")]
+  B["Assistant WhatsApp · text and voice"] --> W["Verify webhook · screen text · wait for transcript"]
+  W --> R["Claim one run · resolve sender and language"]
+  C["Admin preview"] --> P["Admin authentication and request header"]
+  P --> T{"What is the request?"}
+  R --> T
+  T --> M["Rules and capabilities · verified account only"]
+  T --> G["Executive assistant · authorized business tools"]
+  T --> Q["Customer request · direct parser or AI plan"]
+  Q --> V["Validate scope, source, names, dates and grant"]
+  V --> DB
+  DB --> E["Statistics, ranking or individual evidence"]
+  E --> F["AI analysis and writing · validate output"]
+  M --> X["Verified reply or safe fallback"]
+  G --> X
+  F --> X
+  X --> H["Preview only · no sending"]
+  X --> D["Recheck recipient, permissions and service window"]
+  D --> Y["One WhatsApp reply · private results stay out of history"]
+  Z["Daily and Friday brief worker"] --> L["Check schedule, eligibility and delivery ledger"]
+  L --> J["Separate brief delivery on assistant line"]
+```
+
+| Responsibility | Main code | What it does |
+|---|---|---|
+| Entry | [app](src/app.ts), [worker](src/worker.ts), [agent](src/conversation/agent.ts), [admin](src/admin/agent-chat.ts) | Authenticate, normalize, wait for media, deduplicate and route. The preview has its own authentication. |
+| Language and context | [language](src/language.ts), [follow-up](src/conversation/follow-up.ts), [history](src/conversation/history.ts) | Temporary language takes priority over saved preferences. Private follow-ups use a 15-minute server-held focus, separate from general conversation history. |
+| Personal settings | [assistant intent](src/conversation/assistant-intent.ts), [assistant reply](src/conversation/assistant-reply.ts), [rules](src/boss-rules.ts) | A personal list uses the current boss and a trusted text or voice trigger. The preview cannot return personal lists. Saving a preference creates no schedule. |
+| Query plans | [requirements](src/conversation/requirements.ts), [planner](src/conversation/planner.ts), [archive](src/conversation/archive.ts) | Known questions have direct parsers. Other eligible questions use a tool-free model with a restricted action vocabulary. The server checks the result before reading. |
+| Business evidence | [permissions](src/customer/access.ts), [archive source](src/number-a-archive.ts), [activity](src/conversation/activity-report.ts), [insights](src/conversation/insights.ts) | Scope SQL to the session and permission. Compute date ranges in Hong Kong time. Group by eligible direct contact. Skip groups, other sessions, unresolved identifiers and future messages. |
+| Answer | [composition](src/conversation/compose.ts), [named customers](src/conversation/customer-chats.ts), [model](src/llm.ts) | Aggregate answers use anonymized facts. The application inserts the selected name after validation. Named analysis can use screened excerpts. Explicit evidence, dates, access denials, some action receipts and failure handling remain server-controlled. |
+| Delivery | [delivery](src/conversation/delivery.ts), [briefs](src/briefs.ts) | Verify the recipient, current authorization and 24-hour service window. Private replies are passed in memory. Stored markers cannot be used to resend private results after restart. |
+
+### What each analysis means
+
+- Volume counts messages in both directions and separate active dates. A shared business inbox cannot identify an individual staff member. “这一个月内” defaults to 30 Hong Kong dates including today. “本月” starts on the first calendar day.
+- Business priority and likely opportunities use a bounded shortlist. A purchase mention contributes 4 points, an outstanding reply and urgency 2 each, a possible open commitment and two-way conversation 1 each. A model may choose a different first candidate from up to eight using a supported signal. At most three are shown. This is a recommendation, independent of verified revenue.
+- An unanswered chat means the last synced message came from the customer with no later team message observed. A later explicit decline can supersede an earlier purchase signal. A completion mention requires checking that it refers to the promise in question.
+- Declining activity compares message counts with the previous period. It cannot establish churn. Trends show contact and message totals for both periods. Monthly comparisons can span different numbers of days.
+- A complaint immediately after a supported aggregate result can repeat its verified read. Replaying a write is never part of this path. Without valid context, Yuni asks which result to check.
+
+### Verification
+
+Run `npm run check` against disposable PostgreSQL. [Generated scenarios](scripts/activity-check.ts) compare independently expected fictional results across both interfaces, including 1,000 sampled mock WhatsApp deliveries. [Customer checks](scripts/customer-status-check.ts) cover named customers and linked sources. [Delivery checks](scripts/delivery-check.ts) cover expiry, revocation and restart. The generated viewer is `data/qa/customer-qa.html`. A separate configured model check is available in [plan-model-check](scripts/plan-model-check.ts). These tests do not place live WhatsApp messages.
+
+**Local verification on 23 December 2026.** The final isolated check passed 62 unit tests, 2,768 activity and analysis cases, 665 named-customer cases, delivery and privacy simulations. An earlier demo attachment test timed out and passed on rerun. The cause remains unconfirmed. The serving checkout passed 68 unit tests and a local HTTP smoke test. Separate read-only SQL agreed on the first three contacts, message totals and active dates for the last 30 Hong Kong dates. The configured model passed the ten synthetic routing checks. Local HTTP tests produced model-written ranking and priority responses, preserved the ranking on a correction and checked personal rule isolation. This sample cannot establish general answer accuracy. No live customer messages or new automated deliveries were sent.
+
 ## Channel questions, language and corrections
 
 **23 December 2026 · Local only.** In the assistant checkout, [system knowledge](src/conversation/system-knowledge.ts) distinguishes questions and corrections about the two WhatsApp lines from customer requests. The authenticated admin preview and signed agent text or screened voice transcripts share this routing. A recognized explanation needs no customer records, model request or rule change. It describes the read-only archive without inferring connection status. The chat history and summary filters exclude these inputs. Bare source hints and named questions retain the existing customer search and grant checks.

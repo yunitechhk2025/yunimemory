@@ -48,3 +48,15 @@ test("a follow-up narrows the verified cohort even when the model proposes a bro
   const broad=validatePlan({action:"priority",filter:"all",when:"previous"},"Which of these clients comes first?",fresh);
   assert.deepEqual(broad?.activity?.within,["new"]);
 });
+
+test("unverified ranking and output claims are rejected",async()=>{
+  const {checkedAnswer}=await import("../src/conversation/compose.ts");
+  const plan={action:"analyze",metric:"volume",when:"all"};
+  assert.equal(validatePlan(plan,"Which customers paid the most?"),undefined);
+  assert.equal(validatePlan(plan,"Which customers are most active on Slack?"),undefined);
+  assert.equal(validatePlan(plan,"Which clients dominated our chats?")?.activity?.metric,"volume");
+  const facts={metric:"volume",messagesForFirst:17};
+  for(const answer of ["{C1}和你聊了17条，有1个并列。","{C1}有17条消息，已经付款。","{C1}有999条消息","{C1}有17条消息，存在并列。","I can’t access WhatsApp."]) {
+    assert.equal(checkedAnswer({answer},"simplified",facts,["Avery"]),undefined,answer);
+  }
+});

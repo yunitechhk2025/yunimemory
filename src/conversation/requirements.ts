@@ -1,3 +1,5 @@
+import {assistantIntent} from "./assistant-intent.ts";
+import {insightRequest} from "./metric.ts";
 import {activityRequest,type Activity} from "./activity.ts";
 import {systemIntent,businessNote} from "./system-knowledge.ts";
 import {languageRequest,oneTurn} from "../language.ts";
@@ -45,10 +47,10 @@ export function messageDay(text:string) {
 }
 
 export function customerRequest(content: string | null): CustomerRequest | undefined {
-  if (!content || content.length > 300 || systemIntent(content) || languageRequest(content)) return;
+  if (!content || assistantIntent(content) || content.length > 300 || systemIntent(content) || languageRequest(content)) return;
   const raw = normalizeNumberAAlias(content.trim().replace(/[。！!？?.]+$/u,"").trim());
   const chinese = /\p{Script=Han}/u.test(raw);
-  const activity=activityRequest(raw);
+  const activity=insightRequest(raw) ?? activityRequest(raw);
   if(activity) return activity;
   if (source.test(raw) && /^(?:信息|訊息|消息|資料|资料|messages?|info)?$/iu.test(raw.replace(source,""))) {
     return {kind:"source",chinese};
@@ -108,7 +110,7 @@ function overviewName(en:string,zh:string,introduced:string) {
 }
 
 export function customerQuestion(content:string|null) {
-  if (!content || systemIntent(content) || languageRequest(content) || content.length>500 || /\bcustomer (?:service|support)\b/iu.test(content) || otherService.test(content) || /^\s*\//u.test(content)) return;
+  if (!content || assistantIntent(content) || systemIntent(content) || languageRequest(content) || content.length>500 || /\bcustomer (?:service|support)\b/iu.test(content) || otherService.test(content) || /^\s*\//u.test(content)) return;
   const text = normalizeNumberAAlias(content.trim());
   if (/\b(?:draft|remind|create|delete|remember|schedule|forget)\b|記住|记住|提醒|安排會議|安排会议|刪除|删除|草稿|發送|发送|发消息|發消息/iu.test(text)) return;
   if (/^(?:please )?(?:summari[sz]e|tell me about|explain|analyse|analyze) (?:this|these|the|my|our|your|what|how|why|whether|a|an)\b/iu.test(text) &&

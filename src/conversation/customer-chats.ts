@@ -1,3 +1,4 @@
+import {falseDenial} from "./assistant-intent.ts";
 import {languageInstruction,isSimplified,type Language} from "../language.ts";
 import { addDays, hongKongNow } from "../hk-time.ts";
 import { executiveRole } from "../executive.ts";
@@ -140,8 +141,8 @@ export async function customerEvidence(a:CustomerAccess,target:string,open:NonNu
     fallback:context && !mode ? statusFallback(evidence,context,chinese,lang) : undefined};
 }
 
-export function answerCustomerQuestion({question,evidence,authorize,context,mode}:Awaited<ReturnType<typeof customerEvidence>>,lang?:Language) {
-  return completeChat([
+export async function answerCustomerQuestion({question,evidence,authorize,context,mode,fallback}:Awaited<ReturnType<typeof customerEvidence>>,lang?:Language) {
+  const answer=await completeChat([
     {role:"system",content:
       executiveRole+" Answer the boss’s question in their language using only the supplied customer evidence. "+
       (mode==="draft" ? "Write a short, ready-to-review follow-up draft based on the latest exchange. Label it as a draft. Do not send it, promise action, mention private sources or insert internal analysis. " :
@@ -156,4 +157,7 @@ export function answerCustomerQuestion({question,evidence,authorize,context,mode
       ...(context && {now:new Date().toISOString(),coverage:context.coverage,
         otherEvidenceHKT:fitTextTokens(context.facts.join("\n"),Math.min(1500,Math.floor(config.agent.contextWindowTokens*0.06)))})})},
   ],undefined,undefined,undefined,{authorize});
+  if(!await authorize()) throw new Error("Customer access changed");
+  if(evidence && falseDenial(answer.text)) return {...answer,text:fallback ?? evidence};
+  return answer;
 }

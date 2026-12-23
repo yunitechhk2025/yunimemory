@@ -8,14 +8,15 @@ import { sendText } from "../integrations/whatsapp.ts";
 
 type WikiReply = {runId:string; versions:string[]; text:string};
 
-export async function deliverPrepared(id: string, send = sendText, privateReply?: ArchiveResult | WikiReply): Promise<void> {
+export async function deliverPrepared(id: string, send = sendText, privateReply?: ArchiveResult | WikiReply | {runId:string; ownerSince:string; text:string}): Promise<void> {
   const archive = privateReply && "grant" in privateReply ? privateReply : undefined;
   const wiki = privateReply && "versions" in privateReply ? privateReply : undefined;
+  const memory=privateReply && "ownerSince" in privateReply ? privateReply : undefined;
   const channel = config.channels.agent;
   if (!channel) return;
   const allowed = !privateReply || (privateReply.runId === id && (archive
     ? archive.phone === config.archiveId && Boolean(archive.grant) && config.agent.humanHistoryLimit > 0
-    : Boolean(wiki?.versions.length)));
+    : Boolean(memory?.ownerSince || wiki?.versions.length)));
   const { rows: [run] } = await pool.query(
     `UPDATE agent_runs r SET delivery_state = 'sending'
      FROM conversations cv JOIN contacts c ON c.id = cv.contact_id
@@ -27,6 +28,9 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
        AND c.wa_id = r.delivery_recipient AND r.delivery_deadline > clock_timestamp()
        AND (r.delivery_source IN ('boss-api', 'demo-api')) =
            EXISTS (SELECT 1 FROM boss_numbers b WHERE b.wa_id = c.wa_id)
+       AND (($7::timestamptz IS NULL AND r.rule_owner_since IS NULL) OR
+         (r.delivery_source='boss-api' AND r.rule_owner_since=$7 AND m.source='webhook' AND m.type IN ('text','audio')
+          AND EXISTS(SELECT 1 FROM boss_numbers b WHERE b.wa_id=c.wa_id AND b.created_at=$7)))
        AND (($5::bigint[] IS NULL AND r.boss_wiki_versions IS NULL) OR
          (r.delivery_source='boss-api' AND r.boss_wiki_versions=$5 AND m.source='webhook'
            AND m.type IN ('text','audio') AND $5 <@ ${currentWikiVersions}))
@@ -35,7 +39,7 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
          (r.delivery_source='boss-api' AND r.archive_grant=$3 AND EXISTS (
            SELECT 1 FROM boss_numbers b WHERE b.wa_id=c.wa_id AND b.archive_grant=$3)))
      RETURNING r.conversation_id, r.trigger_message_id, r.output, r.delivery_source, r.delivery_recipient`,
-    [id, channel.phoneNumberId, archive?.grant ?? null, allowed, wiki?.versions ?? null,archive?.analysis?.context?.revision ?? null],
+    [id, channel.phoneNumberId, archive?.grant ?? null, allowed, wiki?.versions ?? null,archive?.analysis?.context?.revision ?? null,memory?.ownerSince ?? null],
   );
   if (!run) {
     await pool.query(
@@ -58,7 +62,7 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
          delivery_state = 'sent', reply_message_id = saved.id, finished_at = now(),
          latency_ms = (extract(epoch FROM now() - created_at) * 1000)::int
        FROM saved WHERE agent_runs.id = $1`,
-      [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(privateReply ? {} : sent.request), wiki ? "wiki-api" : archive ? "archive-api" : run.delivery_source],
+      [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(privateReply ? {} : sent.request), memory ? "memory-api" : wiki ? "wiki-api" : archive ? "archive-api" : run.delivery_source],
     );
     const focus=archive?.customer ?? archive?.clarification ?? archive?.activity;
     if (archive && focus) rememberDelivered(run.conversation_id,run.delivery_recipient,archive.grant,run.trigger_message_id,sent.waMessageId,focus);

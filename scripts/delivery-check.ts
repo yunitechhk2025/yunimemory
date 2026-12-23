@@ -97,6 +97,19 @@ try {
     assert.equal((await pool.query("SELECT delivery_state FROM agent_runs WHERE id=$1",[id])).rows[0].delivery_state,"skipped");
     assert.equal(sends.length,3);
   }
+  for(const scenario of ["restart","removed","replaced"]){
+    await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1) ON CONFLICT DO NOTHING",[boss]);
+    const id=await prepare(a,boss,"[Private rule reply]","boss-api");
+    const {rows:[row]}=await pool.query("UPDATE agent_runs SET rule_owner_since=(SELECT created_at FROM boss_numbers WHERE wa_id=$1) WHERE id=$2 RETURNING rule_owner_since::text AS since",[boss,id]);
+    if(scenario==="restart") await resumePrepared(send);
+    else {
+      await pool.query("DELETE FROM boss_numbers WHERE wa_id=$1",[boss]);
+      if(scenario==="replaced") await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1)",[boss]);
+      await deliverPrepared(id,send,{runId:id,ownerSince:row.since,text:"Private rule canary"});
+    }
+    assert.equal(sends.length,3);
+    assert.equal((await pool.query("SELECT delivery_state FROM agent_runs WHERE id=$1",[id])).rows[0].delivery_state,"skipped");
+  }
   console.log("Delivery recovery, isolation, concurrency and uncertain sends passed.");
 } finally {
   await pool.end();

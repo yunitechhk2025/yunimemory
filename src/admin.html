@@ -651,7 +651,8 @@ function customerDetails(row) {
 const contactName = (row) => row.profile_name || (row.wa_id ? "+" + row.wa_id : "Unknown");
 
 function displayedMessage(content,direction,question="") {
-  if(direction!=="outbound" || content!=="[Number A private lookup]") return content;
+  if(direction!=="outbound" || !["[Number A private lookup]","[Private rule reply]"].includes(content)) return content;
+  if(content==="[Private rule reply]") return /\p{Script=Han}/u.test(question) ? "个人规则 · 请在自己的 WhatsApp 中查看，后台不保存回复内容。" : "Personal rules · View the reply in your own WhatsApp chat.";
   if(/[誰戶話邊過幾]/u.test(question)) return "私人查詢 · 請在 WhatsApp 查看回覆。此處不保存回覆內容。";
   if(/\p{Script=Han}/u.test(question)) return "私密查询 · 请在 WhatsApp 查看回复。这里不保存回复内容。";
   return "View the private reply in WhatsApp · Reply hidden from chat history";

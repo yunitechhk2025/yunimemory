@@ -93,7 +93,8 @@ export function explicitBossRule(turn: RuleTurn): { text: string | null; chinese
       && !/[?？]\s*$/u.test(turn.preceding) && (forward.test(turn.preceding) || directive.test(turn.preceding));
     return { text: previous && turn.preceding ? forward.exec(turn.preceding)?.[1] ?? turn.preceding : null, chinese };
   }
-  const extracted = explicitRule.exec(current)?.[1] ?? forward.exec(current)?.[1];
+  const extracted = explicitRule.exec(current)?.[1] ?? forward.exec(current)?.[1]
+    ?? /^(?:[请請])?[记記]住[,，:： ]*((?:每天|每朝|每日|每周|每週).+)$/u.exec(current)?.[1];
   const directiveText = rememberDirective.exec(current)?.[1];
   const rule = extracted ?? (directiveText && directive.test(directiveText) ? directiveText : null);
   return rule ? { text: rule, chinese } : null;

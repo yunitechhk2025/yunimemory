@@ -14,7 +14,7 @@ export function say(lang:Language|undefined, english:string, simplified:string, 
 export function writtenLanguage(text:string):Language {
   if (!/\p{Script=Han}/u.test(text)) return "english";
   if (/[唔嘅喺佢哋咩咗]/u.test(text)) return "cantonese";
-  return /[谁么号吗们户简体这读话复说个]/u.test(text) ? "simplified" : "traditional";
+  return /[谁么号吗们户简体这读话复说个规则现记确听错过没发给]/u.test(text) ? "simplified" : "traditional";
 }
 
 export function languageInstruction(lang?:Language) {

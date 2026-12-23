@@ -20,6 +20,10 @@ export const voiceQuestions = [
 ];
 
 export function* activityScenarios() {
+  for(const [label,date] of [["","all"],["今天","today"],["昨天","yesterday"]]) {
+    for(const text of ["谁的消息我还没回过","我还没回过谁的信息","我还没有回复哪些客户的消息","邊個嘅訊息我仲未覆","我没回过谁信息"])
+      yield {text:label+text+"？",filter:"waiting",date,count:false};
+  }
   for(const [i,text] of voiceQuestions.entries()) {
     yield {text,filter:"all",date:i===0?"all":"yesterday",count:false};
   }

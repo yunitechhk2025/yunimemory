@@ -90,6 +90,8 @@ async function readPage(options: HistoryOptions, after: string, through: string,
        AND m.source IS DISTINCT FROM 'demo-api'
        AND m.source IS DISTINCT FROM 'archive-api'
        AND (a.direction<>'inbound' OR ${outsideArchiveLookup})
+       AND m.source IS DISTINCT FROM 'memory-api'
+       AND NOT EXISTS (SELECT 1 FROM agent_runs memory WHERE memory.trigger_message_id=m.id AND memory.rule_owner_since IS NOT NULL)
        AND m.source IS DISTINCT FROM 'wiki-api'
        AND NOT EXISTS (SELECT 1 FROM wiki_versions v WHERE v.source_id=m.id)
        AND NOT EXISTS (SELECT 1 FROM agent_runs r JOIN wiki_versions v ON v.source_id=r.trigger_message_id

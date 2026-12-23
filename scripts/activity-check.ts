@@ -23,6 +23,8 @@ const original=globalThis.fetch;
 const deliveries:{to:string;body:string}[]=[];
 let calls=0,analysisCalls=0;
 let proposed:unknown;
+let generated:unknown;
+let composed=0;
 let revoke=false;
 const plannerInputs:string[]=[];
 globalThis.fetch=async(url,init)=>{
@@ -31,6 +33,19 @@ globalThis.fetch=async(url,init)=>{
     assert.equal(body.tools,undefined);
     const system=body.messages[0].content;
     const input=JSON.parse(body.messages[1].content);
+    if(system.includes("Write one short natural sentence")){
+      return Response.json({choices:[{message:{content:"{}"},finish_reason:"stop"}]});
+    }
+    if(system.includes("Choose which candidate")){
+      assert.doesNotMatch(JSON.stringify(input),/Avery|Jo|PRIVATE_TEST_TEXT|852900|CANARY/);
+      const index=input.candidates.findIndex((item:{purchaseMention:string})=>item.purchaseMention);
+      return Response.json({choices:[{message:{content:JSON.stringify({index,reason:"purchaseMention"})},finish_reason:"stop"}]});
+    }
+    if(system.includes("Write a concise conversational answer")){
+      assert.doesNotMatch(JSON.stringify(input),/PRIVATE_TEST_TEXT|Avery|Jules|852900|CANARY/);
+      composed++;
+      return Response.json({choices:[{message:{content:JSON.stringify(generated??{})},finish_reason:"stop"}]});
+    }
     if(system.includes("Classify a private")){
       calls++;
       plannerInputs.push(JSON.stringify(input));
@@ -168,19 +183,31 @@ try {
   assert.doesNotMatch(range.reply,/Avery/);
   assert.match((await askAdmin("Who messaged me on 2024-02-30?")).reply,/valid start/);
   assert.match((await askAdmin("Who messaged me on 2024-01-01?")).reply,/No matching synced/);
-  const deliverVoice=async(text:string,expectedReply:string)=>{
+  const deliverVoice=async(text:string,expectedReply:string|RegExp,memory=false)=>{
     const id=randomUUID();
     await pool.query(`WITH m AS (INSERT INTO messages(wa_message_id,conversation_id,direction,type,sent_at,raw,source)
       VALUES ($1,$2,'inbound','audio',now(),'{}','webhook') RETURNING id),
       a AS (INSERT INTO media(message_id,wa_media_id,kind,status) SELECT id,$1,'audio','stored' FROM m RETURNING id)
       INSERT INTO transcripts(media_id,model,text) SELECT id,'fixture',$3 FROM a`,[id,cv.id,text]);
     await replyToAgentConversations();
-    assert.deepEqual(deliveries.splice(0),[{to:boss,body:expectedReply}],text);
+    if(typeof expectedReply==="string") assert.deepEqual(deliveries.splice(0),[{to:boss,body:expectedReply}],text);
+    else {
+      assert.equal(deliveries.length,1,text);
+      assert.equal(deliveries[0].to,boss);
+      assert.match(deliveries[0].body,expectedReply,text);
+      deliveries.length=0;
+    }
     const {rows:[stored]}=await pool.query(`SELECT r.input,r.output,m.text_body,m.raw FROM messages t
       JOIN agent_runs r ON r.trigger_message_id=t.id JOIN messages m ON m.id=r.reply_message_id
-      WHERE t.wa_message_id=$1 AND r.status='replied' AND m.source='archive-api'`,[id]);
-    assert.deepEqual(stored,{input:null,output:"[Number A private lookup]",text_body:"[Number A private lookup]",raw:{}});
+      WHERE t.wa_message_id=$1 AND r.status='replied' AND m.source=$2`,[id,memory?'memory-api':'archive-api']);
+    const marker=memory?"[Private rule reply]":"[Number A private lookup]";
+    assert.deepEqual(stored,{input:null,output:marker,text_body:marker,raw:{}});
   };
+  assert.ok(data.length>=1000);
+  for(let i=0;i<1000;i++){
+    const sample=data[Math.floor(i*data.length/1000)];
+    await deliverVoice(sample.question,sample.answer);
+  }
   for(const text of voiceQuestions) await deliverVoice(text,(await askAdmin(text)).reply);
   await pool.query("INSERT INTO boss_rules(boss_wa_id,rule) VALUES ($1,'用简体中文回答')",[boss]);
   await deliverVoice(voiceQuestions[2],chinese.reply);
@@ -250,6 +277,51 @@ try {
   const review=await askAdmin("最近有什么生意是我应该特别注意的？");
   assert.match(review.reply,/2024-02-29 – 2024-03-06[\s\S]*紧迫[\s\S]*Alex/);
   await deliverVoice("最近有什么生意是我应该特别注意的？",review.reply);
+  const ranking="呃，这一个月内看看我跟哪个客户聊得最多吧。";
+  const important="我想让你通过 database 分析哪个客户最重要。";
+  const correction="太笨了，听不明白我说话吗？";
+  const list="看看现在有什么规则，都记下什么了？";
+  await pool.query("UPDATE linked_messages SET text_body='请尽快给我报价' WHERE sent_at='2024-03-06 16:30+08'");
+  await pool.query("UPDATE linked_messages SET text_body='我们会明天提交方案' WHERE sent_at='2024-03-06 11:02+08'");
+  generated={answer:"你们团队和{C1}聊得最多，共有3条消息。"};
+  const rank=await askAdmin(ranking);
+  assert.match(rank.reply,/^你们团队和Avery .*3条消息.*[\s\S]*2024-02-06 – 2024-03-06[\s\S]*3 条消息 · 2 天/);
+  assert.equal((await askAdmin(correction,rank.focus)).reply,rank.reply);
+  data.unshift({question:ranking,answer:rank.reply,expected:3,filter:"volume",date:"last 30 days",count:false});
+  await deliverVoice(ranking,rank.reply);
+  await deliverVoice(correction,rank.reply);
+  assert.doesNotMatch((await askAdmin(correction,rank.focus)).reply,/Avery/);
+  generated={answer:"建议先跟进{C1}，核实报价需求。"};
+  const priorityResult=await askAdmin(important);
+  assert.match(priorityResult.reply,/^建议先跟进Jo .*核实报价需求[\s\S]*客户 · 请尽快给我报价/);
+  data.unshift({question:important,answer:priorityResult.reply,expected:1,filter:"importance",date:"last 30 days",count:false});
+  await deliverVoice(important,priorityResult.reply);
+  generated={answer:"我看不了 WhatsApp，已安排发送9999次。"};
+  for(const [question,pattern] of [
+    ["哪些客户最有可能成交？",/Jo[\s\S]*客户 · 请尽快给我报价/],
+    ["我们答应过哪些客户什么？",/Lou[\s\S]*团队 · 我们会明天提交方案/],
+    ["今天哪些客户有流失风险？",/Drew .*1 → 0/],
+    ["客户本月和上个月的趋势对比",/8 位客户，12 条消息[\s\S]*2 位客户，2 条消息/],
+    ["昨天我跟谁聊得最多？",/并列第一 · 2/],
+    ["谁的消息我还没回过？",/未见后续团队回复 · 5/],
+    ["Which customers did we chat with most this month?",/Most messages exchanged/]
+  ] as const){
+    const result=await askAdmin(question);
+    assert.match(result.reply,pattern,question);
+    assert.doesNotMatch(result.reply,/看不了|9999|HiddenGroup|WrongSession|Unresolved/);
+    await deliverVoice(question,result.reply);
+  }
+  await pool.query("UPDATE linked_messages SET text_body='我会提供合同报价' WHERE sent_at='2024-03-05 14:00+08'");
+  await pool.query("UPDATE linked_messages SET text_body='先取消，不需要了' WHERE sent_at='2024-03-06 10:23+08'");
+  const declined=await askAdmin("哪些客户最有可能成交？");
+  assert.doesNotMatch(declined.reply,/Jules/);
+  assert.match(declined.reply,/Jo/);
+  generated=undefined;
+  assert.ok(composed>10);
+  assert.match((await askAdmin(list)).reply,/个人 WhatsApp/);
+  assert.match((await askAdmin("你为什么说未确认是哪一位客户？")).reply,/只读查阅/);
+  await pool.query("INSERT INTO boss_rules(boss_wa_id,rule) VALUES ($1,'每天早晨发给我未回消息 CANARY'),('85290001234','Other boss CANARY')",[boss]);
+  await deliverVoice(list,/尚未新增定时发送[\s\S]*每天早晨发给我未回消息 CANARY$/,true);
   const first=await ask(query);
   assert.ok(first && typeof first==="object" && first.activity);
   const scope={runId:first.runId,grant:first.grant,phone:first.phone,sender:boss};
@@ -276,6 +348,7 @@ try {
   await assert.rejects(activityReport({...scope,runId:pending.runId},pending.activity),/access changed/);
   assert.match(String(await ask("Who messaged me today?")),/permission/);
   assert.match(String(await ask("昨天我跟谁对话过通过 WhatsApp Business？")),/没有查阅/);
+  await deliverVoice(list,/尚未新增定时发送[\s\S]*每天早晨发给我未回消息 CANARY$/,true);
   await exportQA(data);
   console.log(data.length+" generated activity answers verified on both interfaces.");
 } finally {

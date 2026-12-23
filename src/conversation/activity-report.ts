@@ -1,3 +1,5 @@
+import {compose,authorizedRead} from "./compose.ts";
+import {insightReport} from "./insights.ts";
 import {pool} from "../db.ts";
 import {config} from "../config.ts";
 import {archiveRows} from "../number-a-archive.ts";
@@ -16,6 +18,14 @@ export async function activityReport(scope:CustomerAccess,activity:Activity,over
     "你指的是雙向溝通的客戶，還是未見團隊回覆的客戶？")};
   if(activity.invalid) return {text:local("Please give a valid start and end date in YYYY-MM-DD format.",
     "请用 YYYY-MM-DD 提供有效的起止日期。","請用 YYYY-MM-DD 提供有效的起止日期。")};
+  const authorize=authorizedRead(scope);
+  if(activity.metric && activity.period) {
+    const report=await insightReport(scope,activity,lang);
+    const names=report.names;
+    const lead=await compose({...report.facts,messagesForFirst:report.facts.top[0]?.n},lang,authorize,activity.metric==="trend"?[]:names);
+    if(!await authorize()) throw new Error("Customer access changed");
+    return {activity:report.activity,text:lead ? lead+"\n"+report.text : report.text};
+  }
   const {filter,period,count,offset=0,priority=false}=activity;
   const size=Math.min(8,config.agent.humanHistoryLimit);
   const params:unknown[]=[config.archiveId,period?.start,period && addDays(period.end,1),filter,count?0:priority?1:size,offset,priority,[...activity.within??[],filter]];
@@ -96,6 +106,14 @@ export async function activityReport(scope:CustomerAccess,activity:Activity,over
   if(!row.total) lines.push(local("No matching synced conversations found.","已同步的对话中未找到匹配记录。","已同步的對話中未找到符合紀錄。"));
   if(row.latest_message && (!period || row.latest_message.slice(0,10)<period.end)) {
     lines.push(local("Latest synced message","最新已同步消息","最新已同步訊息")+" · "+row.latest_message+" HKT");
+  }
+  if(!offset && !activity.ambiguous){
+    const lead=await compose({filter,period,priority,total:row.total,waiting:row.waiting,both:row.both,
+      within:activity.within,latest:row.latest_message,format:count?"count":"list"},lang,authorize);
+    if(!await authorize()) throw new Error("Customer access changed");
+    if(lead) {
+      lines.unshift(lead);
+    }
   }
   if(priority && row.items?.length) {
     const item=row.items[0];
