@@ -1,7 +1,7 @@
-import {pool} from "../db.ts";
-import {config} from "../config.ts";
-import {privatePlan} from "../llm.ts";
-import {permission,consoleReader,type CustomerAccess} from "../customer/access.ts";
+import {pool} from "../../../src/db.ts";
+import {config} from "../../../src/config.ts";
+import {privatePlan} from "../../../src/llm.ts";
+import {permission,consoleReader,type CustomerAccess} from "../../../src/customer/access.ts";
 import {languageInstruction,type Language} from "../language.ts";
 import {falseDenial} from "./assistant-intent.ts";
 

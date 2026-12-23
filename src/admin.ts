@@ -1,3 +1,4 @@
+import {memory} from "./admin/memory.ts";
 import { agentChat } from "./admin/agent-chat.ts";
 import { router as bossWiki } from "./admin/boss-wiki.ts";
 import { router as numberA } from "./admin/number-a.ts";
@@ -35,7 +36,7 @@ function isAuthorized(header: string | undefined): boolean {
   return timingSafeEqual(digest(password), digest(config.adminPassword));
 }
 
-export function createAdminRouter(wakeWorker: () => void) {
+export function createAdminRouter(wakeWorker: () => void, chat=agentChat) {
   const admin = express.Router();
 
   admin.use((req, res, next) => {
@@ -69,7 +70,8 @@ export function createAdminRouter(wakeWorker: () => void) {
 
   admin.use("/api/demo", demoAdmin);
   admin.use("/api/wiki", bossWiki);
-  admin.use("/api/agent-chat", agentChat);
+  admin.use("/api/agent-chat", chat);
+  admin.use("/api/memory",memory);
   if (config.linked) admin.use("/api/number-a", numberA);
   admin.use(conversations, createSettingsRouter(wakeWorker));
 
@@ -141,7 +143,7 @@ export function createAdminRouter(wakeWorker: () => void) {
 
   admin.get("/api/agent-runs", async (req, res) => {
     const { rows } = await pool.query<{ input: unknown }>(
-      `SELECT r.id, r.conversation_id, r.status, r.delivery_state, r.model, r.input, r.output, r.error, r.latency_ms,
+      `SELECT r.id, r.conversation_id, r.status, r.delivery_state, r.model, CASE WHEN r.delivery_source='boss-api' THEN NULL ELSE r.input END AS input, r.output, r.error, r.latency_ms,
               r.created_at, r.finished_at, c.wa_id, c.profile_name, r.context_usage,
               r.input_tokens, r.output_tokens
        FROM agent_runs r

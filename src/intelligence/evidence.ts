@@ -1,0 +1,153 @@
+import { pool } from "../db.ts";
+import { config } from "../config.ts";
+import { addDays,hongKongNow } from "../hk-time.ts";
+import { permission,consoleReader,type CustomerAccess,type ReportAccess } from "../customer/access.ts";
+import { archiveRows,maskLoginPair } from "../number-a-archive.ts";
+import { customerEvidence,resolveCustomer } from "../conversation/customer-chats.ts";
+import type { CustomerFocus } from "../conversation/follow-up.ts";
+import type { Activity } from "../conversation/activity.ts";
+import { redactSensitive } from "../sensitive.ts";
+import { decide,record,type Authorize,type Plan,type Report,type Filter } from "./model.ts";
+
+type Scope = CustomerAccess|ReportAccess;
+export function allowed(scope:Scope):Authorize {
+  return async()=>{
+    const args:unknown[]=scope===consoleReader?[config.archiveId]:[];
+    const cond=permission(scope,args);
+    return (await pool.query("SELECT 1 WHERE "+cond,args)).rowCount===1;
+  };
+}
+
+export type Evidence = {
+  facts:unknown; required:string[]; names:Map<string,string>; scope?:CustomerFocus;
+  analysis?:Awaited<ReturnType<typeof customerEvidence>>; authorize:Authorize;
+};
+const safe=(v:string)=>redactSensitive(maskLoginPair(v)).split("\n").join(" ").slice(0,300);
+const label=(name:string,phone:string)=>(safe(name||"").slice(0,55)+" …"+phone.slice(-4)).trim();
+
+export function groupGoal(p:Plan,prior?:CustomerFocus):Activity {
+  const old=prior && "kind" in prior ? prior : undefined;
+  if(p.action==="repeat" && old) return {...old,language:p.language};
+  const reuse=old && (p.previous||p.more||p.narrow);
+  const report=p.more && old?.report ? old.report:p.report;
+  const filter=p.more && old ? old.filter:p.filter;
+  const today=hongKongNow().date;
+  const period=p.period ?? (reuse ? old.period:undefined) ??
+    (["list","count","followup"].includes(report)?undefined:{start:addDays(today,-29),end:today});
+  const within=old && p.narrow ? Array.from(new Set([...(old.within??[]),old.filter])) : p.more?old?.within:undefined;
+  return {kind:"activity",report,filter,period,language:p.language,chinese:p.language!=="english",count:report==="count",
+    offset:p.more && old ? (old.offset??0)+(old.pageSize??8):0,within};
+}
+
+type Entry={id:string;name:string;n:number;days:number;received:number;prev:number;waiting:boolean;last:string;
+  reply_minutes:number|null; samples?:{speaker:string;day:string;body:string}[]};
+
+const specialists:Partial<Record<Report,string>>={
+  importance:"Rank follow-up priority using the latest need, unanswered requests, urgency and commitments. Engagement is not revenue.",
+  opportunity:"Look for concrete purchase intent, latest objections, reversals and missing decisions.",
+  complaints:"Identify service complaints, what was resolved and what is outstanding.",
+  promises:"Find actual staff promises and later completion evidence. Distinguish requests.",
+  needs:"Identify recurring client needs and product requests with examples.",
+  followup:"Rank unresolved inbound requests by urgency, age and impact.",
+};
+export async function groupEvidence(scope:Scope,goal:Activity,question:string):Promise<Evidence> {
+  const report=goal.report??"list", period=goal.period;
+  const authorize=allowed(scope);
+  const start=period?.start;
+  const end=period?.end;
+  const previous=start && end ? addDays(start,-1-Math.round((Date.parse(end)-Date.parse(start))/86400000)):undefined;
+  const expert=specialists[report];
+  const limit=Math.min(config.agent.humanHistoryLimit,expert?8:report==="volume" || report==="risk"?3:8);
+  const criteria:Filter[]=[...goal.within??[],goal.filter];
+  if(report==="followup") criteria.push("waiting");
+  const args:unknown[]=[config.archiveId,start,end,previous,criteria,report,goal.count?0:limit,goal.offset??0,!!expert,goal.afterMessage];
+  const {rows:[row]}=await pool.query(`
+    WITH gate AS (SELECT ${permission(scope,args)} AS ok),
+    base AS (
+      SELECT contact_wa_id AS id,customer_name AS name,message_id,sent_at,direction='inbound' AS incoming,
+        (sent_at AT TIME ZONE 'Asia/Hong_Kong')::date AS day,CASE WHEN $9 THEN left(content,300) END AS body
+      FROM (${archiveRows}) a WHERE source_id=$1 AND (SELECT ok FROM gate)
+        AND contact_wa_id ~ '^[1-9][0-9]{5,14}$' AND sent_at<=now()
+    ), events AS (
+      SELECT *, day BETWEEN coalesce($2::date,'-infinity') AND coalesce($3::date,'infinity') AS inside,
+        min(sent_at) FILTER(WHERE NOT incoming) OVER(PARTITION BY id ORDER BY sent_at,message_id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS following
+      FROM base
+    ), measured AS (
+      SELECT id,max(name) AS name,count(*) FILTER(WHERE inside)::int AS n,
+        count(*) FILTER(WHERE day>=$4::date AND day<$2::date)::int AS prev,
+        count(DISTINCT day) FILTER(WHERE inside)::int AS days,
+        count(*) FILTER(WHERE inside AND incoming)::int AS received,
+        min(day) AS first,max(day) FILTER(WHERE inside) AS last,
+        max(sent_at) FILTER(WHERE inside) AS stamp,max(message_id) FILTER(WHERE inside AND incoming) AS incoming_id,
+        coalesce(max(sent_at) FILTER(WHERE inside AND incoming)=max(sent_at)
+          AND max(sent_at)>coalesce(max(sent_at) FILTER(WHERE NOT incoming),'-infinity'),false) AS waiting,
+        round(avg(extract(epoch FROM following-sent_at)/60) FILTER(WHERE inside AND incoming AND following IS NOT NULL)) AS reply_minutes
+      FROM events GROUP BY id
+    ), matched AS (
+      SELECT * FROM measured WHERE (CASE WHEN $6='risk' THEN prev>n ELSE n>0 END)
+        AND ($10::bigint IS NULL OR incoming_id>$10) AND NOT EXISTS(SELECT 1 FROM unnest($5::text[]) f WHERE NOT CASE f
+          WHEN 'all' THEN true WHEN 'inbound' THEN received>0 WHEN 'outbound' THEN n>received
+          WHEN 'waiting' THEN waiting WHEN 'both' THEN received>0 AND n>received
+          WHEN 'new' THEN $2 IS NULL OR first>=$2 ELSE false END)
+    ), page AS (
+      SELECT * FROM matched ORDER BY CASE WHEN $6='volume' THEN n WHEN $6='risk' THEN prev-n END DESC,
+        CASE WHEN $6='volume' THEN days END DESC, CASE WHEN $6='response' THEN reply_minutes END DESC NULLS LAST,
+        CASE WHEN $6 IN ('volume','risk') THEN NULL ELSE stamp END DESC,id LIMIT $7 OFFSET $8
+    )
+    SELECT (SELECT ok FROM gate) AS allowed,count(*)::int AS total,
+      count(*) FILTER(WHERE received>0 AND n>received)::int AS both,count(*) FILTER(WHERE waiting)::int AS waiting,
+      coalesce(sum(n),0)::int AS messages,(SELECT count(*)::int FROM measured WHERE prev>0) AS previous_contacts,
+      (SELECT coalesce(sum(prev),0)::int FROM measured) AS previous_messages,(SELECT max(day)::text FROM base) AS latest,
+      (SELECT count(*)::int FROM matched WHERE n=(SELECT max(n) FROM matched)) AS tied,
+      (SELECT json_agg(p) FROM (SELECT page.*,
+        CASE WHEN $9 THEN (SELECT json_agg(x) FROM (SELECT day,CASE WHEN incoming THEN 'customer' ELSE 'staff' END AS speaker,body
+           FROM events WHERE id=page.id AND inside AND body IS NOT NULL ORDER BY sent_at DESC,message_id DESC LIMIT 4) x) END AS samples
+        FROM page) p) AS people
+    FROM matched`,args);
+  if(!row.allowed) throw Error("Read unavailable");
+  const names=new Map<string,string>();
+  const people=(row.people??[] as Entry[]).map((e:Entry,i:number)=>{
+    const ref="{C"+(i+1)+"}";
+    names.set(ref,label(e.name,e.id));
+    return {ref,messages:e.n,activeDays:e.days,last:e.last,incoming:e.received,waiting:e.waiting,
+      previousMessages:e.prev,meanMinutesToNextStaffMessage:e.reply_minutes,
+      samples:e.samples?.map(x=>({...x,body:safe(x.body).slice(0,160)}))};
+  });
+  const facts={source:"Synced team WhatsApp, Hong Kong dates",report,period,criteria,latest:row.latest,
+    totalContacts:row.total,teamAndCustomer:row.both,waiting:row.waiting,messages:row.messages,
+    ...(report==="volume" && {tiedAtTop:row.tied}),...(report==="trend" && {previousStart:previous,
+    previousContacts:row.previous_contacts,previousMessages:row.previous_messages}),offset:goal.offset,
+    ...(expert && {coverage:"Latest four excerpts for each contact on this page only. State limits. No confirmed revenue."}),
+    people};
+  const review=expert && people.length ? await decide("sales",expert+
+    ' Use only the evidence. Return {"analysis":"brief evidence with dates and exact {C1} style references, no names"}. State uncertainty and sample scope.',
+    {question,facts},authorize,v=>record(v)&&typeof v.analysis==="string"&&v.analysis.length<1800?v.analysis:undefined):undefined;
+  const required=report==="volume" && people.length?[people[0].ref,String(people[0].messages)]:
+    goal.count?[String(row.total)]:report==="list"?people.map((p:{ref:string})=>p.ref):[];
+  return {facts:{...facts,review},names,required,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit}};
+}
+
+export async function individual(scope:CustomerAccess,plan:Plan,text:string,focus?:CustomerFocus):Promise<Evidence>{
+  const authorize=allowed(scope);
+  const person=plan.target ? await resolveCustomer(scope,plan.target) :
+    plan.previous && focus && "phone" in focus?focus:undefined;
+  const names=new Map<string,string>();
+  if(!person) return {facts:{unresolvedIndividual:true,ambiguous:person===null,askForOneIdentifier:true},
+    names,required:[],authorize,scope:{pending:"overview",requested:plan.topic,range:plan.period,whatsAppOnly:plan.whatsappOnly,chinese:plan.language!=="english"}};
+  names.set("{C1}",label(person.label,person.phone));
+  const topic=plan.topic;
+  if(["messages","latest","chat"].includes(topic) || (plan.period && !["status","documents"].includes(topic))) {
+    const params:unknown[]=[config.archiveId,person.phone,plan.period?.start,plan.period?.end,topic==="messages"||topic==="latest",Math.min(config.agent.humanHistoryLimit,topic==="latest"?1:8)];
+    const {rows}=await pool.query(`SELECT direction AS speaker,to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS hkt,left(content,500) AS body
+      FROM (${archiveRows}) src WHERE source_id=$1 AND contact_wa_id=$2 AND ${permission(scope,params)}
+      AND sent_at<=now() AND (sent_at AT TIME ZONE 'Asia/Hong_Kong')::date BETWEEN coalesce($3::date,'-infinity') AND coalesce($4::date,'infinity')
+      AND (NOT $5 OR direction='inbound') ORDER BY sent_at DESC,message_id DESC LIMIT $6`,params);
+    return {facts:{topic,period:plan.period,contact:"{C1}",inbound:"customer",outbound:"staff",messages:rows.map(x=>({...x,body:safe(x.body??"")}))},
+      names,required:[],authorize,scope:{...person,requested:topic,range:plan.period,whatsAppOnly:plan.whatsappOnly}};
+  }
+  const analysis=await customerEvidence(scope,person.phone,{text,target:plan.target,overview:topic==="summary",status:topic==="status",
+    whatsAppOnly:plan.whatsappOnly||topic!=="status",chinese:plan.language!=="english"},
+    topic==="documents"&&!plan.whatsappOnly?"documents":topic==="draft"?"draft":undefined,plan.language);
+  return {facts:{topic,contact:"{C1}",whatsApp:analysis.evidence,coverage:analysis.context?.coverage,
+    linked:analysis.context?.facts.slice(0,8).map(x=>x.slice(0,400))},analysis,names,required:[],scope:{...person,requested:topic,range:plan.period,whatsAppOnly:plan.whatsappOnly},authorize:analysis.authorize};
+}

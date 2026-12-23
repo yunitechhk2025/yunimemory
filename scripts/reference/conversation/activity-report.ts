@@ -1,12 +1,12 @@
 import {compose,authorizedRead} from "./compose.ts";
 import {insightReport} from "./insights.ts";
-import {pool} from "../db.ts";
-import {config} from "../config.ts";
-import {archiveRows} from "../number-a-archive.ts";
-import {permission,type CustomerAccess} from "../customer/access.ts";
+import {pool} from "../../../src/db.ts";
+import {config} from "../../../src/config.ts";
+import {archiveRows} from "../../../src/number-a-archive.ts";
+import {permission,type CustomerAccess} from "../../../src/customer/access.ts";
 import {say,type Language} from "../language.ts";
-import {redactSensitive} from "../sensitive.ts";
-import {addDays} from "../hk-time.ts";
+import {redactSensitive} from "../../../src/sensitive.ts";
+import {addDays} from "../../../src/hk-time.ts";
 import type {Activity} from "./activity.ts";
 
 export async function activityReport(scope:CustomerAccess,activity:Activity,override?:Language) {

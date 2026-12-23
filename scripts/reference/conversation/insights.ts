@@ -1,12 +1,12 @@
-import {privatePlan} from "../llm.ts";
+import {privatePlan} from "../../../src/llm.ts";
 import {authorizedRead} from "./compose.ts";
-import {config} from "../config.ts";
-import {pool} from "../db.ts";
-import {permission,type CustomerAccess} from "../customer/access.ts";
-import {addDays,hongKongNow} from "../hk-time.ts";
+import {config} from "../../../src/config.ts";
+import {pool} from "../../../src/db.ts";
+import {permission,type CustomerAccess} from "../../../src/customer/access.ts";
+import {addDays,hongKongNow} from "../../../src/hk-time.ts";
 import {say,type Language} from "../language.ts";
-import {archiveRows,maskLoginPair} from "../number-a-archive.ts";
-import {redactSensitive} from "../sensitive.ts";
+import {archiveRows,maskLoginPair} from "../../../src/number-a-archive.ts";
+import {redactSensitive} from "../../../src/sensitive.ts";
 import {type Activity,type Period} from "./activity.ts";
 
 function priorRange({start,end}:Period) {

@@ -1,9 +1,9 @@
 import {languageRequest,ruleLanguage} from "./language.ts";
 import { privateRequest, outsideArchiveLookup } from "./conversation/requirements.ts";
 import { feedback } from "./feedback-styles.ts";
-import { pool } from "./db.ts";
-import type { Tools } from "./llm.ts";
-import { redactSensitive } from "./sensitive.ts";
+import { pool } from "../../src/db.ts";
+import type { Tools } from "../../src/llm.ts";
+import { redactSensitive } from "../../src/sensitive.ts";
 
 const RULE_LIMIT = 20;
 const TEXT_LIMIT = 400;

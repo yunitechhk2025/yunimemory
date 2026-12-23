@@ -11,7 +11,7 @@ Object.assign(process.env, {WA_AGENT_PHONE_NUMBER_ID:"learning-"+randomUUID(), W
   WA_AGENT_APP_SECRET:"test",WA_AGENT_ACCESS_TOKEN:"test",ADMIN_PASSWORD:"test",LLM_BASE_URL:"http://127.0.0.1:1",LLM_API_KEY:"test"});
 const {pool,applySchema} = await import("../src/db.ts");
 const {config} = await import("../src/config.ts");
-const {replyPreferences} = await import("../src/reply-preferences.ts");
+const {replyPreferences} = await import("./reference/reply-preferences.ts");
 const {processFeedback,learningReport,setDefault,reviewFeedback} = await import("../src/learning.ts");
 await applySchema();
 await applySchema();
@@ -131,7 +131,7 @@ await assert.rejects(reviewFeedback("test","retired-route"),/unavailable/);
 data.style="send_email";
 await assert.rejects(reviewFeedback("hello",key),/Invalid classification/);
 // Exercise the real agent prompt and send path with both transports intercepted.
-const {replyToAgentConversations} = await import("../src/conversation/agent.ts");
+const {replyToAgentConversations} = await import("./reference/agent.ts");
 const {rows:[owner]} = await pool.query(`SELECT cv.id FROM conversations cv JOIN contacts c ON cv.contact_id=c.id
   WHERE cv.business_phone_number_id=$1 AND c.wa_id NOT IN (SELECT wa_id FROM boss_numbers) ORDER BY cv.id LIMIT 1`,[phone]);
 let sends=0;

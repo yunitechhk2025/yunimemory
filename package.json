@@ -12,6 +12,7 @@
     "dev": "node --env-file-if-exists=.env --watch src/server.ts",
     "simulate": "node --env-file-if-exists=.env scripts/simulate.ts",
     "typecheck": "tsc --noEmit",
+    "test:model": "node --env-file-if-exists=.env scripts/orchestrator-model.ts",
     "test:unit": "node --test scripts/*-test.ts",
     "test:integration": "node scripts/test-integration.ts",
     "check": "npm run typecheck && npm run test:unit && npm run test:integration"

@@ -1,0 +1,284 @@
+import assert from "node:assert/strict";
+import {mock} from "node:test";
+import {randomUUID} from "node:crypto";
+import {once} from "node:events";
+import {createApp} from "../src/app.ts";
+import {config} from "../src/config.ts";
+import {pool,applySchema} from "../src/db.ts";
+import {numberASession,numberADigits} from "../src/number-a.ts";
+import {replyToAgentConversations} from "../src/conversation/agent.ts";
+import {approveWrite} from "../src/intelligence/orchestrator.ts";
+import {runReports} from "../src/intelligence/monitor.ts";
+import {planScenarios} from "./plan-scenarios.ts";
+import {activityScenarios} from "./activity-scenarios.ts";
+import {customerScenarios,directory} from "./customer-scenarios.ts";
+import {exportQA,type QA} from "./export-qa.ts";
+import {fixture,people,expected,periods} from "./fictional-archive.ts";
+import {hongKongNow} from "../src/hk-time.ts";
+
+const db=new URL(config.databaseUrl);
+assert.equal(db.hostname,"127.0.0.1");
+assert.match(db.pathname,/^\/yuni_ai_test_[a-f0-9]{12}$/);
+assert.equal(config.channels.agent?.phoneNumberId,"learning-test");
+const boss="85290001111",other="85290002222";
+const original=globalThis.fetch;
+const deliveries:{to:string;body:string}[]=[];
+let current:Record<string,unknown>={};
+let facts:any,fail=false,revoke=false,wrong=false,approved=true;
+let wrote=0,reviewed=0;
+const handlers:string[]=[];
+globalThis.fetch=async(url,init)=>{
+  if(String(url)==="https://planner.invalid/chat/completions"){
+    const {messages,tools}=JSON.parse(String(init?.body));
+    assert.equal(tools,undefined);
+    const task=messages[0].content.split(" ")[2].split(".")[0];
+    const input=JSON.parse(messages[1].content);
+    handlers.push(task);
+    let output;
+    if(task==="planner") {
+      assert.doesNotMatch(JSON.stringify(input),/FORBIDDEN|HIDDEN_GROUP/);
+      output={language:"simplified",...current};
+    } else if(task==="scope"){
+      output={action:"customers",report:"importance",language:"simplified"};
+    } else if(task==="writer"){
+      wrote++;
+      facts=input.facts;
+      if(input.purpose==="capability"){
+        assert.match(input.facts.businessLine,/Number A is the company's read-only WhatsApp Business customer archive/);
+        assert.match(messages[0].content,/never a contact/);
+      }
+      if(fail) return new Response("",{status:503});
+      if(revoke){
+        revoke=false;
+        await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
+      }
+      const prefix=wrong?"WRONG":"MODEL";
+      const people=(facts.people??[]).map((person:{ref:string})=>person.ref).join("、");
+      const sample=facts.report==="count" ? "在这段时间的 WhatsApp 记录里，共有 "+facts.totalContacts+" 位符合条件的客户。" :
+        facts.report==="list" ? "共 "+facts.totalContacts+" 位客户。"+(people?"本页包括 "+people+"。":"") :
+        facts.report==="volume" && facts.people.length ? "volume · 消息最多的是 "+facts.people[0].ref+" "+facts.people[0].messages+" 条。" :
+        facts.report==="importance" ? "importance · 本页有 "+facts.people.length+" 位客户可供评估。请先核对未回复的请求，消息量不能直接说明客户价值。" :
+        facts.report==="risk" ? "risk · 有 "+facts.totalContacts+" 位客户的消息量较上期下降。" :
+        facts.contact ? facts.contact+"，本次核对了该客户的 WhatsApp 记录。" :
+        input.purpose==="capability" ? "capability · 这是公司用于客户沟通的 WhatsApp 业务账号。" : undefined;
+      output=sample?{answer:prefix+" "+sample}:{answer:[prefix,input.language,input.purpose,...(input.required??[]),facts.report,facts.totalContacts,
+        facts.contact,facts.outcome,facts.unresolvedIndividual?"CLARIFY":"",facts.customerSearchAllowed===false?"DENIED":"",
+        facts.rules?.map((r:{rule:string})=>r.rule).join(" "),facts.changed,facts.askToConfirm].filter(x=>x!==undefined).join(" ")};
+    } else if(task==="verifier"){
+      reviewed++;
+      if(input.purpose==="capability") assert.match(messages[0].content,/never a contact/);
+      output={valid:!wrong,issue:"wrong answer"};
+      wrong=false;
+    } else if(task==="sales") output={analysis:"Review evidence for {C1}"};
+    else if(task==="memory") output={rule:"用简体中文回答"};
+    else if(task==="mutation") output={approved:input.proposed.name==="todo_add"};
+    else if(task==="consent") output={approved};
+    else throw Error("Unexpected agent");
+    return Response.json({choices:[{message:{content:JSON.stringify(output)},finish_reason:"stop"}]});
+  }
+  if(String(url)===config.graphUrl+"/learning-test/messages"){
+    const payload=JSON.parse(String(init?.body));
+    if(payload.type==="text") deliveries.push({to:payload.to,body:payload.text.body});
+    return Response.json({messages:[{id:randomUUID()}]});
+  }
+  assert.equal(new URL(String(url)).hostname,"127.0.0.1");
+  return original(url,init);
+};
+const server=createApp(()=>assert.fail("No background sends")).listen(0,"127.0.0.1");
+const data:QA[]=[];
+try{
+  await applySchema();
+  await applySchema();
+  if(!server.listening) await once(server,"listening");
+  const address=server.address();
+  assert.ok(address && typeof address!=="string");
+  const api="http://127.0.0.1:"+address.port+"/admin/api/agent-chat";
+  const headers={Authorization:"Basic "+Buffer.from("admin:fixture-admin").toString("base64"),"X-Requested-With":"yunimemory","Content-Type":"application/json"};
+  const ask=async(text:string,focus?:string)=>{
+    const res=await fetch(api,{method:"POST",headers,body:JSON.stringify({text,focus})});
+    assert.equal(res.status,200,text);
+    const result=await res.json();
+    assert.match(result.reply,/^MODEL /);
+    return result;
+  };
+  await pool.query("INSERT INTO llm_routes(provider,model,base_url,api_key,priority) VALUES ('openai','qa','https://planner.invalid','fixture',-250)");
+  await pool.query("INSERT INTO linked_sessions(id,phone) VALUES ($1,$2) ON CONFLICT(id) DO UPDATE SET phone=$2",[numberASession,numberADigits]);
+  const add=async(name:string,phone:string,records:[string,string,boolean][],body:string)=>{
+    const jid=phone+"@s.whatsapp.net";
+    await pool.query("INSERT INTO linked_chats(session_id,jid,phone_digits,saved_name,is_group) VALUES ($1,$2,$3,$4,$5)",
+      [numberASession,jid,phone,name,name==="HIDDEN_GROUP"]);
+    for(const [,date,out] of records) await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
+      VALUES($1,$2,$3,'text',$4,$5,$6)`,[numberASession,jid,randomUUID(),date+"+08",body,out]);
+  };
+  for(const [index,name] of people.entries())await add(name,String(85290001998+index),fixture.filter(r=>r[0]===name),"Sample task");
+  await add("HIDDEN_GROUP","85290001000",[["","2024-03-06 18:00",false]],"FORBIDDEN");
+  const ids=new Map<string,string>();
+  for(const who of [boss,other]){
+    const {rows:[cv]}=await pool.query(`WITH c AS (INSERT INTO contacts(wa_id) VALUES ($1) RETURNING id)
+      INSERT INTO conversations(contact_id,business_phone_number_id,channel) SELECT id,'learning-test','agent' FROM c RETURNING id`,[who]);
+    ids.set(who,cv.id);
+    await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1)",[who]);
+  }
+  await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[other]);
+  const voice=async(text:string,who=boss,forward=false)=>{
+    const id=randomUUID();
+    await pool.query(`WITH m AS (INSERT INTO messages(wa_message_id,conversation_id,direction,type,sent_at,raw,source)
+      VALUES ($1,$2,'inbound','audio',now(),$4,'webhook') RETURNING id),
+      a AS (INSERT INTO media(message_id,wa_media_id,kind,status) SELECT id,$1,'audio','stored' FROM m RETURNING id)
+      INSERT INTO transcripts(media_id,model,text) SELECT id,'fixture',$3 FROM a`,[id,ids.get(who),text,JSON.stringify({context:{forwarded:forward}})]);
+    await replyToAgentConversations();
+    assert.ok(deliveries.length<=1);
+    const [{to,body}={to:null,body:null}]=deliveries.splice(0);
+    if(body)assert.equal(to,who);
+    return body;
+  };
+  mock.timers.enable({apis:["Date"],now:Date.parse("2024-03-06T20:00:00+08:00")});
+  const both=async(text:string)=>{
+    const res=await ask(text);
+    const sent=await voice(text);
+    assert.equal(sent,res.reply,text);
+    return res;
+  };
+  const dates:Record<string,string>={"this week":"week","last week":"lastWeek","this month":"month","last month":"lastMonth"};
+  for(const {text,filter,date,count} of [...activityScenarios(),...planScenarios()]){
+    current={action:"customers",report:count?"count":"list",filter,period:dates[date]??date};
+    const rows=expected(date,filter);
+    const res=await both(text);
+    assert.equal(facts.totalContacts,rows.length,text);
+    if(date!=="all")assert.deepEqual(facts.period,{start:periods[date][0],end:periods[date][1]});
+    for(const [name] of count?[]:rows.slice(0,8))assert.ok(res.reply.includes(name),text);
+    assert.doesNotMatch(res.reply,/HIDDEN_GROUP|FORBIDDEN|Number A|Google Drive/);
+    data.push({question:text,filter,date,count,expected:rows.length,answer:res.reply});
+  }
+  console.log(data.length,"generated cohort questions passed on preview and simulated WhatsApp");
+  for(const prefix of ["","你看","你觉得","请你分析一下","请问","帮我看看"])for(const who of ["哪个客户","哪位客户","哪一位客户"])for(const [suffix,goal] of [["聊得最多","volume"],["最重要","importance"],["有流失风险","risk"]]){
+    current={action:"customers",report:goal};
+    const question=prefix+(goal==="volume"?"我跟":"")+who+suffix+"？";
+    const res=await both(question);
+    assert.ok(res.reply.includes(goal));
+    if(goal==="volume") assert.match(res.reply,/Avery …1998 3/);
+    data.push({question,answer:res.reply,filter:goal,date:"last 30 days",count:false,expected:goal==="risk"?0:goal==="volume"?3:9});
+  }
+  current={action:"clarify"};
+  const recovered="我想让你通过 database 分析哪个客户最重要。";
+  const reviewedScope=await both(recovered);
+  assert.equal(facts.report,"importance");
+  assert.equal(facts.totalContacts,9);
+  assert.ok(handlers.includes("scope"));
+  data.push({question:recovered,answer:reviewedScope.reply,filter:"importance",date:"last 30 days",count:false,expected:9});
+  for(const a of [""," "])for(const b of [""," "]){
+    current={action:"capability"};
+    const question="你知道"+a+"Number A"+b+"吗？";
+    const res=await both(question);
+    assert.match(res.reply,/capability/);
+    data.push({question,answer:res.reply,filter:"capability",date:"n/a",count:false,expected:0});
+  }
+  current={action:"customers",report:"volume"};
+  wrong=true;
+  const ranking=await both("呃，这一个月内看看我跟哪个客户聊得最多吧。");
+  current={action:"correction"};
+  assert.equal((await ask("太笨了，听不明白我说话吗？",ranking.focus)).reply,ranking.reply);
+  assert.equal(await voice("太笨了，听不明白我说话吗？"),ranking.reply);
+  for(const report of ["trend","response","needs","followup","promises","opportunity","complaints"]){
+    current={action:"customers",report};
+    await both("Business analysis "+report);
+    assert.equal(facts.report,report);
+    if(report==="trend")assert.equal(facts.messages,14);
+    if(report==="followup")assert.equal(facts.waiting,5);
+  }
+  for(const person of directory)await add(person.saved,person.phone,[["","2024-03-06 13:00",false]],person.marker);
+  let named=0;
+  for(const {person,kind,text} of customerScenarios()){
+    current={action:"contact",target:person.names.find(name=>text.toLowerCase().includes(name.toLowerCase())),topic:kind==="overview"?"summary":kind,whatsappOnly:true};
+    const res=await both(text);
+    assert.ok(res.reply.includes(person.saved),text);
+    assert.ok(JSON.stringify(facts).includes(person.marker),text);
+    data.push({question:text,filter:kind,date:"all",count:false,expected:1,answer:res.reply});
+    named++;
+  }
+  console.log(named,"named questions passed on preview and simulated WhatsApp");
+  current={action:"contact",target:"Robin"};
+  assert.match((await both("my customer Robin")).reply,/CLARIFY/);
+  current={action:"customers",report:"count"};
+  assert.match(await voice("who?",other)??"",/DENIED/);
+  current={action:"remember",write:true,quote:"Prefer short replies"};
+  const instruction="Please remember Prefer short replies";
+  await ask(instruction);
+  await voice(instruction,boss,true);
+  approved=false;
+  await voice(instruction);
+  assert.equal((await pool.query("SELECT count(*)::int n FROM boss_rules")).rows[0].n,0);
+  approved=true;
+  await voice(instruction);
+  current={action:"preferences"};
+  assert.match(await voice("rules")??"",/Prefer short replies/);
+  assert.doesNotMatch(await voice("rules",other)??"",/Prefer short replies/);
+  current={action:"undo",write:true,quote:"undo"};
+  await voice("undo");
+  assert.equal((await pool.query("SELECT count(*)::int n FROM boss_rules")).rows[0].n,0);
+  assert.equal(await approveWrite("add task","todo_add",{},async()=>true),true);
+  assert.equal(await approveWrite("add task","calendar_delete",{},async()=>true),false);
+  for(const forwarded of [true,false]) {
+    current={action:"chat"};
+    await voice("用简体中文回答",boss,forwarded);
+    current={action:"remember",previous:true,write:true,quote:"记住上一句"};
+    await voice("记住上一句");
+    assert.equal((await pool.query("SELECT * FROM boss_rules WHERE rule='用简体中文回答'")).rowCount,forwarded?0:1);
+  }
+  const due=new Date((await pool.query("SELECT now()+interval '2 minutes' t")).rows[0].t);
+  current={action:"schedule",write:true,quote:"daily",report:"list",filter:"waiting",minute:hongKongNow(due).minutes};
+  assert.match(await voice("daily")??"",/true/);
+  assert.equal((await pool.query("SELECT * FROM yuni_reports")).rowCount,0);
+  current={action:"confirm"};
+  await voice("confirm");
+  assert.equal((await pool.query("SELECT * FROM yuni_reports")).rowCount,1);
+  await runReports(due);
+  await runReports(due);
+  assert.equal(deliveries.length,1);
+  assert.equal(deliveries.pop()?.to,boss);
+  const job=(await pool.query("SELECT id FROM yuni_reports")).rows[0].id;
+  current={action:"cancel",id:job,quote:"cancel",write:true};
+  await voice("cancel "+job);
+  await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+  current={action:"confirm"};
+  await voice("confirm");
+  assert.equal((await pool.query("SELECT id FROM yuni_reports WHERE enabled")).rowCount,1);
+  current={action:"schedule",write:true,quote:"monitor",report:"followup",filter:"waiting",minute:480,event:true};
+  await voice("monitor");
+  current={action:"confirm"};
+  await voice("confirm");
+  await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
+    VALUES($1,'85290001998@s.whatsapp.net',$2,'text',now()-interval '1 minute','Need help',false)`,[numberASession,randomUUID()]);
+  await runReports(due);
+  await runReports(due);
+  assert.equal(deliveries.length,1);
+  assert.equal(deliveries.pop()?.to,boss);
+  const memory=api.replace("agent-chat","memory");
+  assert.equal((await fetch(memory)).status,401);
+  const stats=await fetch(memory,{headers});
+  assert.equal(stats.status,200);
+  const dashboard=await stats.text();
+  assert.doesNotMatch(dashboard,/用简体中文回答|Prefer short replies|8529000/);
+  assert.equal(JSON.parse(dashboard).reports,1);
+  const request={method:"POST",headers:{Authorization:headers.Authorization,"Content-Type":"application/json"},body:"{}"};
+  assert.equal((await fetch(memory+"/preview",request)).status,403);
+  assert.equal((await fetch(api,request)).status,403);
+  assert.equal((await fetch(api,{...request,headers,body:JSON.stringify({text:"x".repeat(4097)})})).status,400);
+  const stored=await pool.query(`SELECT 1 FROM messages WHERE source IN ('archive-api','memory-api') AND
+    (raw<>'{}'::jsonb OR text_body LIKE '%MODEL%' OR text_body LIKE '%Avery%')`);
+  assert.equal(stored.rowCount,0);
+  current={action:"customers",report:"volume"};
+  revoke=true;
+  assert.equal(await voice("rank"),null);
+  fail=true;
+  assert.equal(await voice("rank"),null);
+  assert.equal((await pool.query("SELECT 1 FROM agent_runs WHERE status='running'")).rowCount,0);
+  assert.ok(handlers.includes("sales") && reviewed>0 && wrote>reviewed);
+  await exportQA(data);
+  console.log(data.length,"new QA rows, source isolation, retries, confirmation, private monitoring, revocation and terminal model failure passed");
+}finally{
+  mock.timers.reset();
+  globalThis.fetch=original;
+  server.close();
+  await pool.end();
+}

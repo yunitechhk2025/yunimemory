@@ -62,7 +62,8 @@ function sanitizeMessage(raw: RecordValue): RecordValue {
     to: plain(raw.to),
     timestamp: plain(raw.timestamp),
     type,
-    context: { id: plain(object(raw.context).id) },
+    context: { id: plain(object(raw.context).id),
+      ...(object(raw.context).forwarded === true || object(raw.context).frequently_forwarded === true ? {forwarded:true} : {}) },
   };
   const part = object(raw[type]);
   if (type === "text") msg.text = { body: clean(part.body) };

@@ -14,6 +14,11 @@ Yuni Memory records WhatsApp conversations and runs Yuni's customer and boss ass
 - Put schema changes in [db/schema.sql](db/schema.sql). Startup applies this file to both fresh and existing databases. Keep schema statements repeatable and preserve older rows, including the linked-phone `legacy` session.
 - Keep secret values out of source control, logs, and admin responses. Use key hints in the UI. Treat raw payloads, message history, model inputs, QR codes, and linked auth files as private data.
 
+## Agent implementation and verification
+
+- Keep all natural-language intent and reply decisions for boss text, transcripts and admin preview in the shared AI orchestration flow. Do not introduce regex, keyword routers or canned replies. Keep server authority, schema validation, evidence computation and redaction independent of the model.
+- Preserve earlier regressions. After each revision run `npm run check` to regenerate and compare the fictional QA dataset on the current handlers. Keep historical fixtures separate from live-path tests. Report simulated and configured-provider results separately. Never export private customer data.
+
 ## Invariants
 
 - Keep generated customer questions in the automated checks for both the admin preview and boss chat. Test name-only replies, clarification, contact changes, speaker, date, evidence and permission boundaries when changing customer routing.

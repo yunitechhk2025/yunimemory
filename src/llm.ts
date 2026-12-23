@@ -542,19 +542,25 @@ export async function describeWikiPhoto(image:ImagePart, allowed:()=>Promise<boo
   throw new Error("Photo analysis unavailable");
 }
 
-export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<boolean>) {
-  const signal=AbortSignal.timeout(15000);
-  for(const route of await enabledRoutes()){
+export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<boolean>,limit=1024,
+  accept?:(value:unknown,model:string,key:string)=>boolean) {
+  const routes=await enabledRoutes();
+  const deadline=performance.now()+15000;
+  for(const [index,route] of routes.entries()){
+    const remaining=deadline-performance.now();
+    if(remaining<=0) return;
+    const signal=AbortSignal.timeout(Math.ceil(remaining/Math.min(routes.length-index,2)));
     if(signal.aborted || !await authorized()) return;
     try {
       const {message,finishReason}=await request(route,messages,undefined,undefined,signal,2048);
-      if(message.tool_calls?.length || (finishReason && finishReason!=="stop")) return;
+      if(message.tool_calls?.length || (finishReason && finishReason!=="stop")) continue;
       const content=messageText(message.content).trim();
-      if(content.length>1024) return;
+      if(content.length>limit) continue;
       const plan:unknown=JSON.parse(content.replace(/^```(?:json)?\s*([\s\S]*)\s*```$/iu,"$1"));
-      return await authorized() ? plan : undefined;
+      if(!await authorized()) return;
+      if(!accept || accept(plan,route.model,routeKey(route))) return plan;
     } catch {
-      if(signal.aborted) return;
+      continue;
     }
   }
 }

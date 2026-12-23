@@ -1,3 +1,4 @@
+import {tickReports} from "./intelligence/monitor.ts";
 import { scheduleCustomerSync } from "./customer/store.ts";
 import { readNextWikiPhoto, transcribeNumberA } from "./number-a-media.ts";
 // Background loop: normalize new webhook events (agent-number messages are
@@ -193,7 +194,7 @@ export function kick(): void {
   wake?.();
 }
 
-export async function runWorker(): Promise<never> {
+export async function runWorker(respond=replyToAgentConversations): Promise<never> {
   for (;;) {
     workRequested = false;
     try {
@@ -201,8 +202,9 @@ export async function runWorker(): Promise<never> {
       await keepPendingAgentTyping();
       void prepareMedia();
       scheduleCustomerSync();
-      await replyToAgentConversations(kick);
+      await respond(kick);
       scheduleFeedback();
+      tickReports();
       await sendDueBriefs();
     } catch (err) {
       console.error("worker tick failed:", err);

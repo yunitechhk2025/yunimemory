@@ -1,0 +1,47 @@
+import {planTurn,writeAnswer} from "../src/intelligence/model.ts";
+import assert from "node:assert/strict";
+import {systemKnowledge} from "../src/conversation/system-knowledge.ts";
+import {pool} from "../src/db.ts";
+const authorized=async()=>true;
+const cases=[
+  ["你看我跟哪一位客户聊得最多？","customers","volume"],
+  ["你觉得哪一位客户最重要？","customers","importance"],
+  ["你觉得哪一位客户有流失风险？","customers","risk"],
+  ["你知道 Number A 吗？","capability"],
+  ["你知道Number A吗？","capability"],
+  ["你为什么说未确认是哪一位客户？","explain"],
+  ["呃，这一个月内看看我跟哪个客户聊得最多吧。","customers","volume"],
+  ["how many custom do i have","customers","count"],
+  ["我想让你通过 database 分析哪个客户最重要。","customers","importance"],
+  ["昨天我跟谁对话过通过 WhatsApp Business？","customers","list"],
+  ["我都跟哪些客户交流过？","customers","list"],
+  ["太笨了，听不明白我说话吗？","repeat"],
+  ["每天早上八点发给我未回复的客户","schedule"],
+  ["my customer Avery","contact"],
+  ["hi","chat"],
+  ["尋日有幾多位客人主動搵過我哋呀？","customers","count"]
+];
+try{
+  for(let i=0;i<cases.length;i+=3){
+    await Promise.all(cases.slice(i,i+3).map(async([question,goal,report],j)=>{
+      try{
+        const focus=goal==="repeat"?{kind:"activity" as const,filter:"all" as const,report:"volume" as const,language:"simplified" as const,chinese:true,count:false}:undefined;
+        const p=await planTurn(question,focus,{preview:false,customerAccess:true,preferences:[]},authorized);
+        const ok=p.action===goal && (!report || p.report===report) &&
+          (goal!=="schedule" || p.write && p.minute===480 && p.filter==="waiting") &&
+          (goal!=="contact" || p.target==="Avery");
+        console.log(i+j,ok,p.action,p.report,p.language,p.filter,p.minute);
+        if(!ok)process.exitCode=1;
+      }catch{console.log(i+j,"invalid");process.exitCode=1}
+    }));
+  }
+  const capability=await writeAnswer({question:cases[3][0],language:"simplified",purpose:"capability",
+    facts:{businessLine:systemKnowledge,customerArchiveReadOnly:true,customerSearchAllowed:true,currentRecordsRetrieved:false,changesMade:false}},
+    authorized,true);
+  assert.match(capability,/WhatsApp|业务|客户对话/);
+  assert.doesNotMatch(capability,/Number [AB]|哪一位|哪位客户|完整姓名|电话号码|無法確認|无法确认|无法确定/iu);
+  console.log("Verified capability reply",capability);
+  const answer=await writeAnswer({question:cases[0][0],language:"simplified",purpose:"volume",
+    facts:{period:"last 30 days",people:[{ref:"{C1}",messages:17,activeDays:8},{ref:"{C2}",messages:10,activeDays:2}]}},authorized,true,["{C1}","17"]);
+  console.log("Verified synthetic reply",answer);
+}finally{await pool.end()}

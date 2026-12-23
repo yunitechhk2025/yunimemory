@@ -31,9 +31,3 @@ export function executivePrompt() {
     "For decisions, compare options against the objective and explain the most important trade-off. "+
     "For drafts, produce usable wording here. Only change external records when clearly requested and authorized.";
 }
-
-export function reviewOnly(messages:string[]) {
-  if (messages.length!==1) return false;
-  const text=messages[0].trim().replace(/[?.!？。！]+$/u,"");
-  return /^(?:what (?:should I focus on|are my priorities|do I need to do)(?: today)?|what have I forgotten|did I promise anyone anything(?: last week)?|(?:please )?(?:prepare|brief) me for (?:today['’]s|tomorrow['’]s|my next|the) (?:customer )?meeting|(?:今日|今天)(?:有咩要做|有什麼要做|有什么要做|要做什麼|要做什么|有咩重點)|(?:幫我|帮我)?(?:準備|准备)(?:明天|聽日|今日|今天)的?(?:客戶|客户)?(?:會議|会议))$/iu.test(text);
-}

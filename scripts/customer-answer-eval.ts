@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {config} from "../src/config.ts";
 import {pool} from "../src/db.ts";
-import {answerCustomerQuestion} from "../src/conversation/customer-chats.ts";
+import {answerCustomerQuestion} from "./reference/conversation/customer-chats.ts";
 import {plainWhatsApp} from "../src/plain-whatsapp.ts";
 
 assert.ok(["localhost","127.0.0.1"].includes(new URL(config.databaseUrl).hostname));

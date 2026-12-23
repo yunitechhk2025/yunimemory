@@ -1,5 +1,3 @@
-import {businessNote} from "./conversation/system-knowledge.ts";
-import {say,type Language} from "./language.ts";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import { excerpt, wikiContext, wikiTerms } from "./conversation/wiki.ts";
@@ -33,8 +31,6 @@ export const currentWikiVersions = `ARRAY(SELECT id FROM (${published}) pages)`;
 export async function readBossWiki(runId:string, sender:string, messages:string[]) {
   if (messages.length !== 1) return null;
   const question = messages[0].trim();
-  if (!/^(?:what|when|where|which|how|who|is|are|do we|remind me what|wiki)\b|[?？]$|幾多|幾時|幾錢|點樣|咩|邊個|邊度|哪[個个裡里]|什[麼么]|多少|知識庫|知识库/iu.test(question)
-    || /\b(?:create|draft|email|send|schedule|delete|edit|calendar|gmail|remind me to|update|save)\b|發送|发送|草稿|日曆|日历|日程|幫我[寫发發]|帮我[写发]|提醒我|刪除|删除|修改|記住|记住/iu.test(question)) return null;
   const terms = wikiTerms(question);
   if (!terms.length) return null;
   const phone = config.channels.agent?.phoneNumberId;
@@ -66,12 +62,9 @@ export async function readBossWiki(runId:string, sender:string, messages:string[
   return {context,versions,authorize};
 }
 
-export async function draftBusinessNote(runId:string,sender:string,input:string,lang:Language) {
-  const body=businessNote(input);
-  const declined=say(lang,"No note saved. Use a single, non-sensitive text instruction from an authorized account.",
-    "未保存笔记。请用授权账号发送一条不含敏感信息的文字指示。","未儲存筆記。請用授權帳號傳送一條不含敏感資料的文字指示。");
-  if(!body || body.length>2000 || redactSensitive(input)!==input ||
-    /[\r\n?？@]|\[.*REMOVED\]|password|passcode|login|密[碼码]|[驗验][證证][碼码]|[；;。].+|this time|今次|这次|這次/iu.test(body)) return declined;
+export async function createNote(runId:string,sender:string,input:string,body:string) {
+  if(!body.trim() || body.length>2000 || !input.includes(body) || redactSensitive(input)!==input ||
+    /[\r\n@]|\[.*REMOVED\]|password|passcode|login|密[碼码]|[驗验][證证][碼码]/iu.test(body)) return false;
   const result=await pool.query(
     `WITH owner AS (
        SELECT r.conversation_id,t.id,(SELECT created_at FROM boss_numbers WHERE wa_id=k.wa_id) AS created_at
@@ -87,6 +80,5 @@ export async function draftBusinessNote(runId:string,sender:string,input:string,
      INSERT INTO wiki_versions(page_id,source_id,body,state,author)
      SELECT page.id,owner.id,$5,'draft','boss' FROM page CROSS JOIN owner
      ON CONFLICT DO NOTHING`,[runId,config.channels.agent?.phoneNumberId,sender,input,body]);
-  return result.rowCount ? say(lang,"Saved a company profile draft for review. It hasn’t been published.",
-    "已保存公司简介草稿，等待审核，尚未发布。","已儲存公司簡介草稿，等待審核，尚未發布。") : declined;
+  return result.rowCount===1;
 }

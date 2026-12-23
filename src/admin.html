@@ -242,6 +242,18 @@
     #chats:not(.open) #thread { display: none; }
     .back { display: inline; }
   }
+  #memory .workspace { max-width:940px; margin:8px auto 32px; }
+  #memory .columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:16px; align-items:start; }
+  #memory .card { padding:20px; margin:0 0 16px; }
+  #memory label { display:block; font-weight:600; margin:14px 0; }
+  #memory textarea { display:block; margin-top:6px; width:100%; font:inherit; font-weight:400; padding:10px; border:1px solid var(--border); border-radius:7px; resize:vertical; }
+  #memory textarea:focus { outline:2px solid var(--accent); }
+  #memoryResult { white-space:pre-wrap; overflow-wrap:anywhere; background:#ebf5f3; padding:14px; margin:16px 0 0; border-radius:8px; }
+  #memoryResult:empty { display:none; }
+  #memoryStats div { display:flex; justify-content:space-between; border-bottom:1px solid var(--border); padding:10px 0; }
+  #memoryStats strong { color:var(--accent); }
+  #memory p { margin:6px 0 12px; }
+  #memory code { color:#115e59; }
 </style>
 </head>
 <body>
@@ -260,6 +272,7 @@
 <nav id="agentNav" aria-label="AI Agent" hidden>
   <button data-page="ask" aria-label="Chat with Yuni">Chat<span> with Yuni</span></button>
   <button data-page="agent" aria-label="WhatsApp chats">WhatsApp<span> chats</span></button>
+  <button data-page="memory">Memory</button>
   <button data-page="learning">Learning</button>
   <button data-page="usage">Usage</button>
   <button data-page="briefs" aria-label="Scheduled briefs"><span>Scheduled </span>Briefs</button>
@@ -521,6 +534,35 @@
     </div>
   </section>
 
+  <section class="view" id="memory">
+    <div class="tablewrap"><div class="workspace">
+      <h2>Memory</h2>
+      <p class="sub">Each boss has their own rules. This shared view shows totals and lets you try an example.</p>
+      <div class="columns">
+        <form id="memoryTest" class="card">
+          <h2>Test memory</h2>
+          <p class="sub">Use fictional examples. Nothing is saved or sent to WhatsApp.</p>
+          <label>Earlier message<textarea id="memoryEarlier" maxlength="400" rows="3">如果唔清楚，可唔可以先問清楚我，核實咗先再做下一步呢？</textarea></label>
+          <label>Confirmation<textarea id="memoryCurrent" maxlength="400" rows="1" required>記住呢個規則。</textarea></label>
+          <label>Follow-up question (optional)<textarea id="memoryQuestion" maxlength="400" rows="2" placeholder="幫我改一改聽日個會。"></textarea></label>
+          <p class="sub">This preview sends your example to the configured AI model. Only use fictional details.</p>
+          <button type="submit" class="primary">Run preview</button>
+          <div id="memoryResult" role="status"></div>
+        </form>
+        <div>
+          <div class="card"><h2>Team overview</h2><div id="memoryStats">Loading…</div>
+            <p class="sub">Corrections are estimated from feedback over the last 30 days.</p>
+          </div>
+          <div class="card"><h2>My rules</h2>
+            <p>In your private WhatsApp chat, ask Yuni to list your rules or edit a rule by its ID.</p>
+            <p>Ask to review your recent changes or undo your last change.</p>
+          </div>
+          <div class="card"><h2>Memory history · 30 days</h2><div id="memoryDays" class="sub"></div></div>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
   <section class="view" id="learning">
     <div class="tablewrap">
       <h2>Reply feedback · last 30 days</h2>
@@ -584,6 +626,7 @@
 <script type="module">
 import { setupCases } from "/admin/assets/cases.js";
 
+const byId = id => document.getElementById(id);
 const linked = "{{source}}" === "linked";
 const state = { channel: null, view: "chats", conversationId: null, conversations: [] };
 
@@ -651,11 +694,10 @@ function customerDetails(row) {
 const contactName = (row) => row.profile_name || (row.wa_id ? "+" + row.wa_id : "Unknown");
 
 function displayedMessage(content,direction,question="") {
-  if(direction!=="outbound" || !["[Number A private lookup]","[Private rule reply]"].includes(content)) return content;
-  if(content==="[Private rule reply]") return /\p{Script=Han}/u.test(question) ? "个人规则 · 请在自己的 WhatsApp 中查看，后台不保存回复内容。" : "Personal rules · View the reply in your own WhatsApp chat.";
-  if(/[誰戶話邊過幾]/u.test(question)) return "私人查詢 · 請在 WhatsApp 查看回覆。此處不保存回覆內容。";
-  if(/\p{Script=Han}/u.test(question)) return "私密查询 · 请在 WhatsApp 查看回复。这里不保存回复内容。";
-  return "View the private reply in WhatsApp · Reply hidden from chat history";
+  if(direction!=="outbound" || !["[Number A private lookup]","[Private rule reply]","[Private wiki answer]"].includes(content)) return content;
+  if(/[誰戶話邊過幾]/u.test(question)) return "🔒 私密回覆 · 請在 WhatsApp 查看";
+  if(/\p{Script=Han}/u.test(question)) return "🔒 私密回复 · 请在 WhatsApp 查看";
+  return "🔒 View in WhatsApp · Reply hidden from chat history";
 }
 function chatPreview(c) {
   const label = {image:"📷 Photo",audio:"🎙 Voice message",video:"Video",document:"Document",sticker:"Sticker"}[c.last_type];
@@ -1134,6 +1176,29 @@ function usageTable(title, block) {
     el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)),
   );
 }
+async function loadMemory() {
+  try {
+    const data=await api("memory");
+    byId("memoryStats").replaceChildren(...[["Standing rules",data.rules],["Active preferences",data.preferences],["Corrections",data.corrections],["Active customer reports",data.reports],["AI turns · 30 days",data.turns]]
+      .map(([name,value])=>el("div",{},name,el("strong",{},value))));
+    byId("memoryDays").replaceChildren(...(data.history.length ? data.history.map(d=>
+      el("p",{},d.day+" · "+d.added+" added, "+d.edited+" edited, "+d.removed+" removed, "+d.undone+" undone")) : ["No recorded rule changes yet."]));
+  } catch { byId("memoryStats").textContent="Could not load memory activity."; }
+}
+byId("memoryTest").onsubmit=async event=>{
+  event.preventDefault();
+  const submit=event.currentTarget.querySelector("button");
+  const output=byId("memoryResult");
+  submit.disabled=true;
+  output.textContent="Checking the example…";
+  try {
+    const {rule,reply}=await post("memory/preview",{previous:byId("memoryEarlier").value,current:byId("memoryCurrent").value,question:byId("memoryQuestion").value});
+    output.textContent=rule ? "Recognized rule\n"+rule+(reply ? "\n\nSimulated reply\n"+reply : "") :
+      "No durable preference detected in this example.";
+  } catch(error) { output.textContent=error.message; }
+  finally { submit.disabled=false; }
+};
+
 async function loadLearning() {
   const {metrics, comparison, suggestions} = await api("learning");
   const role = row => row.boss ? "Boss" : "Customer";
@@ -1291,7 +1356,6 @@ async function loadGoogle() {
   document.querySelector("#google details").open = !g.clientId;
 }
 
-const byId = id => document.getElementById(id);
 const askInput = byId("askInput");
 const askLog = byId("askLog");
 const askStatus = byId("askStatus");
@@ -1467,6 +1531,7 @@ async function refresh() {
     if (state.view === "connections") await phoneStatus();
     if (state.view === "events") await loadEvents();
     if (state.view === "runs") await loadRuns();
+    if (state.view === "memory") await loadMemory();
     if (state.view === "learning") await loadLearning();
     if (state.view === "usage") await loadUsage();
     if (state.view === "models") await loadModels();

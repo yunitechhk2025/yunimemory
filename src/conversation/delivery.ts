@@ -28,6 +28,8 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
        AND c.wa_id = r.delivery_recipient AND r.delivery_deadline > clock_timestamp()
        AND (r.delivery_source IN ('boss-api', 'demo-api')) =
            EXISTS (SELECT 1 FROM boss_numbers b WHERE b.wa_id = c.wa_id)
+       AND (r.ai_owner_since IS NULL OR EXISTS(SELECT 1 FROM boss_numbers owner
+         WHERE owner.wa_id=c.wa_id AND owner.created_at=r.ai_owner_since))
        AND (($7::timestamptz IS NULL AND r.rule_owner_since IS NULL) OR
          (r.delivery_source='boss-api' AND r.rule_owner_since=$7 AND m.source='webhook' AND m.type IN ('text','audio')
           AND EXISTS(SELECT 1 FROM boss_numbers b WHERE b.wa_id=c.wa_id AND b.created_at=$7)))

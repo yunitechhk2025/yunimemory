@@ -1,12 +1,12 @@
 import { mock } from "node:test";
-import { readBossWiki } from "../src/boss-wiki.ts";
+import { readBossWiki } from "./reference/boss-wiki.ts";
 import { completeChat } from "../src/llm.ts";
 import { buildConversationPrompt } from "../src/conversation/history.ts";
 import { deliverPrepared } from "../src/conversation/delivery.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { createApp } from "../src/app.ts";
+import { createApp } from "./reference/app.ts";
 import { config } from "../src/config.ts";
 import { applySchema, pool } from "../src/db.ts";
 

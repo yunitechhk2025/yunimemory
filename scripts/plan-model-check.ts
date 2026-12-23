@@ -1,9 +1,9 @@
 import {pool} from "../src/db.ts";
 import {consoleReader} from "../src/customer/access.ts";
-import {customerRequest} from "../src/conversation/requirements.ts";
-import {followUp,type CustomerFocus} from "../src/conversation/follow-up.ts";
-import {activityFollowUp,activityRequest} from "../src/conversation/activity.ts";
-import {planLookup,semanticCandidate} from "../src/conversation/planner.ts";
+import {customerRequest} from "./reference/conversation/requirements.ts";
+import {followUp,type CustomerFocus} from "./reference/conversation/follow-up.ts";
+import {activityFollowUp,activityRequest} from "./reference/conversation/activity.ts";
+import {planLookup,semanticCandidate} from "./reference/conversation/planner.ts";
 
 const prior=activityRequest("Who did we chat with yesterday?")!;
 const cases:[string,string,CustomerFocus?][]=[

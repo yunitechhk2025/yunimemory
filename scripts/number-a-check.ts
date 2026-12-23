@@ -10,15 +10,15 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { WASocket } from "@whiskeysockets/baileys";
-import { createApp } from "../src/app.ts";
+import { createApp } from "./reference/app.ts";
 import { config, businessChannel } from "../src/config.ts";
 import { pool, applySchema } from "../src/db.ts";
 import { createNumberALink } from "../src/number-a-link.ts";
 import { numberADigits, numberASession } from "../src/number-a.ts";
 import { humanChannelContext } from "../src/conversation/agent.ts";
-import { loadBossRuleTurn } from "../src/boss-rules.ts";
+import { loadBossRuleTurn } from "./reference/boss-rules.ts";
 import { buildConversationPrompt } from "../src/conversation/history.ts";
-import { archiveCommand } from "../src/conversation/archive.ts";
+import { archiveCommand } from "./reference/conversation/archive.ts";
 
 const database = new URL(config.databaseUrl);
 assert.equal(database.hostname, "127.0.0.1");

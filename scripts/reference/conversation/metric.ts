@@ -1,4 +1,4 @@
-import {addDays,hongKongNow} from "../hk-time.ts";
+import {addDays,hongKongNow} from "../../../src/hk-time.ts";
 import {writtenLanguage} from "../language.ts";
 import {activityDates,activityPeriod,type Activity,type Period} from "./activity.ts";
 

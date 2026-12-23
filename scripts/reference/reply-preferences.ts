@@ -1,9 +1,9 @@
 import {ruleLanguage,savedLanguage,isSimplified} from "./language.ts";
-import { pool } from "./db.ts";
-import { config } from "./config.ts";
+import { pool } from "../../src/db.ts";
+import { config } from "../../src/config.ts";
 
 import { expireEvidence, feedback, keys, styles, inferredPreference, type Preferences } from "./feedback-styles.ts";
-import { organizationPrompt } from "./learning.ts";
+import { organizationPrompt } from "../../src/learning.ts";
 export { feedback } from "./feedback-styles.ts";
 
 type Run = { conversationId: string; waId: string; afterId: string; triggerMessageId: string };

@@ -1,10 +1,10 @@
 import {metrics,insightPeriod,external,unsupportedMetric} from "./metric.ts";
-import {config} from "../config.ts";
-import {pool} from "../db.ts";
-import {privatePlan} from "../llm.ts";
-import {permission,consoleReader,type CustomerAccess} from "../customer/access.ts";
-import {redactSensitive} from "../sensitive.ts";
-import {maskLoginPair} from "../number-a-archive.ts";
+import {config} from "../../../src/config.ts";
+import {pool} from "../../../src/db.ts";
+import {privatePlan} from "../../../src/llm.ts";
+import {permission,consoleReader,type CustomerAccess} from "../../../src/customer/access.ts";
+import {redactSensitive} from "../../../src/sensitive.ts";
+import {maskLoginPair} from "../../../src/number-a-archive.ts";
 import {activityPeriod,activityDates,refineActivity,type Activity} from "./activity.ts";
 import type {CustomerFocus} from "./follow-up.ts";
 import {writtenLanguage} from "../language.ts";

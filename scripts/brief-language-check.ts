@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {applySchema,pool} from "../src/db.ts";
 import {sendDueBriefs} from "../src/briefs.ts";
-import {conversationLanguage} from "../src/conversation/reply-language.ts";
+import {conversationLanguage} from "./reference/conversation/reply-language.ts";
 
 const url=new URL(process.env.DATABASE_URL!);
 assert.equal(url.hostname,"127.0.0.1");
@@ -15,7 +15,12 @@ globalThis.fetch=async (input,init)=>{
   if(String(input).endsWith("/chat/completions")){
     revokedAtRender=true;
     await pool.query("DELETE FROM boss_numbers WHERE wa_id=$1",[revoked]);
-    return new Response("",{status:503});
+    const {messages}=JSON.parse(String(init?.body));
+    const input=JSON.parse(messages[1].content);
+    const value=messages[0].content.startsWith("Yuni role brief language") ?
+      {language:input[0]?.rule==="Reply in English"?"english":"simplified"}:
+      messages[0].content.startsWith("Yuni role verifier")?{valid:true}:{answer:"AI "+input.facts};
+    return Response.json({choices:[{message:{content:JSON.stringify(value)},finish_reason:"stop"}]});
   }
   assert.match(String(input),/learning-test\/messages$/);
   const {to,text}=JSON.parse(String(init?.body));
@@ -31,8 +36,8 @@ try {
       `WITH c AS (INSERT INTO contacts(wa_id) VALUES ($1) RETURNING id)
        INSERT INTO conversations(contact_id,business_phone_number_id,channel)
        SELECT id,'learning-test','agent' FROM c RETURNING id`,[who]);
-    await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,sent_at,raw)
-      VALUES ($1,$2,'inbound','text',now()-$3::interval,'{}')`,[randomUUID(),cv.id,who===expired?"25 hours":"1 minute"]);
+    await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,sent_at,raw,source)
+      VALUES ($1,$2,'inbound','text',now()-$3::interval,'{}','webhook')`,[randomUUID(),cv.id,who===expired?"25 hours":"1 minute"]);
     if(who===en || who===zh) await pool.query("INSERT INTO boss_rules(boss_wa_id,rule) VALUES ($1,$2)",[who,who===en?"Reply in English":"用简体中文回答"]);
     await assert.rejects(conversationLanguage("999999",cv.id,true),/owner/);
   }
@@ -41,8 +46,8 @@ try {
   await sendDueBriefs(when);
   assert.equal(revokedAtRender,true);
   assert.deepEqual([...sent.keys()],[en,zh]);
-  assert.match(sent.get(en)!,/Today’s schedule/);
-  assert.match(sent.get(zh)!,/今天的日程/);
+  assert.match(sent.get(en)!,/^AI .*Today’s schedule/s);
+  assert.match(sent.get(zh)!,/^AI .*今天的日程/s);
   assert.doesNotMatch(sent.get(zh)!,/時間|未讀|Today/);
   console.log("Per-boss brief language, expired window and revocation during rendering passed.");
 } finally {

@@ -1,7 +1,7 @@
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import { classifyOnRoute } from "./llm.ts";
-import { feedback, inferredPreference, styleNames } from "./feedback-styles.ts";
+import { inferredPreference, styleNames } from "./feedback-styles.ts";
 
 const fixes = {
   verbose: "Lead with the answer and omit unnecessary repetition.",
@@ -43,6 +43,7 @@ const eligible = `FROM feedback_jobs j JOIN agent_runs r ON r.id=j.run_id
   LEFT JOIN messages out ON out.id=prev.reply_message_id AND out.conversation_id=cv.id
   WHERE cv.business_phone_number_id=$1 AND cv.channel='agent'
     AND j.boss=EXISTS(SELECT 1 FROM boss_numbers WHERE wa_id=c.wa_id)
+    AND (r.ai_owner_since IS NULL OR EXISTS(SELECT 1 FROM boss_numbers b WHERE b.wa_id=c.wa_id AND b.created_at=r.ai_owner_since))
     AND NOT p.paused AND r.status='replied' AND r.model IS NOT NULL AND r.boss_wiki_versions IS NULL AND r.archive_grant IS NULL
     AND NOT EXISTS (SELECT 1 FROM wiki_versions v WHERE v.source_id=m.id)
     AND j.state='pending' AND j.created_at > now()-interval '1 day'`;
@@ -77,7 +78,7 @@ export async function processFeedback(classify = reviewFeedback) {
        AND j.run_id=$2 AND c.wa_id=$3 AND j.attempts=$4 FOR UPDATE OF cv,p,j`,
       [phone(),job.run_id,job.wa_id,job.attempts]);
     if (current) {
-      if (current.last_trigger === current.trigger && !feedback(job.content) && styleNames.includes(result.style)) {
+      if (current.last_trigger === current.trigger && styleNames.includes(result.style)) {
         const prefs = inferredPreference(current.preferences, result.style);
         await db.query("UPDATE reply_preferences SET preferences=$3 WHERE conversation_id=$1 AND boss=$2",
           [current.id,current.boss,prefs]);

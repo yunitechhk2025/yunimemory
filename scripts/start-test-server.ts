@@ -13,8 +13,8 @@ Server.prototype.listen = function (_port, callback) {
 process.once('disconnect', () => process.exit(0));
 `;
 
-export async function startTestServer(env: NodeJS.ProcessEnv) {
-  const child = fork("src/server.ts", [], {
+export async function startTestServer(env: NodeJS.ProcessEnv,entry="src/server.ts") {
+  const child = fork(entry, [], {
     env: { PATH: process.env.PATH, ...env, PORT: "0" },
     execArgv: ["--import", "data:text/javascript," + encodeURIComponent(loopback)],
     stdio: "inherit",

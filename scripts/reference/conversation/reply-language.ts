@@ -1,5 +1,5 @@
-import {config} from "../config.ts";
-import {pool} from "../db.ts";
+import {config} from "../../../src/config.ts";
+import {pool} from "../../../src/db.ts";
 import {savedLanguage} from "../language.ts";
 
 export async function conversationLanguage(waId:string, conversationId:string, bossOnly=false) {

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {customerScenarios} from "./customer-scenarios.ts";
-import {standaloneName} from "../src/conversation/follow-up.ts";
-import {customerQuestion,customerRequest} from "../src/conversation/requirements.ts";
+import {standaloneName} from "./reference/conversation/follow-up.ts";
+import {customerQuestion,customerRequest} from "./reference/conversation/requirements.ts";
 
 test("customer questions preserve the whole identity and the requested operation",()=>{
   const failures:string[]=[];

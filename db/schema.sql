@@ -621,3 +621,48 @@ CREATE OR REPLACE VIEW customer_directory AS
     AND EXISTS (SELECT 1 FROM linked_messages m WHERE m.session_id=c.session_id AND m.chat_jid=c.jid);
 
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS rule_owner_since timestamptz;
+
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS ai_route text;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS rule_pending jsonb;
+ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS ai_owner_since timestamptz;
+CREATE TABLE IF NOT EXISTS yuni_reports (
+  id bigserial PRIMARY KEY,
+  owner text NOT NULL REFERENCES boss_numbers(wa_id) ON DELETE CASCADE,
+  owner_since timestamptz NOT NULL,
+  conversation_id bigint NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  grant_id uuid NOT NULL,
+  report text NOT NULL,
+  audience text NOT NULL,
+  language text NOT NULL,
+  minute integer NOT NULL CHECK(minute BETWEEN 0 AND 1439),
+  weekday integer CHECK(weekday BETWEEN 0 AND 6),
+  event boolean NOT NULL DEFAULT false,
+  source_id bigint UNIQUE NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  last_observed bigint,
+  enabled boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS yuni_report_active ON yuni_reports(owner,grant_id,report,audience,minute,coalesce(weekday,-1),event) WHERE enabled;
+CREATE TABLE IF NOT EXISTS yuni_report_runs (
+  report_id bigint NOT NULL REFERENCES yuni_reports(id) ON DELETE CASCADE,
+  slot text NOT NULL,
+  state text NOT NULL CHECK (state IN ('claimed','skipped','sent','unknown','failed')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(report_id,slot)
+);
+CREATE TABLE IF NOT EXISTS boss_rule_history (
+  id bigserial PRIMARY KEY,
+  boss_wa_id text NOT NULL,
+  owner_since timestamptz NOT NULL,
+  conversation_id bigint NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  trigger_id bigint NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+  source_id bigint NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  rule_id bigint NOT NULL,
+  before_rule text,
+  after_rule text,
+  undone boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (before_rule IS DISTINCT FROM after_rule)
+);
+CREATE INDEX IF NOT EXISTS boss_rule_history_recent ON boss_rule_history(boss_wa_id,owner_since,conversation_id,id DESC);
+ALTER TABLE yuni_reports ADD COLUMN IF NOT EXISTS period_selector jsonb NOT NULL DEFAULT '"all"'::jsonb;

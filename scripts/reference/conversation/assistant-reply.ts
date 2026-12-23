@@ -1,5 +1,5 @@
-import {pool} from "../db.ts";
-import {config} from "../config.ts";
+import {pool} from "../../../src/db.ts";
+import {config} from "../../../src/config.ts";
 import {say,type Language} from "../language.ts";
 import {compose,phrase} from "./compose.ts";
 import {explainAssistant,recurringDelivery,scheduleNote,type AssistantIntent} from "./assistant-intent.ts";

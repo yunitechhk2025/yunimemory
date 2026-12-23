@@ -1,4 +1,4 @@
-import { privateRequest, outsideArchiveLookup } from "./requirements.ts";
+import { outsideArchiveLookup } from "./requirements.ts";
 import { config } from "../config.ts";
 import { ESTIMATED_IMAGE_TOKENS, estimateMessageTokens, estimateTextTokens, fitTextTokens } from "../context-budget.ts";
 import { pool } from "../db.ts";
@@ -47,6 +47,8 @@ interface HistoryOptions {
   instructions: ChatMessage[];
   tools?: Tools;
   boss?: boolean;
+  afterId?:string;
+  exclude?: (text:string|null,boss:boolean)=>boolean;
   transcribing?: boolean;
   canUseImage?: (row: HistoryRow) => boolean;
   formatText?: (row: HistoryRow, text: string, image: boolean) => string;
@@ -125,7 +127,7 @@ async function latestEntries(options: HistoryOptions, after: string, budget: num
   for (;;) {
     const rows = await readPage(options, after, cursor, true);
     for (const row of rows) {
-      if (row.direction === "inbound" && privateRequest(row.content,Boolean(options.boss))) continue;
+      if (row.direction === "inbound" && options.exclude?.(row.content,Boolean(options.boss))) continue;
       const image = Boolean(entries.length < IMAGE_LOOKBACK && images < MAX_PROMPT_IMAGES && row.direction === "inbound"
         && row.type === "image" && options.canUseImage?.(row));
       const text = textFor(row);
@@ -192,7 +194,7 @@ async function compactPrefix(
     let watermark = after;
     for (const row of rows) {
       if (row.pending_media) break;
-      if (row.direction === "inbound" && privateRequest(row.content,Boolean(options.boss))) continue;
+      if (row.direction === "inbound" && options.exclude?.(row.content,Boolean(options.boss))) continue;
       const metadata = {
         time: row.sent_at.toISOString(),
         speaker: row.direction === "inbound" ? "customer" : row.sender_type === "staff" ? "staff" : "assistant",
@@ -247,14 +249,15 @@ export async function buildConversationPrompt(options: HistoryOptions): Promise<
   const threshold = Math.floor(window * COMPACT_AT);
   const summaryTokens = Math.min(1600, Math.floor(window * 0.085));
   const fixed = estimateChatInput(options.instructions, options.tools);
-  const previous = await readSummary(options);
-  const after = previous?.through_message_id ?? "0";
+  const restricted=options.boss && !options.exclude;
+  const previous = restricted ? undefined : await readSummary(options);
+  const after = restricted ? options.afterId ?? (BigInt(options.triggerMessageId)-1n).toString() : previous?.through_message_id ?? "0";
   const overhead = memoryTokens(previous, false);
   const latest = await latestEntries(options, after, Math.max(0, threshold - fixed - overhead));
   let entries = latest.entries;
   let summary = previous;
   let deferred = false;
-  if (latest.overflow && entries.length) {
+  if (!restricted && latest.overflow && entries.length) {
     const recent = retainRecent(entries, Math.max(0, Math.floor(window * RETAIN_AFTER_COMPACT) - fixed - summaryTokens));
     const precedingId = (BigInt(recent[recent.length - 1].row.message_id) - 1n).toString();
     if (BigInt(precedingId) > BigInt(after)) {

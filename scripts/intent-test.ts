@@ -1,9 +1,9 @@
-import {languageRequest,ruleLanguage,savedLanguage} from "../src/language.ts";
-import {businessNote} from "../src/conversation/system-knowledge.ts";
+import {languageRequest,ruleLanguage,savedLanguage} from "./reference/language.ts";
+import {businessNote} from "./reference/conversation/system-knowledge.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import {customerQuestion, customerRequest, privateRequest} from "../src/conversation/requirements.ts";
-import {feedback} from "../src/feedback-styles.ts";
+import {customerQuestion, customerRequest, privateRequest} from "./reference/conversation/requirements.ts";
+import {feedback} from "./reference/feedback-styles.ts";
 
 test("channel explanations and corrections never become customer names or history",()=>{
   for (const text of [

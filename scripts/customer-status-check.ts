@@ -2,13 +2,13 @@ import {customerScenarios,directory} from "./customer-scenarios.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { createApp } from "../src/app.ts";
+import { createApp } from "./reference/app.ts";
 import { config } from "../src/config.ts";
 import { applySchema,pool } from "../src/db.ts";
 import { numberASession,numberADigits } from "../src/number-a.ts";
 import { syncNextCustomer } from "../src/customer/store.ts";
-import { archiveCommand, continueCustomer } from "../src/conversation/archive.ts";
-import { answerCustomerQuestion } from "../src/conversation/customer-chats.ts";
+import { archiveCommand, continueCustomer } from "./reference/conversation/archive.ts";
+import { answerCustomerQuestion } from "./reference/conversation/customer-chats.ts";
 import { deliverPrepared } from "../src/conversation/delivery.ts";
 
 const db=new URL(config.databaseUrl);

@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import {mock} from "node:test";
 import {randomUUID} from "node:crypto";
 import {once} from "node:events";
-import {createApp} from "../src/app.ts";
+import {createApp} from "./reference/app.ts";
 import {config} from "../src/config.ts";
 import {pool,applySchema} from "../src/db.ts";
 import {numberASession,numberADigits} from "../src/number-a.ts";
-import {archiveCommand} from "../src/conversation/archive.ts";
+import {archiveCommand} from "./reference/conversation/archive.ts";
 import {deliverPrepared} from "../src/conversation/delivery.ts";
-import {activityReport} from "../src/conversation/activity-report.ts";
-import {replyToAgentConversations} from "../src/conversation/agent.ts";
+import {activityReport} from "./reference/conversation/activity-report.ts";
+import {replyToAgentConversations} from "./reference/agent.ts";
 import {planScenarios} from "./plan-scenarios.ts";
 import {activityScenarios,voiceQuestions} from "./activity-scenarios.ts";
 import {exportQA,type QA} from "./export-qa.ts";
@@ -73,36 +73,7 @@ globalThis.fetch=async(url,init)=>{
 };
 const server=createApp(()=>assert.fail("No background sends")).listen(0,"127.0.0.1");
 const data:QA[]=[];
-const periods:Record<string,[string,string]>={
-  today:["2024-03-06","2024-03-06"],yesterday:["2024-03-05","2024-03-05"],
-  "this week":["2024-03-04","2024-03-06"],"last week":["2024-02-26","2024-03-03"],
-  "this month":["2024-03-01","2024-03-06"],"last month":["2024-02-01","2024-02-29"],
-  all:["2024-01-01","2024-03-06"]
-};
-const fixture:[string,string,boolean][]=[
-  ["Avery","2024-02-29 23:59",false],["Avery","2024-03-06 00:00",false],
-  ["Avery","2024-03-06 09:15",true],["Robin","2024-03-03 23:59",true],
-  ["Drew","2024-03-04 00:00",false],["Drew","2024-03-05 23:59",true],
-  ["Jules","2024-03-05 14:00",false],["Jules","2024-03-06 10:23",false],
-  ["Lou","2024-03-06 11:00",true],["Lou","2024-03-06 11:02",true],
-  ["Alex","2024-03-06 15:00",false],["Jo","2024-03-06 16:30",false],
-  ["Sage","2024-03-01 00:00",false],["Chris","2024-02-27 10:00",false]
-];
-const people=Array.from(new Set(fixture.map(([name])=>name)));
-function expected(date:string,filter:string) {
-  const [start,end]=periods[date];
-  const matches=[];
-  for(const name of people){
-    const all=fixture.filter(r=>r[0]===name);
-    const range=all.filter(r=>r[1]>=start && r[1].slice(0,10)<=end);
-    if(!range.length) continue;
-    const row=filter==="new" ? (range[0]===all[0]?range[0]:undefined)
-      :filter==="waiting" ? (!all.at(-1)![2] && range.at(-1)===all.at(-1)?range.at(-1):undefined)
-      :filter==="all"?range.at(-1):range.filter(r=>r[2]===(filter==="outbound")).at(-1);
-    if(row) matches.push(row);
-  }
-  return matches.sort((a,b)=>b[1].localeCompare(a[1]));
-}
+import {periods,fixture,people,expected} from "./fictional-archive.ts";
 try {
   await applySchema();
   if(!server.listening) await once(server,"listening");
@@ -349,7 +320,7 @@ try {
   assert.match(String(await ask("Who messaged me today?")),/permission/);
   assert.match(String(await ask("昨天我跟谁对话过通过 WhatsApp Business？")),/没有查阅/);
   await deliverVoice(list,/尚未新增定时发送[\s\S]*每天早晨发给我未回消息 CANARY$/,true);
-  await exportQA(data);
+  await exportQA(data,"reference-qa");
   console.log(data.length+" generated activity answers verified on both interfaces.");
 } finally {
   mock.timers.reset();

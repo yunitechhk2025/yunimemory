@@ -1,4 +1,5 @@
-import {conversationLanguage} from "./conversation/reply-language.ts";
+import {decide,record,writeAnswer} from "./intelligence/model.ts";
+import {languages} from "./language.ts";
 import {say,type Language} from "./language.ts";
 import { redactSensitive } from "./sensitive.ts";
 // Morning brief at 08:30 and an optional Friday 18:00 wrap, Asia/Hong_Kong.
@@ -28,12 +29,6 @@ const TODOS_IN_BRIEF = 15;
 type BriefKind = "morning" | "friday";
 
 let backoffUntil = 0;
-
-const PHRASE_SYSTEM =
-  "將下面呢份資料改寫成一條短嘅廣東話 WhatsApp 訊息，畀老闆睇。" +
-  "只可以根據資料寫，唔好加新事實，唔好寫任何電郵地址，唔好話已經發咗電郵或者會發電郵。" +
-  "如果資料有時間撞車或者跨區車程，必須寫清楚。用分段，保持簡短。" +
-  "用普通句子。唔好用標題、粗體、星號列表或者井號，訊息裡唔好出現 * 或 #。";
 
 export async function briefSettings(): Promise<{ morning: boolean; friday: boolean }> {
   const { rows } = await pool.query(
@@ -94,18 +89,28 @@ async function deliver(kind: BriefKind, hk: HkNow): Promise<void> {
   if (rows.length === 0) return;
 
   const facts=kind==="morning" ? await morningFacts(hk.date) : await fridayFacts(hk.date);
-  const rendered=new Map<Language,string>();
+
   let sent = 0;
   let skipped = 0;
   for (const row of rows) {
     const waId=String(row.wa_id);
     const window=await serviceWindow(waId,channel.phoneNumberId);
-    const lang=window.ok ? await conversationLanguage(waId,window.conversationId,true) ?? "cantonese" : "cantonese";
-    if(window.ok && !rendered.has(lang)) {
-      const text=lang==="cantonese" ? await phrase(facts(lang)) : stripEmails(facts(lang));
-      rendered.set(lang,plainWhatsApp(text).slice(0,TEXT_LIMIT));
+    let text="";
+    if(window.ok) {
+      const authorize=async()=>{
+        const active=await serviceWindow(waId,channel.phoneNumberId);
+        return active.ok && active.conversationId===window.conversationId && active.epoch===window.epoch;
+      };
+      try {
+        const {rows}=await pool.query("SELECT rule FROM boss_rules WHERE boss_wa_id=$1 AND created_at>=$2 ORDER BY id DESC LIMIT 20",[waId,window.epoch]);
+        const lang=await decide("brief language","Select the current preferred language from the latest applicable preference. Default cantonese. Return {\"language\": one of "+languages.join(",")+"}.",rows,authorize,
+          v=>record(v) && languages.some(l=>l===v.language)?v.language as Language:undefined);
+        text=stripEmails(await writeAnswer({purpose:"brief",question:"Summarize this schedule, deadlines, unread items and conflicts. Do not include any email addresses.",
+          language:lang,facts:stripEmails(facts(lang))},authorize,true));
+        if(!await authorize())continue;
+      } catch {backoffUntil=Date.now()+60000;continue}
     }
-    const outcome = await deliverOne(channel, kind, hk.date, waId, rendered.get(lang) ?? "",window.ok ? window.conversationId : undefined);
+    const outcome = await deliverOne(channel, kind, hk.date, waId, text,window.ok ? window.conversationId : undefined,window.ok ? window.epoch:undefined);
     if (outcome === "sent") sent += 1;
     else if (outcome === "skipped") skipped += 1;
   }
@@ -118,17 +123,17 @@ async function deliverOne(
   hkDate: string,
   waId: string,
   text: string,
-  expectedConversation?:string,
+  expectedConversation?:string, expectedEpoch?:string,
 ): Promise<"sent" | "skipped" | "retry"> {
   const window = await serviceWindow(waId, channel.phoneNumberId);
-  if(window.ok && (window.conversationId!==expectedConversation || !text)) return "retry";
+  if(window.ok && (window.conversationId!==expectedConversation || window.epoch!==expectedEpoch || !text)) return "retry";
   const status = window.ok ? "sent" : "skipped";
   const claim = await pool.query(
     `INSERT INTO brief_deliveries (kind, wa_id, hk_date, status, reason)
-     SELECT $1, $2, $3::date, $4, $5 WHERE EXISTS (SELECT 1 FROM boss_numbers WHERE wa_id=$2)
+     SELECT $1, $2, $3::date, $4, $5 WHERE EXISTS (SELECT 1 FROM boss_numbers WHERE wa_id=$2 AND ($6::timestamptz IS NULL OR created_at=$6))
      ON CONFLICT DO NOTHING
      RETURNING wa_id`,
-    [kind, waId, hkDate, status, window.ok ? null : window.reason],
+    [kind, waId, hkDate, status, window.ok ? null : window.reason,expectedEpoch],
   );
   if ((claim.rowCount ?? 0) === 0) return "retry";
   if (!window.ok) return "skipped";
@@ -151,12 +156,11 @@ async function deliverOne(
     return "sent";
   } catch (err) {
     await pool.query(
-      `DELETE FROM brief_deliveries WHERE kind = $1 AND wa_id = $2 AND hk_date = $3::date`,
+      `UPDATE brief_deliveries SET status='skipped',reason='Delivery unconfirmed' WHERE kind = $1 AND wa_id = $2 AND hk_date = $3::date`,
       [kind, waId, hkDate],
     );
     backoffUntil = Date.now() + 60_000;
-    const message = err instanceof Error ? err.message : String(err);
-    console.error(`brief ${kind} send failed:`, message.slice(0, 300));
+    console.error(`brief ${kind} delivery unconfirmed`);
     return "retry";
   }
 }
@@ -164,14 +168,14 @@ async function deliverOne(
 async function serviceWindow(
   waId: string,
   phoneNumberId: string,
-): Promise<{ ok: true; conversationId: string } | { ok: false; reason: string }> {
+): Promise<{ ok: true; conversationId: string; epoch:string } | { ok: false; reason: string }> {
   const { rows } = await pool.query(
-    `SELECT cv.id AS conversation_id, max(m.sent_at) AS last_inbound
+    `SELECT cv.id AS conversation_id,b.created_at::text AS epoch, max(m.sent_at) AS last_inbound
      FROM conversations cv
      JOIN contacts c ON c.id = cv.contact_id JOIN boss_numbers b ON b.wa_id=c.wa_id
-     LEFT JOIN messages m ON m.conversation_id = cv.id AND m.direction = 'inbound'
+     LEFT JOIN messages m ON m.conversation_id = cv.id AND m.direction = 'inbound' AND m.source='webhook' AND m.created_at>=b.created_at AND m.sent_at<=clock_timestamp()
      WHERE c.wa_id = $1 AND cv.channel = 'agent' AND cv.business_phone_number_id = $2
-     GROUP BY cv.id`,
+     GROUP BY cv.id,b.created_at`,
     [waId, phoneNumberId],
   );
   const row = rows[0];
@@ -180,7 +184,7 @@ async function serviceWindow(
   if (Date.now() - last.getTime() > WINDOW_MS) {
     return { ok: false, reason: "Outside the 24-hour customer service window" };
   }
-  return { ok: true, conversationId: String(row.conversation_id) };
+  return { ok: true, epoch:row.epoch, conversationId: String(row.conversation_id) };
 }
 
 function briefProblem(problem:string,lang:Language) {
@@ -239,31 +243,6 @@ async function loadMail(problems: string[]): Promise<{ items: MailLine[]; more: 
     problems.push("未讀郵件暫時讀唔到");
     return { items: [], more: false };
   }
-}
-
-function usablePhrase(facts: string, text: string): boolean {
-  if (text.length < 8) return false;
-  if (!/\p{Script=Han}/u.test(text)) return false;
-  if (facts.includes("時間重疊") && !/重疊|撞車|撞/.test(text)) return false;
-  if (facts.includes("預留行車時間") && !/車|跨區|路程/.test(text)) return false;
-  if (/已(經)?(發送|发送|寄出)|email has been sent/i.test(text)) return false;
-  return true;
-}
-
-async function phrase(facts: string): Promise<string> {
-  const safe = stripEmails(facts);
-  try {
-    const result = await completeChat([
-      { role: "system", content: PHRASE_SYSTEM },
-      { role: "user", content: safe },
-    ]);
-    const text = stripEmails(result.text.trim());
-    if (usablePhrase(safe, text)) return text;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error("brief phrasing failed:", message.slice(0, 200));
-  }
-  return safe;
 }
 
 function stripEmails(text: string): string {

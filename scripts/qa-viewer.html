@@ -19,20 +19,20 @@ footer{margin-bottom:48px}footer span{margin-right:auto}strong{color:#12483d}
 @media(max-width:730px){thead{display:none}table,tbody,tr,td{display:block}td,td:nth-child(2){width:100%;padding:6px 16px;border:0}tr{padding:12px 0;border-bottom:2px solid #dbeae6}}
 </style>
 <header><div><section><small>Yuni Memory &nbsp; / &nbsp; Regression tests</small><h1>WhatsApp customer questions</h1>
-<p>Fictional chats · Wednesday 6 March 2024, 20:00 HKT · Nine contacts</p></section>
+<p>Fictional chats · Wednesday 6 March 2024, 20:00 HKT · Simulated planner and writer · Both handlers tested</p></section>
 <section><a href="customer-qa.csv" download>Download CSV ↓</a> <a href="customer-qa.json" download>JSON ↓</a></section></div></header>
 <main><nav><input id="search" type="search" placeholder="Search questions or answers…" aria-label="Search">
 <select id="topic" aria-label="Category"><option value="">All categories</option></select>
 <select id="period" aria-label="Period"><option value="">All periods</option></select>
 <button id="clear">Reset</button></nav>
 <div class="row"><span id="status"></span><strong>✓ Admin chat &amp; WhatsApp handler agree</strong></div>
-<table><thead><tr><th>ID</th><th>Question &amp; expected count</th><th>Verified reply</th><th>Checks</th></tr></thead><tbody id="list"></tbody></table>
+<table><thead><tr><th>ID</th><th>Question &amp; expectation</th><th>Simulated output</th><th>Checks</th></tr></thead><tbody id="list"></tbody></table>
 <footer><span id="page"></span><button id="prev">← Previous</button><button id="next">Next →</button></footer></main>
 <script>
 const rows=/*DATA*/;
 const pick=id=>document.getElementById(id);
 const topics={volume:"Message ranking",importance:"Follow-up priority",all:"All contacts",waiting:"Awaiting reply",new:"First seen",inbound:"Customer to team",outbound:"Team to customer"};
-for(const [k,v] of Object.entries(topics))pick("topic").add(new Option(v,k));
+for(const k of new Set(rows.map(r=>r.filter)))pick("topic").add(new Option(topics[k]||k,k));
 for(const v of new Set(rows.map(r=>r.date)))pick("period").add(new Option(v==="all"?"All time":v,v));
 let start=0;
 function draw(){
@@ -47,7 +47,7 @@ function draw(){
  for(const r of hits.slice(start,end)){
    const tr=list.insertRow();tr.insertCell().textContent=r.id;
    const q=tr.insertCell();q.textContent=r.question;
-   const p=document.createElement("p");p.textContent=topics[r.filter]+" · "+(r.filter==="volume"?"Leader with "+r.expected+" messages":r.filter==="importance"?"First recommendation · Jo":r.expected+" expected");q.append(p);
+   const p=document.createElement("p");p.textContent=(topics[r.filter]||r.filter)+" · "+(r.filter==="volume"?"Leader with "+r.expected+" messages":r.filter==="importance"?"Review "+r.expected+" contacts":r.filter==="capability"?"No customer lookup":r.expected+" expected");q.append(p);
    tr.insertCell().textContent=r.answer;
    const b=document.createElement("b");b.textContent="2/2 pass";tr.insertCell().append(b);
  }

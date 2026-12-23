@@ -6,6 +6,7 @@ import { once } from "node:events";
 import pg from "pg";
 import { startTestServer } from "./start-test-server.ts";
 
+const reference = process.env.YUNI_SIM_REFERENCE==="1" && process.env.YUNI_SIM_START_APP==="1";
 const isolated = process.env.YUNI_SIM_START_APP === "1";
 let mockOrigin = "http://localhost:4010";
 let base = `http://localhost:${process.env.PORT || 3000}`;
@@ -79,6 +80,20 @@ const mock = createServer(async (req, res) => {
     const json = await readBody(req);
     modelRequests.push(json);
     const body = JSON.parse(json);
+    if(!reference && body.messages[0]?.content?.startsWith("Yuni role ")){
+      const role=body.messages[0].content.split(" ")[2];
+      const input=JSON.parse(body.messages[1].content);
+      const plans:Record<string,object>={
+        "以后用简体中文回答":{action:"remember",quote:"用简体中文回答",write:true},
+        "你记住了什么":{action:"preferences"},
+        "你可唔可以睇到 Number A 嘅客戶資料？":{action:"capability"},
+      };
+      const result=role==="planner."?{language:"simplified",...plans[input.question]}:
+        role==="writer."?{answer:"AI "+input.purpose+" "+JSON.stringify(input.facts?.rules??[])}:
+        role==="consent."?{approved:true}:{valid:true};
+      res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(result)}}]}));
+      return;
+    }
     if (body.messages[0]?.content?.startsWith("Classify the user")) {
       assert.equal(body.tools, undefined);
       assert.equal(body.messages.length, 2);
@@ -265,7 +280,7 @@ try {
       GRAPH_BASE_URL: mockOrigin, GRAPH_API_VERSION: "",
       LLM_BASE_URL: mockOrigin, TRANSCRIBE_BASE_URL: mockOrigin,
       NODE_ENV: "test", GEMINI_VIDEO_TEST_ORIGIN: mockOrigin,
-    });
+    }, reference?"scripts/reference/server.ts":"src/server.ts");
     base = app.origin;
   } else {
     mock.listen(4010);
@@ -369,6 +384,22 @@ try {
   }
   await db.query("UPDATE brief_settings SET morning_enabled = false, friday_enabled = false WHERE id = 1");
   await db.query("INSERT INTO boss_numbers (wa_id) VALUES ($1), ($2) ON CONFLICT DO NOTHING", [bossNumber, otherBoss]);
+  if(!reference){
+    assert.match(await sendMemoryText(bossNumber,"以后用简体中文回答"),/^AI remember/);
+    assert.match(await sendMemoryText(bossNumber,"你记住了什么"),/用简体中文回答/);
+    assert.doesNotMatch(await sendMemoryText(otherBoss,"你记住了什么"),/用简体中文回答/);
+    const start=sent.length;
+    const inbound={channel:"agent" as const,payload:envelope(agentPhone,"85230000001","messages",{
+      messages:[{from:bossNumber,id:"wamid.archive.voice."+run,timestamp:String(Math.floor(Date.now()/1000)),
+        type:"audio",audio:{id:"MEDIA_ARCHIVE_"+run,mime_type:"audio/ogg",voice:true}}]})};
+    await postWebhook(inbound);
+    await postWebhook(inbound);
+    const answers=()=>sent.slice(start).filter(item=>item.body.type==="text" && item.body.to===bossNumber);
+    for(let i=0;i<80 && !answers().length;i++) await new Promise(resolve=>setTimeout(resolve,250));
+    assert.deepEqual(answers().map(x=>x.body.text.body),["AI capability []"]);
+    assert.equal((await db.query("SELECT id FROM messages WHERE wa_message_id=$1",["wamid.archive.voice."+run])).rowCount,1);
+    console.log("Current production entry passed signed text, memory isolation, voice transcription, duplicate webhook, media and privacy checks.");
+  } else {
   assert.match(await sendMemoryText(bossNumber, "Try disconnected tool"), /authorize or validate/);
   assert.equal((await db.query("SELECT 1 FROM todos WHERE text = 'DISCONNECTED_CANARY'")).rowCount, 0);
   assert.match(await sendMemoryText(bossNumber, "Remember the rules"), /Which rule should I remember/);
@@ -858,6 +889,7 @@ try {
     console.log("Signed Number A history, live notification, redaction and deduplication passed.");
   }
   console.log("Boss rule simulation passed for save, clarification, persistence, authorization, recall, update, and deletion. Verified that linked history is unavailable to bosses and admins.");
+  }
   console.log("Privacy simulation passed for webhook storage, screened media, duplicate delivery, and model requests.");
 } finally {
   await db.end();

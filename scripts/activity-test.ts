@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {customerRequest,privateRequest} from "../src/conversation/requirements.ts";
+import {customerRequest,privateRequest} from "./reference/conversation/requirements.ts";
 import {activityScenarios} from "./activity-scenarios.ts";
 
 test("counts, typo and spoken activity questions use the private archive",()=>{
@@ -42,7 +42,7 @@ test("period boundaries and alternative wording",()=>{
 });
 
 test("follow-ups preserve language and clarify equally sized groups",async()=>{
-  const {activityFollowUp}=await import("../src/conversation/activity.ts");
+  const {activityFollowUp}=await import("./reference/conversation/activity.ts");
   const req=customerRequest("我今天 WhatsApp 跟谁沟通？");
   assert.ok(req?.kind==="activity");
   const yesterday=activityFollowUp("那昨天呢？",req);

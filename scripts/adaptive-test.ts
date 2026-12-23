@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { inferredPreference, type Preferences } from "../src/feedback-styles.ts";
+import { inferredPreference, type Preferences } from "./reference/feedback-styles.ts";
 
 test("later signals select and retire a stricter confirmation policy", () => {
   const prefs: Preferences = {length:{active:"detailed"}};

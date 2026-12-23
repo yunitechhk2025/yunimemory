@@ -8,63 +8,60 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 
 ## Current agent structure
 
-**23 December 2026 · Local development on top of 1132854.** This section describes the revised source. The last verified production version is 1132854. Local development and production can differ. The dashboard preview is read-only.
+**24 December 2026, local branch `feature/ai-orchestration-1224` based on `8f1d29f`.** The following describes the local changes. The production deployment has not been updated by this work. Older dated entries below describe their respective releases.
 
 ```mermaid
 flowchart TD
-  A["Business WhatsApp · read only"] --> S["Eligible direct chats and messages"]
-  S --> DB[("PostgreSQL · customer evidence")]
-  B["Assistant WhatsApp · text and voice"] --> W["Verify webhook · screen text · wait for transcript"]
-  W --> R["Claim one run · resolve sender and language"]
+  A["Business WhatsApp"] --> DB[("Read-only synced archive")]
+  B["Assistant WhatsApp"] --> W["Verified webhook, transcript, deduplication and owner check"]
   C["Admin preview"] --> P["Admin authentication and request header"]
-  P --> T{"What is the request?"}
-  R --> T
-  T --> M["Rules and capabilities · verified account only"]
-  T --> G["Executive assistant · authorized business tools"]
-  T --> Q["Customer request · direct parser or AI plan"]
-  Q --> V["Validate scope, source, names, dates and grant"]
-  V --> DB
-  DB --> E["Statistics, ranking or individual evidence"]
-  E --> F["AI analysis and writing · validate output"]
-  M --> X["Verified reply or safe fallback"]
+  W --> T["Model planner and schema validation"]
+  P --> T
+  T --> R["Scope check for named customer or cohort"]
+  DB --> R
+  R --> Q["Dated evidence, statistics and sales analysis"]
+  T --> M["Personal preferences and reviewed company knowledge"]
+  T --> G["Authorized office tools and individual write checks"]
+  T --> X["Model writer"]
+  Q --> X
+  M --> X
   G --> X
-  F --> X
-  X --> H["Preview only · no sending"]
-  X --> D["Recheck recipient, permissions and service window"]
-  D --> Y["One WhatsApp reply · private results stay out of history"]
-  Z["Daily and Friday brief worker"] --> L["Check schedule, eligibility and delivery ledger"]
-  L --> J["Separate brief delivery on assistant line"]
+  X --> V["Check facts, access, language and action receipts"]
+  V --> H["Read-only preview"]
+  V --> D["Recheck owner, grant, recipient and service window"]
+  D --> Y["One WhatsApp reply"]
+  Z["Confirmed recurring and event reports"] --> R
 ```
 
-| Responsibility | Main code | What it does |
+| Phase | Local implementation | Boundary |
 |---|---|---|
-| Entry | [app](src/app.ts), [worker](src/worker.ts), [agent](src/conversation/agent.ts), [admin](src/admin/agent-chat.ts) | Authenticate, normalize, wait for media, deduplicate and route. The preview has its own authentication. |
-| Language and context | [language](src/language.ts), [follow-up](src/conversation/follow-up.ts), [history](src/conversation/history.ts) | Temporary language takes priority over saved preferences. Private follow-ups use a 15-minute server-held focus, separate from general conversation history. |
-| Personal settings | [assistant intent](src/conversation/assistant-intent.ts), [assistant reply](src/conversation/assistant-reply.ts), [rules](src/boss-rules.ts) | A personal list uses the current boss and a trusted text or voice trigger. The preview cannot return personal lists. Saving a preference creates no schedule. |
-| Query plans | [requirements](src/conversation/requirements.ts), [planner](src/conversation/planner.ts), [archive](src/conversation/archive.ts) | Known questions have direct parsers. Other eligible questions use a tool-free model with a restricted action vocabulary. The server checks the result before reading. |
-| Business evidence | [permissions](src/customer/access.ts), [archive source](src/number-a-archive.ts), [activity](src/conversation/activity-report.ts), [insights](src/conversation/insights.ts) | Scope SQL to the session and permission. Compute date ranges in Hong Kong time. Group by eligible direct contact. Skip groups, other sessions, unresolved identifiers and future messages. |
-| Answer | [composition](src/conversation/compose.ts), [named customers](src/conversation/customer-chats.ts), [model](src/llm.ts) | Aggregate answers use anonymized facts. The application inserts the selected name after validation. Named analysis can use screened excerpts. Explicit evidence, dates, access denials, some action receipts and failure handling remain server-controlled. |
-| Delivery | [delivery](src/conversation/delivery.ts), [briefs](src/briefs.ts) | Verify the recipient, current authorization and 24-hour service window. Private replies are passed in memory. Stored markers cannot be used to resend private results after restart. |
+| 0. Shared flow | [Admin chat](src/admin/agent-chat.ts) and the [WhatsApp handler](src/conversation/agent.ts) call the [same orchestrator](src/intelligence/orchestrator.ts). | The console is read-only. Only verified bosses can access personal settings and business tools. Ordinary customers and media have separate limited contexts. |
+| 1. Intent and language | The [planner](src/intelligence/model.ts) interprets the user's language, corrections, time range and requested sources. It returns a validated plan. | Natural-language routing uses no regex or keyword tables. Explicit demo commands, schema checks, redaction and data normalization remain technical controls. |
+| 2. Investigation | The [evidence layer](src/intelligence/evidence.ts) reads authorized facts and the model writes the reply. Failed checks permit bounded retries. | Private data and write receipts get an independent verification call. A terminal failure is recorded without sending a canned reply. A write may have completed before the writer failed. Check the receipt before retrying a write. |
+| 3. Memory | [Owner checks](src/intelligence/owner.ts), [rule history](src/rule-store.ts) and [preview](src/admin/memory.ts) support preferences, edits, deletion, history and undo of the most recent change. | Only trusted personal instructions can change rules. A reference to the immediately preceding preference requires explicit consent, same role generation and a recent matching reply. The admin page uses aggregate statistics and fictional previews. |
+| 4. Business analysis | The database computes distinct contacts, messages, active days, outstanding replies, response time and period comparisons. Model analysis covers priority, opportunities, complaints, needs and commitments. | Hong Kong dates apply. Priority uses up to four excerpts per contact and up to eight contacts per page. Falling activity is a signal. Neither sales nor individual staff identity can be inferred from volume. |
+| 5. Monitoring | [Confirmed jobs](src/intelligence/monitor.ts) handle recurring customer reports and new unanswered customer messages. [Briefs](src/briefs.ts) render for each eligible recipient. | Schedule and cancel require a matching confirmation within 15 minutes. A job is bound to the owner, grant and conversation. Each slot has a single claim. Delivery is restricted to the owner within the 24-hour window. Unknown delivery is never retried blindly. |
+| 6. Specialized work | The planner, sales analyst, workspace tools, memory review, reply writer and verifier run under one coordinator. | Roles share configured model routes. Only the coordinator can select authorized tools. These are scoped calls within one service, with no independent credentials or background autonomy. |
 
-### What each analysis means
-
-- Volume counts messages in both directions and separate active dates. A shared business inbox cannot identify an individual staff member. “这一个月内” defaults to 30 Hong Kong dates including today. “本月” starts on the first calendar day.
-- Business priority and likely opportunities use a bounded shortlist. A purchase mention contributes 4 points, an outstanding reply and urgency 2 each, a possible open commitment and two-way conversation 1 each. A model may choose a different first candidate from up to eight using a supported signal. At most three are shown. This is a recommendation, independent of verified revenue.
-- An unanswered chat means the last synced message came from the customer with no later team message observed. A later explicit decline can supersede an earlier purchase signal. A completion mention requires checking that it refers to the promise in question.
-- Declining activity compares message counts with the previous period. It cannot establish churn. Trends show contact and message totals for both periods. Monthly comparisons can span different numbers of days.
-- A complaint immediately after a supported aggregate result can repeat its verified read. Replaying a write is never part of this path. Without valid context, Yuni asks which result to check.
+The agent never forwards the console's private-history marker. The delivery layer keeps the private reply in memory and persists a marker for the console. Private follow-ups use short-lived subject state. Media processing for a boss is restricted to the current batch. Named status queries can use verified linked records, subject to access and source restrictions.
 
 ### Verification
 
-Run `npm run check` against disposable PostgreSQL. [Generated scenarios](scripts/activity-check.ts) compare independently expected fictional results across both interfaces, including 1,000 sampled mock WhatsApp deliveries. [Customer checks](scripts/customer-status-check.ts) cover named customers and linked sources. [Delivery checks](scripts/delivery-check.ts) cover expiry, revocation and restart. The generated viewer is `data/qa/customer-qa.html`. A separate configured model check is available in [plan-model-check](scripts/plan-model-check.ts). These tests do not place live WhatsApp messages.
+Run `npm run check`. The test runner generates fictional questions, tests the production handlers and produces `data/qa/customer-qa.html`, JSON and CSV. CI publishes the generated files. The bulk checks inject simulated planner and writer outputs. They exercise SQL, evidence, delivery, permission boundaries and interface parity. They do not measure natural-language model accuracy. `npm run test:model` uses the configured provider on synthetic inputs only. It is separate from offline CI.
 
-**Local verification on 23 December 2026.** The final isolated check passed 62 unit tests, 2,768 activity and analysis cases, 665 named-customer cases, delivery and privacy simulations. An earlier demo attachment test timed out and passed on rerun. The cause remains unconfirmed. The serving checkout passed 68 unit tests and a local HTTP smoke test. Separate read-only SQL agreed on the first three contacts, message totals and active dates for the last 30 Hong Kong dates. The configured model passed the ten synthetic routing checks. Local HTTP tests produced model-written ranking and priority responses, preserved the ranking on a correction and checked personal rule isolation. This sample cannot establish general answer accuracy. No live customer messages or new automated deliveries were sent.
+[scripts/reference](scripts/reference) retains the historical direct parsers and response fixtures for comparison. Some regression suites explicitly run those handlers and write a separate reference dataset. The production container copies only src, db and prompts. The current server simulation runs separately and covers signed text and audio, redelivery, media and owner isolation.
+
+**24 December 2026 local evidence.** The production-handler fixture run passed 3,490 generated cases across both interfaces. A separate configured-provider run passed 16 planning samples plus two answer checks. Five end-to-end queries against two fictional contacts and four messages retrieved the expected customer or count, including the first-name quote request and a priority recommendation. An earlier run had confused the business line with a contact during writing, and one planning run had requested clarification for a database priority comparison. Shared source definitions and a second read-only review before clarification are covered by new checks. These samples do not establish a general accuracy rate. No live WhatsApp send was attempted.
+
+## Historical implementation notes through 23 December 2026
+
+The dated descriptions of direct routing and templates below are historical. The local branch uses the flow above.
 
 ## Channel questions, language and corrections
 
 **23 December 2026 · Local only.** In the assistant checkout, [system knowledge](src/conversation/system-knowledge.ts) distinguishes questions and corrections about the two WhatsApp lines from customer requests. The authenticated admin preview and signed agent text or screened voice transcripts share this routing. A recognized explanation needs no customer records, model request or rule change. It describes the read-only archive without inferring connection status. The chat history and summary filters exclude these inputs. Bare source hints and named questions retain the existing customer search and grant checks.
 
-[Language recognition](src/language.ts) and the [conversation lookup](src/conversation/reply-language.ts) resolve a supported one-turn override, then a standing rule for the current boss, then an active unpaused preference. Only a controlled language value is passed to private customer analysis and brief rendering. Source quotes stay in the original language. A clear lasting instruction can replace a single recognized language rule for that boss. If multiple rules match, no automatic replacement occurs. Pausing learning leaves standing rules active. Briefs use shared facts and per-language rendering. The sender, conversation, current boss access and service window are checked again after rendering.
+[Language recognition](src/language.ts) and the [conversation lookup](scripts/reference/conversation/reply-language.ts) resolve a supported one-turn override, then a standing rule for the current boss, then an active unpaused preference. Only a controlled language value is passed to private customer analysis and brief rendering. Source quotes stay in the original language. A clear lasting instruction can replace a single recognized language rule for that boss. If multiple rules match, no automatic replacement occurs. Pausing learning leaves standing rules active. Briefs use shared facts and per-language rendering. The sender, conversation, current boss access and service window are checked again after rendering.
 
 A single explicit instruction such as “Remember that our company offers translation services” can create a Company profile draft visible in Wiki → Boss notes. [Draft creation](src/boss-wiki.ts) requires matching, screened, inbound webhook text, the running turn on the configured assistant number, and the sender’s current boss grant. Voice and the console cannot create drafts. Publication remains separate. Drafts cannot be retrieved as published evidence. Ordinary business statements do not cause a write.
 
@@ -72,11 +69,11 @@ A single explicit instruction such as “Remember that our company offers transl
 
 ## Hybrid customer routing
 
-**23 December 2026 · Local revision on `fix/whatsapp-activity-qa`.** The [admin chat](src/admin/agent-chat.ts) and [WhatsApp boss handler](src/conversation/archive.ts) share a [read-only planner](src/conversation/planner.ts). Known searches and verified names keep the direct path. A single unclear customer question or relevant follow-up can use a configured chat model. The planner receives screened question text, a period label and a coarse focus category. It has no tools, chat records, contact directory, previous answers or grant identifiers. A proposed name must come from the current question, and the existing directory check must resolve it. A follow-up may use a valid server-held focus. No model-generated SQL, IDs, phone numbers or Google sources are accepted. Established named status and explicitly requested source routes retain their own checks.
+**23 December 2026 · Local revision on `fix/whatsapp-activity-qa`.** The [admin chat](src/admin/agent-chat.ts) and [WhatsApp boss handler](src/conversation/archive.ts) share a [read-only planner](scripts/reference/conversation/planner.ts). Known searches and verified names keep the direct path. A single unclear customer question or relevant follow-up can use a configured chat model. The planner receives screened question text, a period label and a coarse focus category. It has no tools, chat records, contact directory, previous answers or grant identifiers. A proposed name must come from the current question, and the existing directory check must resolve it. A follow-up may use a valid server-held focus. No model-generated SQL, IDs, phone numbers or Google sources are accepted. Established named status and explicitly requested source routes retain their own checks.
 
 The [model call](src/llm.ts) shares a 15-second deadline across routes. It rejects incomplete output and tool calls. An uncertain plan leads to clarification. A validated request uses the permission-scoped database queries. The language selector, private answer storage, focus expiry and delivery checks still apply. The semantic route interprets an unspecified recent period as the last seven Hong Kong dates and shows the dates. When a follow-up narrows a group, the SQL query applies the original conditions too.
 
-For a follow-up priority, [activity reports](src/conversation/activity-report.ts) look for the latest customer message without a subsequent team response. Explicit urgency words in that message move a contact up the list. The earliest outstanding last-message time breaks ties. The result identifies one suggested contact and explains the signal. This does not measure deal value or prove a deadline. A following draft uses that contact’s scoped evidence and remains a draft. The route does not create tasks, send to customers or edit preferences.
+For a follow-up priority, [activity reports](scripts/reference/conversation/activity-report.ts) look for the latest customer message without a subsequent team response. Explicit urgency words in that message move a contact up the list. The earliest outstanding last-message time breaks ties. The result identifies one suggested contact and explains the signal. This does not measure deal value or prove a deadline. A following draft uses that contact’s scoped evidence and remains a draft. The route does not create tasks, send to customers or edit preferences.
 
 **Local checks.** The generated tests include 48 additional semantic questions with simulated model outputs. The isolated suite also exercises malformed plans, truncation, conflicting names, expired context, a grant change during inference, narrower follow-ups, private delivery and drafts. With a configured local database, admin access and a connected model, run `node scripts/plan-model-check.ts` in the configured environment for an additional ten synthetic decisions. It uses the normal model route and usage accounting, and requires no customer records in its prompts. The model check is separate from offline CI. An intermittent truncated classification reproduced on three attempts with the earlier token limit. Raising the planner budget to 2,048 tokens produced three complete classifications and a 10/10 sample run. This small sample does not establish a production accuracy rate. No live WhatsApp send was performed.
 
@@ -86,7 +83,7 @@ For a follow-up priority, [activity reports](src/conversation/activity-report.ts
 
 On the deployed code both new Chinese forms missed the activity route. The revised checkout passed 54 unit tests and the full isolated suite. Six mock voice deliveries checked the actual outgoing payload, rule precedence, recipient, and exclusion of customer details from stored output. A local replay checked returned contacts against independent totals and matched the same day across languages. Chrome verified a fictional thread. No live messages were sent.
 
-**23 December 2026 · Local work on `fix/whatsapp-activity-qa`.** [Customer activity](src/conversation/activity.ts) recognizes counts, team and customer messages, two-way chat, first appearances and follow-ups in English and Chinese, including Cantonese. [Reports](src/conversation/activity-report.ts) count distinct direct contacts across authorized synced messages, with Hong Kong dates, Monday week starts and inclusive ISO date ranges. A shared account represents the team. A first appearance reflects available history. A latest incoming message with no later staff message is a review cue. Neither measure establishes a purchase or an obligation to reply. A list shows up to eight contacts per page within the existing history limit. Follow-ups reuse the short-lived scope and recheck access. A private lookup label in the history view indicates that reply content is withheld.
+**23 December 2026 · Local work on `fix/whatsapp-activity-qa`.** [Customer activity](src/conversation/activity.ts) recognizes counts, team and customer messages, two-way chat, first appearances and follow-ups in English and Chinese, including Cantonese. [Reports](scripts/reference/conversation/activity-report.ts) count distinct direct contacts across authorized synced messages, with Hong Kong dates, Monday week starts and inclusive ISO date ranges. A shared account represents the team. A first appearance reflects available history. A latest incoming message with no later staff message is a review cue. Neither measure establishes a purchase or an obligation to reply. A list shows up to eight contacts per page within the existing history limit. Follow-ups reuse the short-lived scope and recheck access. A private lookup label in the history view indicates that reply content is withheld.
 
 **Local verification on 23 December.** The two original questions failed on the earlier parser. The tests also reproduced ambiguous follow-ups, a Chinese script change and a card redaction spanning adjacent contact rows. The updated code passed these checks. Read-only checks against the local database compared six report types with independently calculated totals and tested the latest recorded day and a day with no records. No real chat content is exported. Live WhatsApp delivery and production model answers were not tested for this revision.
 
@@ -364,7 +361,7 @@ On 20 December 2026 the original disconnected-tool simulation produced a false s
 
 On Number B, a boss can restate a recognized reply instruction such as “刚刚有说过，回复要直接，少长句。” Yuni saves the instruction without the reminder prefix. For recognized styles, `/style` and its Chinese aliases show the standing rule ahead of learned preferences in that category. Removing the rule reveals the underlying preference. Pausing or resetting learning leaves standing rules intact.
 
-[boss-rules.ts](src/boss-rules.ts) recognizes English and Chinese memory signals such as “remember,” “going forward,” “記住,” and “以後” on the agent number. Clear standalone rules can be saved without asking the model. An ambiguous “remember the rules” can refer to one recent directive or prompt a short clarification. The model has tools to save, list, update, and forget a rule. Mutations require a matching current boss message, and rule text must come from the boss's original words. Only the current authorized boss message can authorize a standing rule change.
+[boss-rules.ts](scripts/reference/boss-rules.ts) recognizes English and Chinese memory signals such as “remember,” “going forward,” “記住,” and “以後” on the agent number. Clear standalone rules can be saved without asking the model. An ambiguous “remember the rules” can refer to one recent directive or prompt a short clarification. The model has tools to save, list, update, and forget a rule. Mutations require a matching current boss message, and rule text must come from the boss's original words. Only the current authorized boss message can authorize a standing rule change.
 
 Rules are persisted in PostgreSQL per boss WhatsApp number, loaded for subsequent boss turns, and available independently of Google. Each boss can save up to 20 rules of up to 400 characters. Recurring preferences remain subject to the app's system instructions and permissions. Recognized sensitive values and temporary instructions are excluded. Ordinary customer prompts never receive the rules or memory tools.
 

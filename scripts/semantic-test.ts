@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 process.env.DATABASE_URL="postgresql://127.0.0.1:1/test";
-const {semanticCandidate,validatePlan}=await import("../src/conversation/planner.ts");
-import {activityRequest} from "../src/conversation/activity.ts";
+const {semanticCandidate,validatePlan}=await import("./reference/conversation/planner.ts");
+import {activityRequest} from "./reference/conversation/activity.ts";
 
 test("read-only planning stays separate from other sources, writes and ordinary work",()=>{
   for(const question of ["昨天咱们的生意号上都有哪些人找过来？","最近有什么生意是我应该特别注意的？",
@@ -40,7 +40,7 @@ test("an inferred plan cannot invent names, action, date or source scope",()=>{
 });
 
 test("a follow-up narrows the verified cohort even when the model proposes a broader filter",async()=>{
-  const {activityFollowUp}=await import("../src/conversation/activity.ts");
+  const {activityFollowUp}=await import("./reference/conversation/activity.ts");
   const fresh=activityRequest("Show new customers today")!;
   assert.deepEqual(activityFollowUp("哪些还没回复？",fresh)?.within,["new"]);
   const scoped=validatePlan({action:"list",filter:"waiting",when:"previous"},"Which of these clients are still waiting?",fresh);
@@ -50,7 +50,7 @@ test("a follow-up narrows the verified cohort even when the model proposes a bro
 });
 
 test("unverified ranking and output claims are rejected",async()=>{
-  const {checkedAnswer}=await import("../src/conversation/compose.ts");
+  const {checkedAnswer}=await import("./reference/conversation/compose.ts");
   const plan={action:"analyze",metric:"volume",when:"all"};
   assert.equal(validatePlan(plan,"Which customers paid the most?"),undefined);
   assert.equal(validatePlan(plan,"Which customers are most active on Slack?"),undefined);

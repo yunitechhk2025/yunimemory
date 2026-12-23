@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 
 const id = randomBytes(6).toString("hex");
-const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`, `yuni_learning_test_${id}`, `yuni_brief_test_${id}`, `yuni_activity_test_${id}`] as const;
+const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`, `yuni_learning_test_${id}`, `yuni_brief_test_${id}`, `yuni_activity_test_${id}`, `yuni_ai_test_${id}`, `yuni_simulate_test_live_${id}`] as const;
 const databases: string[] = [];
 const work = await mkdtemp(join(tmpdir(), "yuni-integration-"));
 const localDatabase = process.env.YUNI_TEST_DATABASE_URL;
@@ -68,6 +68,7 @@ try {
 
   const learning = { DATABASE_URL:urlFor(databaseNames[2]), WA_AGENT_PHONE_NUMBER_ID:"learning-test",
     WA_AGENT_VERIFY_TOKEN:"fixture", WA_AGENT_APP_SECRET:"fixture" };
+  await run("scripts/orchestrator-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[5]),WA_AGENT_ACCESS_TOKEN:"fixture",ADMIN_PASSWORD:"fixture-admin"});
   await run("scripts/activity-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[4]),WA_AGENT_ACCESS_TOKEN:"fixture",ADMIN_PASSWORD:"fixture-admin"});
   await run("scripts/brief-language-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[3]),WA_AGENT_ACCESS_TOKEN:"fixture",LLM_API_KEY:"fixture",LLM_BASE_URL:"http://127.0.0.1:1"});
   await run("scripts/gemini-video-key-check.ts", { ...learning, NODE_ENV: "test", GEMINI_VIDEO_REUSE_KEY: "true" });
@@ -80,8 +81,11 @@ try {
   await run("scripts/boss-wiki-check.ts", { ...learning, ADMIN_PASSWORD:"fixture-admin" });
   await run("scripts/customer-status-check.ts", { ...learning, ADMIN_PASSWORD:"fixture-admin" });
   await run("scripts/demo-cases-smoke.ts", { YUNI_DEMO_TEST_DATABASE_URL: urlFor(databaseNames[0]) });
-  await run("scripts/simulate.ts", {
-    DATABASE_URL: urlFor(databaseNames[1]), YUNI_SIM_START_APP: "1",
+  for(const reference of [false,true]){
+    console.log(reference?"Historical comparison using frozen handlers":"Current two-number simulation");
+    await run("scripts/simulate.ts", {
+    YUNI_SIM_REFERENCE:reference?"1":"0",
+    DATABASE_URL: urlFor(databaseNames[reference?1:6]), YUNI_SIM_START_APP: "1",
     MEDIA_DIR: join(work, "media"), ADMIN_PASSWORD: "fixture-admin",
     LLM_API_KEY: "fixture-model", TRANSCRIBE_API_KEY: "fixture-speech", GEMINI_VIDEO_API_KEY: "fixture-video",
     WA_HUMAN_SOURCE: "cloud", WA_HUMAN_PHONE_NUMBER_ID: "fixture-human", WA_HUMAN_APP_SECRET: "fixture-human-secret",
@@ -89,6 +93,7 @@ try {
     WA_AGENT_PHONE_NUMBER_ID: "fixture-agent", WA_AGENT_APP_SECRET: "fixture-agent-secret",
     WA_AGENT_VERIFY_TOKEN: "fixture-agent-verify", WA_AGENT_ACCESS_TOKEN: "fixture-agent-token",
   });
+  }
 } finally {
   try {
     if (client) {

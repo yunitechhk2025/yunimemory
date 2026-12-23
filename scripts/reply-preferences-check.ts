@@ -1,8 +1,8 @@
-import { explicitBossRule } from "../src/boss-rules.ts";
+import { explicitBossRule } from "./reference/boss-rules.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { applySchema, pool } from "../src/db.ts";
-import { feedback, replyPreferences } from "../src/reply-preferences.ts";
+import { feedback, replyPreferences } from "./reference/reply-preferences.ts";
 
 assert.equal(process.env.WA_AGENT_PHONE_NUMBER_ID, "learning-test");
 const testUrl = new URL(process.env.DATABASE_URL!);

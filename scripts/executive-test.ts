@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {plainWhatsApp} from "../src/plain-whatsapp.ts";
-import {customerQuestion, customerRequest, privateRequest} from "../src/conversation/requirements.ts";
+import {customerQuestion, customerRequest, privateRequest} from "./reference/conversation/requirements.ts";
 
-import {followUp, previousFocus, rememberDelivered, startFocus, takeFocus} from "../src/conversation/follow-up.ts";
+import {followUp, previousFocus, rememberDelivered, startFocus, takeFocus} from "./reference/conversation/follow-up.ts";
 import {readOnlyTools} from "../src/tool-turn.ts";
-import {reviewOnly} from "../src/executive.ts";
+import {reviewOnly} from "./reference/executive.ts";
 
 test("business replies hide internal line names without rewriting order numbers or links",()=>{
   for (const text of ["Number A and Number B", "NUMBER-A and number_b", "**Number A**", "在Number A查閱，B號碼", "号码 A 和號碼B"]) {

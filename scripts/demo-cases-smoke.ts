@@ -44,6 +44,12 @@ const mock = createServer(async (req, res) => {
     } else if (typeof system === "string" && system.startsWith("Translate meals")) {
       content = JSON.stringify({ menu: [{ id: "M1", meal: "Kanin" }], shopping: [{ id: "S1", name: "Bigas" }] });
     }
+    if(typeof system==="string" && system.startsWith("Yuni role ")){
+      const task=system.split(" ")[2];
+      const input=JSON.parse(request.messages[1].content);
+      content=JSON.stringify(task==="planner." ? {action:"chat",language:"english"} :
+        task==="verifier." ? {valid:true} : {answer:input.purpose==="Demo case receipt"?input.facts:"Fixture general reply"});
+    }
     res.end(JSON.stringify({ choices: [{ message: { content } }] }));
   } else if (req.url?.endsWith("/audio/transcriptions")) {
     speechCalls++;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {customerQuestion,customerRequest} from "../src/conversation/requirements.ts";
+import {customerQuestion,customerRequest} from "./reference/conversation/requirements.ts";
 
 test("spoken questions about personal settings and prior replies have no customer target",()=>{
   for(const text of ["看看现在有什么规则，都记下什么了？","看看现在有什么规则什么了？","未确认说什么你未确认？","你为什么说未确认是哪一位客户？","查看有什么信息？","而家有咩規則？"]){
@@ -22,8 +22,8 @@ test("unanswered messages keep the speaker and the direction",()=>{
   }
 });
 
-import {assistantIntent,falseDenial} from "../src/conversation/assistant-intent.ts";
-import {insightRequest} from "../src/conversation/metric.ts";
+import {assistantIntent,falseDenial} from "./reference/conversation/assistant-intent.ts";
+import {insightRequest} from "./reference/conversation/metric.ts";
 test("an ambiguous write is not an ambiguous customer, and the source and speaker stay fixed",()=>{
   assert.equal(assistantIntent("你剛才說未能確認上一步操作是什麼意思？"),"uncertain");
   assert.equal(assistantIntent("你为什么说未确认是哪一位客户？"),"explain");

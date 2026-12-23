@@ -16,7 +16,7 @@ function channelFor(name: string): ChannelConfig | undefined {
   return name === "human" || name === "agent" ? config.channels[name] : undefined;
 }
 
-export function createApp(wakeWorker: () => void) {
+export function createApp(wakeWorker: () => void, chat?:Parameters<typeof createAdminRouter>[1]) {
   const app = express();
 
   app.get("/health", async (_req, res) => {
@@ -24,7 +24,7 @@ export function createApp(wakeWorker: () => void) {
     res.json({ ok: true });
   });
 
-  app.use("/admin", createAdminRouter(wakeWorker));
+  app.use("/admin", createAdminRouter(wakeWorker,chat));
 
   // Meta calls this once when you register the webhook URL.
   app.get("/webhook/:channel", (req, res) => {

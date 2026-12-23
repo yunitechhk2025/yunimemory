@@ -2,7 +2,7 @@ import {overviewCases} from "./customer-scenarios.ts";
 import { statusHistory,statusFallback } from "../src/customer/history.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { customerQuestion, customerRequest, privateRequest } from "../src/conversation/requirements.ts";
+import { customerQuestion, customerRequest, privateRequest } from "./reference/conversation/requirements.ts";
 
 test("customer questions and Number A source fragments stay out of model history and rules", () => {
   for (const question of [

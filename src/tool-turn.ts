@@ -1,4 +1,3 @@
-import {recurringDelivery,scheduleNote} from "./conversation/assistant-intent.ts";
 import {say,type Language} from "./language.ts";
 import type { ChatMessage, Tools } from "./llm.ts";
 import { redactSensitive } from "./sensitive.ts";
@@ -58,10 +57,6 @@ const receipts = new Map<string, RegExp>([
 ]);
 
 function summarize(name: string, content: string,lang?:Language): string {
-  if ((name==="save_boss_rule" || name==="update_boss_rule") && recurringDelivery(content)) {
-    const language=lang ?? "english";
-    return say(language,"Preference recorded. ","已记录偏好。","已記錄偏好。")+scheduleNote(language);
-  }
   if(lang && lang!=="english") {
     const confirmed:Record<string,[string,string]>={
       save_boss_rule:["已保存规则。","已儲存規則。"],update_boss_rule:["已更新规则。","已更新規則。"],forget_boss_rule:["已删除规则。","已刪除規則。"],
