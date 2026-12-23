@@ -70,7 +70,7 @@ export async function customerContext(conversation:string, trigger:string, sende
     FROM ranked ORDER BY hits DESC,
       (position=1 AND cardinality(labels)>1) DESC,sent_at DESC,message_id DESC LIMIT $7`,
     [...params,phone,terms,limit]);
-  return wikiContext("Number A",rows.map(row=>({
+  return wikiContext("Customer conversations",rows.map(row=>({
     ref:"A:"+row.id, time:row.time, speaker:row.direction==="inbound" ? "Customer" : "Staff",
     kind:row.type, topics:row.labels.filter(Boolean).map(label=>sections[label]),
     excerpt:excerpt(maskLoginPair(readableMediaText(row.type,row.content) ?? ""),terms),

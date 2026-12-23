@@ -30,6 +30,14 @@ function stripHeadingHashes(line: string): string {
   return line.replace(/[ \t]*#+[ \t]*/g, (mark) => (/\s/.test(mark) ? " " : "")).trim();
 }
 
+function publicNames(text: string) {
+  const chinese = /\p{Script=Han}/u.test(text);
+  return text.replace(/(?<![a-z0-9])(?:number[\s_-]*([ab])|(?:號碼|号码)\s*([ab])|([ab])\s*(?:號碼|号码))(?![a-z0-9])/giu,
+    (_, en, suffix, prefix) => (en ?? suffix ?? prefix).toUpperCase() === "A"
+      ? chinese ? "客戶對話" : "customer chats"
+      : chinese ? "與 Yuni 的對話" : "your chat with Yuni");
+}
+
 export function plainWhatsApp(text: string): string {
   const urls: string[] = [];
   const masked = text.replace(/\r\n?/g, "\n").replace(URL_RE, (raw) => {
@@ -43,6 +51,6 @@ export function plainWhatsApp(text: string): string {
     .split("\n")
     .map(stripHeadingHashes)
     .join("\n");
-  const restored = stripped.replace(/\u0000(\d+)\u0000/g, (_match, index: string) => urls[Number(index)] ?? "");
+  const restored = publicNames(stripped).replace(/\u0000(\d+)\u0000/g, (_match, index: string) => urls[Number(index)] ?? "");
   return restored.replace(/\n{3,}/g, "\n\n").trim();
 }

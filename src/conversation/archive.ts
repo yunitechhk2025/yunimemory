@@ -1,4 +1,5 @@
-import { customerRequest, customerQuestion } from "./requirements.ts";
+import { previousFocus, followUp, type CustomerRef } from "./follow-up.ts";
+import { customerRequest, customerQuestion, messageDay } from "./requirements.ts";
 import { recentCustomers, resolveCustomer, customerMessages, customerEvidence, customerRequirements, consoleReader, type CustomerAccess } from "./customer-chats.ts";
 import { customerWiki, wikiBrief } from "../sales-wiki.ts";
 import { archiveRows, maskLoginPair } from "../number-a-archive.ts";
@@ -6,11 +7,11 @@ import { config } from "../config.ts";
 import { pool } from "../db.ts";
 import { redactSensitive } from "../sensitive.ts";
 
-export const archiveHelp = "Number A · /wiki +852XXXXXXXX [keyword] · /archive +852XXXXXXXX [keyword] · 請輸入完整客戶電話連國碼，可加關鍵字。";
-export type ArchiveResult = { runId: string; grant: string; phone: string; text: string; analysis?:Awaited<ReturnType<typeof customerEvidence>> };
+export const archiveHelp = "/wiki +852XXXXXXXX [keyword] · /archive +852XXXXXXXX [keyword] · 請輸入完整客戶電話連國碼，可加關鍵字。";
+export type ArchiveResult = { runId: string; grant: string; phone: string; text: string; customer?:CustomerRef; analysis?:Awaited<ReturnType<typeof customerEvidence>> };
 
-const permissionZh = "呢個帳號未有 Number A 搜尋權限，未能查閱其他客戶嘅對話。請管理員喺 Settings → Staff & permissions 開啟 Number A search。";
-const permissionEn = "This account lacks Number A search permission. Ask an admin to grant access in Settings → Staff & permissions.";
+const permissionZh = "呢個帳號未有查閱其他客戶對話嘅權限，請聯絡管理員。";
+const permissionEn = "This account needs permission to read customer conversations. Please ask your administrator.";
 
 async function explainFailure(conversation: string, previous: string, chinese: boolean) {
   const {rows:[last]} = await pool.query(
@@ -27,8 +28,8 @@ async function explainFailure(conversation: string, previous: string, chinese: b
       : "The lookup failed. That step only reads information and made no changes.";
   }
   if (last?.error === "Tool execution stopped before completion" && last.output?.startsWith("I couldn't verify the last action.")) {
-    return chinese ? "頭先工具出錯，未能確認結果。如果想查客戶要求，請再講一次客戶姓名，或者輸入 /wiki 加完整國際電話號碼。"
-      : "A tool failed before I could confirm the result. For customer requirements, ask again by name or send /wiki with the full international number.";
+    return chinese ? "頭先未能確認結果。如果想查客戶要求，請再講一次客戶姓名或完整電話號碼。"
+      : "I couldn’t confirm the result. For customer requirements, please give the customer’s name or international phone number.";
   }
 }
 
@@ -53,13 +54,17 @@ export async function archiveCommand(runId: string, run: {
   if (single && /^(?:什麼意思|什么意思|咩意思|咩意思呀|what do you mean)[？?。!！.]*$/iu.test(single)) {
     return explainFailure(run.conversationId,run.afterId,/\p{Script=Han}/u.test(single));
   }
-  if (!explicit && !request && !open) return;
+  const follow=followUp(single);
+  if (!explicit && !request && !open && !follow) return;
   const phone = config.archiveId;
-  const denied = "Number A search is unavailable for this account. 此帳號未獲授權或查閱功能未啟用。";
-  if (!phone || !(config.agent.humanHistoryLimit > 0)) return denied;
+  const denied = "Customer search is unavailable for this account. 此帳號未獲授權或查閱功能未啟用。";
+  if (!phone || !(config.agent.humanHistoryLimit > 0)) return follow ? undefined : denied;
 
   const { rows: [access] } = await pool.query(
-    `SELECT b.archive_grant FROM boss_numbers b JOIN contacts c ON c.wa_id=b.wa_id
+    `SELECT b.archive_grant,m.reply_to_wa_message_id,
+       (SELECT prior.wa_message_id FROM messages prior WHERE prior.conversation_id=cv.id
+          AND prior.id<m.id ORDER BY prior.id DESC LIMIT 1) AS preceding
+     FROM boss_numbers b JOIN contacts c ON c.wa_id=b.wa_id
      JOIN conversations cv ON cv.contact_id=c.id JOIN messages m ON m.conversation_id=cv.id
      JOIN agent_runs r ON r.conversation_id=cv.id AND r.trigger_message_id=m.id
      WHERE b.wa_id=$1 AND cv.channel='agent'
@@ -68,18 +73,22 @@ export async function archiveCommand(runId: string, run: {
     [run.waId, config.channels.agent?.phoneNumberId, run.conversationId, run.triggerMessageId, runId]);
   if (!access?.archive_grant || (!explicit && !rows.every(row=>row.trusted))) {
     if (explicit) return denied;
+    if (follow && (!access || follow!=="messages")) return;
     if (!request && !access) return;
-    return (request ?? open)?.chinese ? permissionZh : permissionEn;
+    return ((request ?? open)?.chinese ?? /\p{Script=Han}/u.test(single ?? "")) ? permissionZh : permissionEn;
   }
   const scope = {runId,sender:run.waId,grant:access.archive_grant,phone};
   const result = (text:string):ArchiveResult => ({runId,grant:scope.grant,phone,text});
   if (!explicit) {
     const chinese = (questions[0] ?? open ?? source)?.chinese;
     if (rows.length>1 && !(rows.length===2 && source && (questions.length===1 || open))) {
-      return chinese ? "請每次查詢一位客戶或一個問題。" : "Please ask one Number A question at a time.";
+      return chinese ? "請每次查詢一位客戶或一個問題。" : "Please ask one customer question at a time.";
     }
-    const reply = await customerLookup(scope,request,open,Boolean(chinese));
-    return typeof reply==="string" ? reply : {...result(reply.text),analysis:reply.analysis};
+    const focus=follow && previousFocus(run,scope.grant,access.preceding,access.reply_to_wa_message_id);
+    if (follow && !focus && follow!=="messages" && !access.reply_to_wa_message_id) return;
+    const reply = follow && single ? await continueCustomer(scope,single,focus)
+      : await customerLookup(scope,request,open,Boolean(chinese));
+    return typeof reply==="string" ? reply : {...result(reply.text),...reply};
   }
 
   const reply = await archiveByPhone(scope,single);
@@ -98,7 +107,7 @@ export async function archiveByPhone(scope:CustomerAccess,single?:string) {
       ? {kind:"console",target,search:keyword}
       : {kind:"boss",run:scope.runId,sender:scope.sender,grant:scope.grant,target,search:keyword});
     const brief = wikiBrief(page.items,2800,3650);
-    const text = `Number A · Customer wiki · …${target.slice(-4)} · HKT\n` +
+    const text = `Customer highlights · …${target.slice(-4)} · HKT\n` +
       (page.suggestion ? "Suggested follow-up · "+page.suggestion+"\n" : "") + (brief || "No matching messages. 沒有符合的訊息。");
     return text;
   }
@@ -115,34 +124,47 @@ export async function archiveByPhone(scope:CustomerAccess,single?:string) {
     const body = redactSensitive(maskLoginPair(row.content)).replace(/\s+/gu, " ").trim();
     return `${row.time} ${row.direction === "inbound" ? "客戶" : "店員"} · ${body.length > 380 ? body.slice(0, 379) + "…" : body}`;
   });
-  const text = `Number A · …${target.slice(-4)} · HKT\n` + (lines.join("\n") || "No matching messages. 沒有符合的訊息。");
+  const text = `Customer chat · …${target.slice(-4)} · HKT\n` + (lines.join("\n") || "No matching messages. 沒有符合的訊息。");
   return text;
 }
 
 
+type Lookup = string | Pick<ArchiveResult,"text"|"analysis"|"customer">;
+
+export async function continueCustomer(scope:CustomerAccess,text:string,customer?:CustomerRef):Promise<Lookup> {
+  const kind=followUp(text);
+  const chinese=/\p{Script=Han}/u.test(text);
+  if (!customer || !kind) return chinese ? "你指哪位客戶？" : "Which customer do you mean?";
+  if (kind==="messages") {
+    return customerLookup(scope,{kind,target:"",chinese,day:messageDay(text)},undefined,chinese,customer);
+  }
+  const open={text,chinese,overview:false,status:false,whatsAppOnly:true,target:undefined};
+  return customerLookup(scope,undefined,open,chinese,customer,kind);
+}
+
 export async function customerLookup(scope:CustomerAccess,request:ReturnType<typeof customerRequest>,
-  open:ReturnType<typeof customerQuestion>,chinese:boolean):Promise<string|Pick<ArchiveResult,"text"|"analysis">> {
-  const result = (text:string) => ({text});
+  open:ReturnType<typeof customerQuestion>,chinese:boolean,focus?:CustomerRef,mode?:"draft"|"question"|"documents"):Promise<Lookup> {
   if (request?.kind==="recent" || (request?.kind==="source" && !open)) {
-    return result(await recentCustomers(scope,chinese,request?.kind==="recent" ? request.direction : undefined));
+    return {text:await recentCustomers(scope,chinese,request?.kind==="recent" ? request.direction : undefined)};
   }
   const named = request && "target" in request ? request : undefined;
   const input = named?.target ?? open?.target;
-  const contact = input ? await resolveCustomer(scope,input) : undefined;
+  const contact = focus ?? (input ? await resolveCustomer(scope,input) : undefined);
   if (!contact) {
     return chinese
-      ? "Number A 未能確認是哪一位客戶。請提供完整姓名或完整國際電話號碼，例如 /wiki +852XXXXXXXX。"
-      : "I couldn’t identify one Number A customer. Please give the full saved name or send /wiki with the full international phone number.";
+      ? "未能確認是哪一位客戶。請提供完整姓名或完整國際電話號碼。"
+      : "I couldn’t identify one customer. Please give the full saved name or the phone number with country code.";
   }
+  const result = (text:string) => ({text,customer:contact});
   const target = contact.phone;
-  const heading = `Number A · ${contact.label} …${target.slice(-4)} · HKT\n`;
+  const heading = `${contact.label} …${target.slice(-4)} · HKT\n`;
   if (named?.kind==="requirements") {
     const title = named.chinese ? "近期客戶要求摘錄" : "Recent customer request excerpts";
     return result(heading+title+"\n"+await customerRequirements(scope,target,named.chinese));
   }
-  if (named) return result(heading+await customerMessages(scope,target,named.chinese,named.kind==="messages"));
+  if (named) return result(heading+await customerMessages(scope,target,named.chinese,named.kind==="messages",named.day));
   if (!open) return archiveHelp;
-  const analysis = await customerEvidence(scope,target,open);
+  const analysis = await customerEvidence(scope,target,open,mode);
   if (!analysis.evidence && !analysis.context?.facts.length) return result(heading+(chinese?"未找到可查證的訊息。":"No readable messages found."));
-  return {text:heading+(analysis.context ? analysis.context.coverage+"\n" : ""),analysis};
+  return {customer:contact,text:heading+(analysis.context ? analysis.context.coverage+"\n" : ""),analysis};
 }

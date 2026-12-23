@@ -67,6 +67,16 @@ function stableKey(value: unknown): string {
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 }
 
+export function readOnlyTools(tools:Tools):Tools {
+  return {
+    definitions:tools.definitions.filter((def:Definition)=>reads.has(def.function?.name ?? "")),
+    async run(name,args) {
+      if (!reads.has(name)) throw new Error("This request is read-only");
+      return tools.run(name,args);
+    },
+  };
+}
+
 export class ToolTurn {
   private readonly writes = new Map<string, string>();
   private readonly summaries: string[] = [];
@@ -96,7 +106,7 @@ export class ToolTurn {
 
   async execute(calls: Call[], exchange: ChatMessage[]): Promise<string | undefined> {
     const blocked = "I couldn't authorize or validate this request. Please check the action and details.";
-    if (this.count + calls.length > 12) return this.reply("Tool limit reached. Remaining steps were stopped.");
+    if (this.count + calls.length > 12) return this.reply("I reached the limit for this request. Remaining steps were stopped.");
     const batch = [];
     for (const call of calls) {
       const name = call?.function?.name;

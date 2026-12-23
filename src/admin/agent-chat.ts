@@ -1,4 +1,6 @@
-import { archiveByPhone, customerLookup } from "../conversation/archive.ts";
+import { executivePrompt } from "../executive.ts";
+import { startFocus,takeFocus,followUp } from "../conversation/follow-up.ts";
+import { archiveByPhone, customerLookup,continueCustomer } from "../conversation/archive.ts";
 import { customerRequest, customerQuestion, privateRequest } from "../conversation/requirements.ts";
 import { consoleReader, answerCustomerQuestion } from "../conversation/customer-chats.ts";
 import { plainWhatsApp } from "../plain-whatsapp.ts";
@@ -13,10 +15,10 @@ export const agentChat = express.Router();
 
 const maxLength = 4096;
 const maxTurns = 8;
-const consolePrompt = [
-  config.agent.systemPrompt,
+const consolePrompt = () => [
+  executivePrompt(),
   "本輪是在 Yuni 管理控制台與同事直接對話。只根據本輪提供的文字和近期對話回答。可幫忙草擬回覆、整理資料和解答業務問題。",
-  "控制台支援 Number A 唯讀客戶查詢，可用已儲存的姓名或唯一的名字。本輪沒有提供客戶紀錄，不代表查無資料或沒有權限。若用戶想查客戶，請建議輸入「姓名 + 最新狀態」，不要要求貼出私人對話。不能使用工具、發送訊息或更改設定。"
+  "可以唯讀查詢客戶對話，可用已儲存的姓名或唯一的名字。本輪沒有提供客戶紀錄，不代表查無資料或沒有權限。若用戶想查客戶，請建議輸入「姓名 + 最新狀態」，不要要求貼出私人對話。沒有即時日曆、郵件、雲端檔案或待辦清單。可以根據已提供的資料協助安排優先次序、準備會議和撰寫草稿。不能使用工具、發送訊息或更改設定。"
 ].join("\n");
 
 function validText(value: unknown): value is string {
@@ -25,13 +27,14 @@ function validText(value: unknown): value is string {
 
 function buildPrompt(body: unknown): ChatMessage[] | null {
   if (!body || typeof body !== "object" || !("text" in body) || !validText(body.text) ||
-      Object.keys(body).some(key => key !== "text" && key !== "history")) return null;
+      ("focus" in body && (typeof body.focus !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(body.focus))) ||
+      Object.keys(body).some(key => key !== "text" && key !== "history" && key !== "focus")) return null;
   const history = "history" in body ? body.history : [];
   if (!Array.isArray(history) || history.length > maxTurns || !history.every(turn =>
     turn && typeof turn === "object" && Object.keys(turn).length === 2 &&
     validText(turn.text) && validText(turn.reply))) return null;
 
-  const system: ChatMessage = {role:"system", content:consolePrompt};
+  const system: ChatMessage = {role:"system", content:consolePrompt()};
   const text = redactSensitive(body.text.trim());
   if (!validText(text)) return null;
   const current: ChatMessage = {role:"user", content:text};
@@ -39,7 +42,7 @@ function buildPrompt(body: unknown): ChatMessage[] | null {
   let remaining = Math.floor(config.agent.contextWindowTokens * 0.85) - estimatePromptTokens([system,current]);
   if (remaining < 0) return null;
   for (const turn of history.slice().reverse()) {
-    if (privateRequest(turn.text)) continue;
+    if (privateRequest(turn.text) || followUp(turn.text)) continue;
     const user: ChatMessage = {role:"user", content:redactSensitive(turn.text)};
     const assistant: ChatMessage = {role:"assistant", content:redactSensitive(turn.reply)};
     remaining -= estimateMessageTokens(user) + estimateMessageTokens(assistant);
@@ -59,15 +62,18 @@ agentChat.post("/", (req,res,next) => {
   }
   try {
     const text = String(prompt.at(-1)!.content);
+    const focus=takeFocus(req.body.focus);
+    const follow=followUp(text);
+    const resume=follow && (req.body.focus || follow==="messages");
     const request = customerRequest(text);
     const open = request ? undefined : customerQuestion(text);
-    if (request || open || privateRequest(text)) {
+    if (resume || request || open || privateRequest(text)) {
       if (!config.linked || !(config.agent.humanHistoryLimit>0)) {
-        res.status(409).json({error:"Number A customer search is disabled."});
+        res.status(409).json({error:"Customer search is disabled."});
         return;
       }
       const chinese = Boolean(request?.chinese ?? open?.chinese);
-      const lookup = request || open ? await customerLookup(consoleReader,request,open,chinese)
+      const lookup = resume ? await continueCustomer(consoleReader,text,focus) : request || open ? await customerLookup(consoleReader,request,open,chinese)
         : await archiveByPhone(consoleReader,text);
       let reply = typeof lookup==="string" ? lookup : lookup.text;
       if (typeof lookup!=="string" && lookup.analysis) {
@@ -79,11 +85,12 @@ agentChat.post("/", (req,res,next) => {
         }
         if (!await lookup.analysis.authorize()) throw new Error("Customer access changed");
       }
-      res.json({text,reply:redactSensitive(plainWhatsApp(reply)).slice(0,maxLength),private:true});
+      const next=typeof lookup!=="string" && lookup.customer ? startFocus(lookup.customer) : undefined;
+      res.json({text,focus:next,reply:redactSensitive(plainWhatsApp(reply)).slice(0,maxLength),private:true});
       return;
     }
     const result = await completeChat(prompt, undefined, undefined, undefined, {});
-    res.json({text:prompt.at(-1)!.content, reply:redactSensitive(result.text).slice(0,maxLength)});
+    res.json({text:prompt.at(-1)!.content, reply:redactSensitive(plainWhatsApp(result.text)).slice(0,maxLength)});
   } catch {
     res.status(503).json({error:"Yuni couldn’t reply. Check Settings → AI models or try again."});
   }

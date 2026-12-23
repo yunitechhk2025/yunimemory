@@ -14,6 +14,7 @@ Yuni Memory records WhatsApp conversations and runs Yuni's customer and boss ass
 
 ## Invariants
 
+- Yuni is the boss’s general executive assistant. Support planning, meetings, writing, decisions, tasks and customer work within the caller’s permissions. Keep internal channel names out of all replies. Refer to customer conversations and other sources in everyday language. Keep the customer-facing role separate and keep the console read-only.
 - Design both wikis for Yuni’s agent first. Give the agent compact, question-relevant evidence with source, speaker, time and uncertainty. Keep the human viewer useful for verification. Preserve sender, conversation and boss-grant boundaries.
 - WaChi is a separate vendor app. Link the existing Number A WhatsApp Business phone in the Yuni Memory admin console. Only Number B uses Yuni Memory’s Meta app in production. Keep WaChi out of Yuni Memory setup and deployment.
 - Number A (**+852 6611 6071**, linked in Admin → Customers) is a read-only customer data source. Staff send messages directly in WhatsApp, and Yuni Memory archives their replies. Number B (**+852 5361 5061**, `WA_AGENT_PHONE_NUMBER_ID`) is the agent conversation and the only number Yuni Memory uses for outbound messages, reactions, and typing. Authorized users set rules and workflows through their agent conversation.

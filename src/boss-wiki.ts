@@ -50,7 +50,7 @@ export async function readBossWiki(runId:string, sender:string, messages:string[
      SELECT id,source_id,title,body,to_char(created_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS time
      FROM relevant WHERE score>0 ORDER BY score DESC,id DESC LIMIT 3`,
     [runId,phone,sender,terms]);
-  const context = wikiContext("Number B · private published notes",rows.map(row=>({
+  const context = wikiContext("Private published notes",rows.map(row=>({
     ref:"B:"+row.source_id,time:row.time,speaker:"Boss wiki",kind:"published",
     topics:[redactSensitive(row.title)],excerpt:excerpt(row.body,terms),
   })),Math.min(1250,Math.floor(config.agent.contextWindowTokens*0.08)),2400);

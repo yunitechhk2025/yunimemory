@@ -6,7 +6,7 @@ import { config } from "../src/config.ts";
 import { applySchema,pool } from "../src/db.ts";
 import { numberASession,numberADigits } from "../src/number-a.ts";
 import { syncNextCustomer } from "../src/customer/store.ts";
-import { archiveCommand } from "../src/conversation/archive.ts";
+import { archiveCommand, continueCustomer } from "../src/conversation/archive.ts";
 import { answerCustomerQuestion } from "../src/conversation/customer-chats.ts";
 import { deliverPrepared } from "../src/conversation/delivery.ts";
 
@@ -143,8 +143,34 @@ try {
       assert.equal(JSON.parse(prompt).tools,undefined);
     }
   }
+  const firstTurn=await (await post("agent-chat",{text:"How is Skyler?"})).json();
+  assert.match(firstTurn.focus,/^[a-f0-9-]{36}$/);
+  assert.doesNotMatch(firstTurn.reply,/Number [AB]/iu);
+  const follow=async(text:string,focus?:string)=>(await post("agent-chat",{text,focus})).json();
+  assert.match((await follow("What did she send me?")).reply,/Which customer/);
+  const second=await follow("What did she send me?",firstTurn.focus);
+  assert.match(second.reply,/WA_MARKER/);
+  assert.match((await follow("What did she send me?",firstTurn.focus)).reply,/Which customer/);
+  const yesterday=await follow("What did she send me yesterday?",second.focus);
+  assert.doesNotMatch(yesterday.reply,/WA_MARKER/);
+  assert.match(yesterday.reply,/No matching/);
+  const docs=await follow("Any related documents?",yesterday.focus);
+  assert.doesNotMatch(prompts.at(-1)!,/DRIVE_MARKER|REVISED_QUOTE|MEETING_MARKER/);
+  const draft=await follow("Draft a follow-up",docs.focus);
+  assert.equal(draft.private,true);
+  assert.match(prompts.at(-1)!,/ready-to-review follow-up draft/);
+  assert.match(prompts.at(-1)!,/WA_MARKER/);
+  assert.equal(JSON.parse(prompts.at(-1)!).tools,undefined);
+  const plan=await follow("What should I focus on today?",draft.focus);
+  assert.equal(plan.focus,undefined);
+  assert.doesNotMatch(prompts.at(-1)!,/WA_MARKER|DRIVE_MARKER|REVISED_QUOTE/);
+  assert.match((await follow("What did he send me?",draft.focus)).reply,/Which customer/);
   const pending=await ask("Skyler 最新狀態");
   assert.ok(pending && typeof pending==="object" && pending.analysis?.context?.revision);
+  const files=await continueCustomer({runId:pending.runId,sender:boss,grant:pending.grant,phone:pending.phone},"Any related documents?",pending.customer);
+  assert.ok(typeof files==="object" && files.analysis?.context?.revision);
+  assert.match(JSON.stringify(files.analysis.context),/DRIVE_MARKER/);
+  assert.doesNotMatch(JSON.stringify(files.analysis.context),/MEETING_MARKER|REVISED_QUOTE/);
   await pool.query(`UPDATE agent_runs SET delivery_source='boss-api',output='[Number A private lookup]',
     archive_grant=$2,delivery_deadline=now()+interval '1 hour',delivery_state='ready',
     delivery_recipient=$3,delivery_phone='learning-test' WHERE id=$1`,[pending.runId,pending.grant,boss]);

@@ -90,8 +90,10 @@ const mock = createServer(async (req, res) => {
       : lastUser?.content;
     const last = body.messages.at(-1);
     let message: object = { content: `模拟回答：${text}` };
-    if (body.messages[0]?.content?.startsWith("You are Yuni, an internal sales assistant.")) {
+    if (body.messages[0]?.content?.includes("using only the supplied customer evidence")) {
       message = {content:"PRIVATE_CUSTOMER_ANSWER"};
+    } else if (text === "Explain the available channels") {
+      message = {content:"Number A and Number B"};
     } else if (text === "Console response screening") {
       message = {content:"CVV is 123"};
     } else if (text === "What is the Orchid collection policy?") {
@@ -458,6 +460,16 @@ try {
     await sendMemoryText(bossNumber,"Check my calendar tomorrow");
     assert.ok(latestReply().tools);
     assert.doesNotMatch(JSON.stringify(latestReply()),/ORCHID_/);
+    assert.doesNotMatch(await sendMemoryText(bossNumber,"Explain the available channels"),/Number [AB]/iu);
+    const priority="What should I focus on today?";
+    await sendMemoryText(bossNumber,priority);
+    const brief=latestReply();
+    assert.match(brief.messages[0].content,/general executive assistant/);
+    assert.doesNotMatch(brief.messages[0].content,/只回答和本公司/);
+    assert.match(JSON.stringify(brief.messages),/read-only briefing/);
+    assert.doesNotMatch(JSON.stringify(brief.tools),/save_boss_rule|todo_add|calendar_create_event/);
+    await sendMemoryText(testCustomer,priority);
+    assert.doesNotMatch(latestReply().messages[0].content,/general executive assistant/);
   }
   const previousStaffReply = "明天送到";
   const promptFor = (question: string) => {
@@ -488,11 +500,12 @@ try {
   await sendMemoryText(humanCustomer, sameSenderQuestion);
   assert.ok(promptFor(sameSenderQuestion).includes(previousStaffReply));
   assert.doesNotMatch(promptFor(sameSenderQuestion), /RETIRED_ARCHIVE_CANARY/);
-  assert.match(promptFor(sameSenderQuestion), /Number A.*6611 6071/);
+  assert.match(promptFor(sameSenderQuestion), /WhatsApp 客户对话只供查阅/);
   assert.doesNotMatch(JSON.stringify((await db.query("SELECT input FROM agent_runs ORDER BY id DESC LIMIT 1")).rows),/明天送到/);
   const differentBossQuestion = "What delivery update did your staff give another customer?";
   const clarify = await sendMemoryText(bossNumber, differentBossQuestion);
-  assert.match(clarify,/Number A.*full saved name/);
+  assert.match(clarify,/full saved name/);
+  assert.doesNotMatch(clarify,/Number [AB]/i);
   assert.ok(!clarify.includes(previousStaffReply));
   assert.ok(!modelRequests.some(request=>request.includes(differentBossQuestion)));
   assert.match(await sendMemoryText(bossNumber, "你可以读取 Number A 的客户数据吗？"), /唯讀查閱/);
@@ -575,7 +588,7 @@ try {
     await db.query(`UPDATE agent_runs SET status='failed', error='Tool execution stopped before completion',
       output='I couldn''t verify the last action. Please check its status before retrying.'
       WHERE id=(SELECT max(id) FROM agent_runs WHERE delivery_recipient=$1)`,[otherBoss]);
-    assert.match(await sendMemoryText(otherBoss,"什麼意思"), /工具出錯/);
+    assert.match(await sendMemoryText(otherBoss,"什麼意思"), /未能確認結果/);
     assert.match(await sendMemoryText(bossNumber,summary), /完整.*電話/);
     assert.match(await sendMemoryText(bossNumber,"Summarize +" + humanCustomer + "’s requirements"), /我的订单/);
     const beforeLookup = modelRequests.length;
@@ -588,6 +601,17 @@ try {
     assert.match(await sendMemoryText(testCustomer,"What did +"+humanCustomer+" send me?"),/permission/);
     assert.match(await sendMemoryText(otherBoss,"Which customers did I contact recently?"),/permission/);
     assert.equal(modelRequests.length,beforeLookup);
+    assert.match(await sendMemoryText(bossNumber,"What did she send me?"),/我的订单/);
+    assert.match(await sendMemoryText(newBoss,"What did she send me?"),/Which customer/);
+    const draft=await sendMemoryText(bossNumber,"Draft a follow-up");
+    assert.match(draft,/PRIVATE_CUSTOMER_ANSWER/);
+    const draftRequest=JSON.parse(modelRequests.findLast(req=>req.includes("ready-to-review follow-up draft"))!);
+    assert.equal(draftRequest.tools,undefined);
+    assert.match(JSON.stringify(draftRequest),/明天送到/);
+    assert.doesNotMatch(JSON.stringify(draftRequest),/RETIRED_ARCHIVE_CANARY|ORCHID_PUBLISHED/);
+    assert.equal((await grant(bossNumber,false)).status,200);
+    assert.equal((await grant(bossNumber,true)).status,200);
+    assert.match(await sendMemoryText(bossNumber,"What did she send me?"),/Which customer/);
     const detailed = "What did customer +"+humanCustomer+" agree about delivery?";
     const answer = await sendMemoryText(bossNumber,detailed);
     assert.match(answer,/PRIVATE_CUSTOMER_ANSWER/);
@@ -724,9 +748,13 @@ try {
     assert.equal((await followUp.json()).reply,"CVV is [CARD DETAIL REMOVED]");
     const prompt = JSON.parse(modelRequests.at(-1)!);
     assert.equal(prompt.tools,undefined);
+    assert.match(prompt.messages[0].content,/general executive assistant/);
+    assert.doesNotMatch(prompt.messages[0].content,/只回答和本公司/);
     assert.deepEqual(prompt.messages.map((m:{role:string})=>m.role),["system","user","assistant","user"]);
     assert.equal(prompt.messages[1].content,first.text);
     assert.equal(prompt.messages[2].content,first.reply);
+    const echoed=await (await chat("Explain the available channels")).json();
+    assert.doesNotMatch(echoed.reply,/Number [AB]/iu);
     assert.equal((await chat("新".repeat(4096))).status,200);
     assert.doesNotMatch(modelRequests.at(-1)!,/CONSOLE_FIXTURE|ORCHID_PUBLISHED|Archive fixture|4111 1111/);
     const failure = await chat("Try disconnected tool");

@@ -6,6 +6,14 @@ The business-only archive was verified locally on 18 December 2026 with disposab
 
 The **Demo cases** workspace provides case-owned sources, drafts, quotes and follow-ups. See [Demo implementation and verification](YUNI_AI_DEMO_IMPLEMENTATION.md).
 
+## Executive assistance and customer follow-ups
+
+**23 December 2026 · Local revision, not deployed.** Boss chat and the admin preview use the general executive role in `src/executive.ts`. Customer-facing chat still uses the customer prompt. The executive role covers planning, meeting preparation, decisions, commitments, writing and customer requests. Recognized single briefing requests get read-only tools. Other requests retain the existing role and tool checks. Admin chat has no Google tools or delivery permissions. The shared reply formatter removes internal channel labels from conversational text, including direct replies and scheduled briefs. Operational settings keep the technical names.
+
+After a successful named customer lookup, supported follow-ups can retrieve messages, check a Hong Kong date, ask about needs or open decisions, find related documents or draft a reply for review. The process keeps a reference to one customer for 15 minutes after the latest successful lookup. It stores no message excerpts in that reference. Each turn reads authorized evidence afresh. WhatsApp requires the same boss, conversation, permission grant and immediately preceding confirmed reply. A conflicting quote blocks reuse. The admin page keeps a single-use reference in tab memory and drops it on New chat, reload, unrelated turns and errors. The reference confers no access. A restart clears all references. Document follow-ups can use linked Drive file names and dates for authorized bosses. The admin view is limited to references in customer chats.
+
+**Verification on 23 December.** The full local check passed with 39 unit tests and isolated integration checks for simulated WhatsApp, Google, account and grant changes, read-only workflows, follow-ups and history isolation. Two earlier full runs timed out in the quoted demo attachment check. Three isolated repetitions and the final suite passed. Local browser checks covered a unique saved first name, a pronoun follow-up, New chat and a general planning request with the configured model. No live WhatsApp delivery or Google account operations were tested. Routing and follow-ups still depend on supported expressions. The change adds no new monitoring schedules or external permissions.
+
 ## Number A and Number B
 
 - **Number A · +852 6611 6071.** Yuni Memory reads and archives customer and staff conversations. Staff reply directly in WhatsApp, and the companion archives their replies.

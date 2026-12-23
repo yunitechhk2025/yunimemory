@@ -583,7 +583,7 @@ try {
   assert.match(brief,/Gate 8/);
   assert.doesNotMatch(brief,/unavailable|no readable content|future canary|Unresolved|media_path|legacy-private/i);
   const facts = JSON.parse(brief);
-  assert.equal(facts.source,"Number A");
+  assert.equal(facts.source,"Customer conversations");
   assert.equal(facts.evidence[0].speaker,"Staff");
   assert.match(facts.evidence[0].excerpt,/Gate 8/);
   assert.ok(facts.evidence[0].ref);

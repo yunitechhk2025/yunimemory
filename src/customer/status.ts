@@ -14,7 +14,7 @@ export interface StatusContext {
   facts:string[];
 }
 
-export async function statusContext(scope:Exclude<CustomerAccess,typeof consoleReader>,target:string,chinese:boolean):Promise<StatusContext> {
+export async function statusContext(scope:Exclude<CustomerAccess,typeof consoleReader>,target:string,chinese:boolean,only?:"Drive"):Promise<StatusContext> {
   const params:unknown[]=[];
   const access=permission(scope,params);
   const {rows:[row]}=await pool.query<{revision:string;checked_at:Date;fresh:boolean;snapshot:Snapshot}>(`
@@ -25,16 +25,17 @@ export async function statusContext(scope:Exclude<CustomerAccess,typeof consoleR
       : row.checked_at ? (chinese?"同步資料已過期":"sync out of date") : (chinese?"等待同步":"sync pending");
     return {coverage:"WhatsApp · "+reason,facts:[]};
   }
+  const selected=only ? [only] : sources;
   const facts:string[]=[];
   const coverage=["WhatsApp"];
-  for (const name of sources) {
+  for (const name of selected) {
     const page=row.snapshot[name];
     const note=!page ? (chinese?"未能讀取":"unavailable") : !page.records.length ? (chinese?"未有匹配":"no matches")
       : String(page.records.length);
     coverage.push(name+" "+note+(page?.limited ? (chinese?"（部分）":" (partial)") : ""));
   }
   for (let i=0;i<6;i++) {
-    for (const name of sources) {
+    for (const name of selected) {
       const record=row.snapshot[name]?.records[i];
       if (record) facts.push(`[${hkt(record.at)} · ${name} · ${record.label}] ${fitTextTokens(record.text,150)}`);
     }

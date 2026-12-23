@@ -1,3 +1,4 @@
+import { rememberDelivered } from "./follow-up.ts";
 import { activeRevision } from "../customer/store.ts";
 import { currentWikiVersions } from "../boss-wiki.ts";
 import type { ArchiveResult } from "./archive.ts";
@@ -33,7 +34,7 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
        AND (($3::uuid IS NULL AND r.archive_grant IS NULL) OR
          (r.delivery_source='boss-api' AND r.archive_grant=$3 AND EXISTS (
            SELECT 1 FROM boss_numbers b WHERE b.wa_id=c.wa_id AND b.archive_grant=$3)))
-     RETURNING r.conversation_id, r.output, r.delivery_source, r.delivery_recipient`,
+     RETURNING r.conversation_id, r.trigger_message_id, r.output, r.delivery_source, r.delivery_recipient`,
     [id, channel.phoneNumberId, archive?.grant ?? null, allowed, wiki?.versions ?? null,archive?.analysis?.context?.revision ?? null],
   );
   if (!run) {
@@ -59,6 +60,7 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
        FROM saved WHERE agent_runs.id = $1`,
       [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(privateReply ? {} : sent.request), wiki ? "wiki-api" : archive ? "archive-api" : run.delivery_source],
     );
+    if (archive?.customer) rememberDelivered(run.conversation_id,run.delivery_recipient,archive.grant,run.trigger_message_id,sent.waMessageId,archive.customer);
   } catch {
     await pool.query(
       `UPDATE agent_runs SET status = 'failed', delivery_state = 'unknown', finished_at = now(),

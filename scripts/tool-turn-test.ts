@@ -59,7 +59,7 @@ test("expired turns and excessive batches execute nothing", async () => {
   assert.match(await expired.turn.execute([call("1")], []) ?? "", /Time limit/);
   assert.deepEqual(expired.calls, []);
   const { calls, turn } = fixture();
-  assert.match(await turn.execute(Array.from({ length: 13 }, (_, i) => call(String(i))), []) ?? "", /Tool limit/);
+  assert.match(await turn.execute(Array.from({ length: 13 }, (_, i) => call(String(i))), []) ?? "", /limit for this request/);
   assert.deepEqual(calls, []);
 });
 

@@ -350,7 +350,7 @@
           <path d="M8 9.5 16 18l8-8.5M16 18v6" stroke="white" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
         <h3>How can I help?</h3>
-        <p>Ask about recent customers or include a customer’s name to check their Number A chat.</p>
+        <p>Plan your day, prepare for a meeting, draft a reply or ask about a customer by name.</p>
       </div>
       <div id="askLog" role="log" aria-label="Chat with Yuni"></div>
     </div>
@@ -363,7 +363,7 @@
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 14V2m-5 5 5-5 5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
       </div>
-      <p id="askHint">Number A is read-only. Nothing is sent to WhatsApp. Reload clears this chat.<span> Shift + Enter for a new line.</span></p>
+      <p id="askHint">Customer chats are read-only. Nothing is sent to WhatsApp. Reload clears this chat.<span> Shift + Enter for a new line.</span></p>
     </form>
   </section>
   <section class="view active" id="chats">
@@ -1287,6 +1287,7 @@ const askInput = byId("askInput");
 const askLog = byId("askLog");
 const askStatus = byId("askStatus");
 const askHistory = [];
+let askFocus;
 let asking = false;
 
 function updateComposer() {
@@ -1337,7 +1338,10 @@ byId("askForm").onsubmit = async event => {
   const pending = showTurn(true,text);
   updateComposer();
   try {
-    const turn = await post("agent-chat",{text,history:askHistory});
+    const focus = askFocus;
+    askFocus = undefined;
+    const turn = await post("agent-chat",{text,history:askHistory,focus});
+    askFocus = turn.focus;
     pending.querySelector("p").textContent = turn.text;
     if (turn.private) {
       askHistory.length = 0;
@@ -1362,6 +1366,7 @@ byId("askForm").onsubmit = async event => {
 };
 byId("askNew").onclick = () => {
   askHistory.length = 0;
+  askFocus = undefined;
   askLog.replaceChildren();
   askStatus.textContent = "";
   byId("askStart").hidden = false;
