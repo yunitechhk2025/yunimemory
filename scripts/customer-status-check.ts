@@ -1,3 +1,4 @@
+import {customerScenarios,directory} from "./customer-scenarios.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -91,14 +92,17 @@ try {
   assert.doesNotMatch(JSON.stringify(info),/MARKER|REVISED/);
   const {rows:[cv]}=await pool.query(`WITH c AS (INSERT INTO contacts(wa_id) VALUES ($1) RETURNING id)
     INSERT INTO conversations(contact_id,business_phone_number_id,channel) SELECT id,'learning-test','agent' FROM c RETURNING id`,[boss]);
-  const ask=async(text="Skyler status")=>{
+  const ask=async(text="Skyler status",previous?:string)=>{
     const {rows:[r]}=await pool.query(`WITH m AS (INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,source)
       VALUES ($1,$2,'inbound','text',$3,now(),'{}','webhook') RETURNING id)
       INSERT INTO agent_runs(conversation_id,trigger_message_id,status) SELECT $2,id,'running' FROM m RETURNING id,trigger_message_id`,
       [randomUUID(),cv.id,text]);
-    return archiveCommand(r.id,{conversationId:cv.id,triggerMessageId:r.trigger_message_id,waId:boss,afterId:String(BigInt(r.trigger_message_id)-1n)});
+    return archiveCommand(r.id,{conversationId:cv.id,triggerMessageId:r.trigger_message_id,waId:boss,afterId:previous ?? String(BigInt(r.trigger_message_id)-1n)});
   };
-  const overviewQuestions=["what is info about skyler","I mean skyler lau"];
+  const bareNames=["skyler","skyler lau"];
+  const overviewQuestions=["what is info about skyler","I mean skyler lau",...bareNames];
+  assert.equal((await post("agent-chat",{text:"skyler"},false)).status,403);
+  assert.equal((await fetch(api+"agent-chat",{method:"POST",headers:{"Content-Type":"application/json","X-Requested-With":"yunimemory"},body:JSON.stringify({text:"skyler"})})).status,401);
   for (const text of overviewQuestions) assert.equal(await ask(text),undefined);
   assert.equal(await ask(),undefined);
   await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1)",[boss]);
@@ -123,7 +127,10 @@ try {
   await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
   assert.equal(await run.analysis.authorize(),false);
   await assert.rejects(answerCustomerQuestion(run.analysis),/access expired/);
-  for (const text of overviewQuestions) assert.match(String(await ask(text)),/permission/);
+  for (const text of overviewQuestions) {
+    if (bareNames.includes(text)) assert.equal(await ask(text),undefined);
+    else assert.match(String(await ask(text)),/permission/);
+  }
   assert.equal(prompts.length,2);
   assert.match(String(await ask()),/permission/);
   await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
@@ -143,11 +150,25 @@ try {
       assert.equal(JSON.parse(prompt).tools,undefined);
     }
   }
+  for (const text of ["Hello","Thanks","Plan my day","what should I focus on today?","NoSuchPerson"]) {
+    assert.equal(await ask(text),undefined);
+    const ordinary=await (await post("agent-chat",{text})).json();
+    assert.equal(ordinary.private,undefined);
+    assert.doesNotMatch(prompts.at(-1)!,/WA_MARKER|MEETING_MARKER/);
+  }
   const firstTurn=await (await post("agent-chat",{text:"How is Skyler?"})).json();
   assert.match(firstTurn.focus,/^[a-f0-9-]{36}$/);
   assert.doesNotMatch(firstTurn.reply,/Number [AB]/iu);
   const follow=async(text:string,focus?:string)=>(await post("agent-chat",{text,focus})).json();
   assert.match((await follow("What did she send me?")).reply,/Which customer/);
+  const missed=await follow("What did Skyle send me?");
+  assert.match(missed.reply,/full saved name/);
+  const corrected=await follow("skyler",missed.focus);
+  assert.match(corrected.reply,/Skyler Lau[\s\S]*WA_MARKER/);
+  assert.doesNotMatch(corrected.reply,/Status fixture/);
+  const again=await follow("skyler lau",corrected.focus);
+  assert.match(again.reply,/Skyler Lau[\s\S]*Status fixture/);
+  assert.match((await follow("What did she send me?",again.focus)).reply,/WA_MARKER/);
   const second=await follow("What did she send me?",firstTurn.focus);
   assert.match(second.reply,/WA_MARKER/);
   assert.match((await follow("What did she send me?",firstTurn.focus)).reply,/Which customer/);
@@ -165,6 +186,83 @@ try {
   assert.equal(plan.focus,undefined);
   assert.doesNotMatch(prompts.at(-1)!,/WA_MARKER|DRIVE_MARKER|REVISED_QUOTE/);
   assert.match((await follow("What did he send me?",draft.focus)).reply,/Which customer/);
+  for (const person of directory) {
+    const jid=person.phone+"@s.whatsapp.net";
+    if (person.phone!==phone) {
+      await pool.query("INSERT INTO linked_chats(session_id,jid,phone_digits,saved_name) VALUES ($1,$2,$3,$4)",
+        [numberASession,jid,person.phone,person.saved]);
+      await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body)
+        VALUES ($1,$2,$3,'text',now(),$4)`,[numberASession,jid,randomUUID(),person.marker+" updated request"]);
+    }
+    await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
+      VALUES ($1,$2,$3,'text',now()-interval '2 days','OLD_REQUEST',false),
+             ($1,$2,$4,'text',now(),'STAFF_PROPOSAL',true)`,[numberASession,jid,randomUUID(),randomUUID()]);
+  }
+  let cases=0;
+  for (const {text,person,kind} of customerScenarios()) {
+    const start:number=prompts.length;
+    const lookup=await ask(text);
+    assert.ok(lookup && typeof lookup==="object" && lookup.customer?.phone===person.phone,text);
+    assert.equal(Boolean(lookup.analysis),kind!=="messages",text);
+    if (lookup.analysis) {
+      assert.equal(Boolean(lookup.analysis.context?.revision),kind==="status" && person.phone===phone,text);
+      await answerCustomerQuestion(lookup.analysis);
+    }
+    const preview=await follow(text);
+    assert.equal(preview.private,true,text);
+    assert.ok(preview.reply.startsWith(person.saved+" …"+person.phone.slice(-4)),text);
+    assert.doesNotMatch(preview.reply,/Number [AB]/iu,text);
+    const calls=prompts.slice(start);
+    if (kind==="messages") {
+      assert.equal(calls.length,0,text);
+      assert.equal(preview.reply,lookup.text,text);
+      assert.ok(lookup.text.includes(person.marker),text);
+      assert.doesNotMatch(lookup.text,/STAFF_PROPOSAL/,text);
+      assert.equal(lookup.text.includes("OLD_REQUEST"),!/(?:last|latest) message\b/iu.test(text),text);
+    } else {
+      assert.equal(calls.length,2,text);
+      assert.doesNotMatch(calls[1],/REVISED_QUOTE|DRIVE_MARKER|MEETING_MARKER/,text);
+      for (const call of calls) {
+        const body=JSON.parse(call);
+        assert.equal(body.tools,undefined,text);
+        assert.equal(body.messages.length,2,text);
+        assert.match(call,/STAFF_PROPOSAL/,text);
+        assert.ok(call.includes(person.marker),text);
+        for(const other of directory) if (other!==person) assert.ok(!call.includes(other.marker),text);
+      }
+    }
+    cases++;
+  }
+  console.log(cases+" generated customer questions passed in both admin chat and the boss handler.");
+  for(const text of ["robin","What did Robin send me?","Robin status"]) {
+    const start:number=prompts.length;
+    const reply=await follow(text);
+    const lookup=await ask(text);
+    assert.ok(lookup && typeof lookup==="object" && lookup.clarification && !lookup.analysis);
+    assert.equal(reply.reply,lookup.text);
+    assert.doesNotMatch(reply.reply,/MARKER|Robin Ma|Robin Yu/);
+    assert.equal(prompts.length,start);
+  }
+  const ambiguous=await follow("What was Robin's last message?");
+  const chosen=await follow("Robin Yu",ambiguous.focus);
+  assert.match(chosen.reply,/YU_MARKER/);
+  assert.doesNotMatch(chosen.reply,/MA_MARKER|OLD_REQUEST|STAFF_PROPOSAL/);
+  assert.match((await follow("What did she send?",chosen.focus)).reply,/YU_MARKER/);
+  for (const text of ["Plan my day","What can you do?","你可以讀取 WhatsApp 對話嗎？","My calendar"]) {
+    const changed=await follow(text,(await follow("robin")).focus);
+    assert.equal(changed.focus,undefined,text);
+    assert.doesNotMatch(changed.reply,/MARKER|full saved name|完整姓名/,text);
+  }
+  const waiting=await ask("What was Robin's last message?");
+  assert.ok(waiting && typeof waiting==="object" && waiting.clarification);
+  const {rows:[trigger]}=await pool.query(`UPDATE agent_runs SET delivery_source='boss-api',output='private',
+    archive_grant=$2,delivery_deadline=now()+interval '1 hour',delivery_state='ready',
+    delivery_recipient=$3,delivery_phone='learning-test' WHERE id=$1 RETURNING trigger_message_id`,[waiting.runId,waiting.grant,boss]);
+  await deliverPrepared(waiting.runId,async()=>({waMessageId:randomUUID(),request:{}}),waiting);
+  const clarified=await ask("Robin Ma",trigger.trigger_message_id);
+  assert.ok(clarified && typeof clarified==="object" && !clarified.analysis);
+  assert.match(clarified.text,/MA_MARKER/);
+  assert.doesNotMatch(clarified.text,/YU_MARKER|OLD_REQUEST|STAFF_PROPOSAL/);
   const pending=await ask("Skyler 最新狀態");
   assert.ok(pending && typeof pending==="object" && pending.analysis?.context?.revision);
   const files=await continueCustomer({runId:pending.runId,sender:boss,grant:pending.grant,phone:pending.phone},"Any related documents?",pending.customer);

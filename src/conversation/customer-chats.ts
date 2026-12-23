@@ -73,16 +73,17 @@ export async function resolveCustomer(a:CustomerAccess, input:string) {
         lower(trim(c.verified_name)),lower(substring(c.verified_name from '[^[:space:]]+')),
         lower(trim(c.notify_name)),lower(substring(c.notify_name from '[^[:space:]]+')))
     LIMIT 2`,params);
-  if (rows.length!==1) return;
+  if (!rows.length) return;
+  if (rows.length>1) return null;
   const [row] = rows;
   const firstName = row.first_name && /^\p{L}{2,}$/u.test(input);
-  if (!(row.exact || firstName) || !row.canonical || !/^[1-9][0-9]{5,14}$/u.test(row.phone_digits)) return;
+  if (!(row.exact || firstName) || !row.canonical || !/^[1-9][0-9]{5,14}$/u.test(row.phone_digits)) return null;
   return {phone:row.phone_digits as string,label:short(row.saved_name,60)};
 }
 
-export async function customerMessages(a:CustomerAccess, target:string, chinese:boolean, incoming:boolean, day?:"today"|"yesterday",lang?:Language) {
+export async function customerMessages(a:CustomerAccess, target:string, chinese:boolean, incoming:boolean, day?:"today"|"yesterday",lang?:Language,latestOnly=false) {
   const date=day && addDays(hongKongNow().date,day==="today" ? 0 : -1);
-  const params:unknown[] = [config.archiveId,target,incoming,Math.min(8,config.agent.humanHistoryLimit),date];
+  const params:unknown[] = [config.archiveId,target,incoming,Math.min(latestOnly ? 1 : 8,config.agent.humanHistoryLimit),date];
   const {rows} = await pool.query(`
     SELECT a.direction,a.type,a.content,to_char(a.sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS time
     FROM (${archiveRows}) a

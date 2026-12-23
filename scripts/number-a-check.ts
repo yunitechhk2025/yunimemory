@@ -406,10 +406,14 @@ try {
   assert.match(String(await archiveCommand(spoken.id,{...voiceRun,waId:customer})),/權限/);
   await pool.query("INSERT INTO linked_chats(session_id,jid,saved_name) VALUES ($1,'88776655@lid','Fixture saved name')",[numberASession]);
   const ambiguous = await lookup();
-  assert.match(String(ambiguous),/完整.*電話/);
+  const clarificationText=(result:Awaited<ReturnType<typeof lookup>>) => {
+    assert.ok(result && typeof result==="object" && result.clarification && !result.customer && !result.analysis);
+    return result.text;
+  };
+  assert.match(clarificationText(ambiguous),/完整.*電話/);
   await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
   await pool.query("UPDATE transcripts SET text='幫我總結下 Verified shop 嘅要求呀。' WHERE media_id=(SELECT id FROM media WHERE message_id=$1)",[spoken.trigger_message_id]);
-  assert.equal(await lookup(),ambiguous);
+  assert.equal(clarificationText(await lookup()),clarificationText(ambiguous));
   const askVoice = async (text:string) => {
     await pool.query("UPDATE transcripts SET text=$2 WHERE media_id=(SELECT id FROM media WHERE message_id=$1)",[spoken.trigger_message_id,text]);
     return lookup();
@@ -466,6 +470,12 @@ try {
   assert.equal(firstNameReply.private,true);
   assert.equal(firstNameReply.reply,fullName.text);
   assert.doesNotMatch(firstNameReply.reply,/STAFF_ONLY|legacy-private|fixture-token-abc987/);
+  for(const name of ["morgan","Morgan Chan."]) {
+    const spoken=await askVoice(name);
+    assert.ok(spoken && typeof spoken==="object" && spoken.analysis);
+    assert.match(spoken.analysis.evidence,/需要藍色樣板/);
+    assert.doesNotMatch(spoken.analysis.evidence,/fixture-token-abc987|legacy-private/);
+  }
   const spokenFirstName = await askVoice(firstNameQuery);
   assert.ok(spokenFirstName && typeof spokenFirstName==="object" && spokenFirstName.grant);
   assert.equal(spokenFirstName.text,fullName.text);
@@ -476,8 +486,10 @@ try {
     const clarification = (await askConsole(firstNameQuery)).reply;
     assert.match(clarification,/full saved name/);
     assert.doesNotMatch(clarification,/Morgan Chan|需要藍色樣板/);
-    assert.equal(await askVoice(firstNameQuery),clarification);
-    assert.equal(await askVoice("what is info about morgan"),clarification);
+    assert.equal(clarificationText(await askVoice(firstNameQuery)),clarification);
+    assert.equal(clarificationText(await askVoice("morgan")),clarification);
+    assert.equal((await askConsole("morgan")).reply,clarification);
+    assert.equal(clarificationText(await askVoice("what is info about morgan")),clarification);
     assert.equal((await askConsole("what is info about morgan")).reply,clarification);
     const clarified=await askVoice("I mean morgan chan");
     assert.ok(clarified && typeof clarified==="object" && clarified.analysis);
@@ -490,7 +502,7 @@ try {
     assert.equal((await askConsole("What did Morgan Chan send me?")).reply,fullName.text);
     await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
   }
-  assert.match(String(await askVoice("What did Morg send me?")),/full saved name/);
+  assert.match(clarificationText(await askVoice("What did Morg send me?")),/full saved name/);
   const recent = await askVoice("可以知道我最近联系的客户的信息吗");
   assert.ok(recent && typeof recent==="object" && recent.grant);
   assert.match(recent.text,/團隊最近聯絡的客戶[\s\S]+Morgan/);
@@ -514,7 +526,7 @@ try {
   await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[other]);
   assert.equal(await question.analysis.authorize(),false);
   await pool.query("INSERT INTO linked_chats(session_id,jid,saved_name) VALUES ($1,'88776655@lid','Morgan Lam')",[numberASession]);
-  assert.match(String(await askVoice("morgan发了什么消息给我")),/完整.*電話/);
+  assert.match(clarificationText(await askVoice("morgan发了什么消息给我")),/完整.*電話/);
   assert.match((await askConsole("morgan发了什么消息给我")).reply,/完整.*電話/);
   await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
   await askVoice("number a 信息");

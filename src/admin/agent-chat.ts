@@ -1,8 +1,8 @@
 import {systemIntent,explainSystem,businessNote} from "../conversation/system-knowledge.ts";
 import {writtenLanguage,oneTurn,say} from "../language.ts";
 import { executivePrompt } from "../executive.ts";
-import { startFocus,takeFocus,followUp } from "../conversation/follow-up.ts";
-import { archiveByPhone, customerLookup,continueCustomer } from "../conversation/archive.ts";
+import { startFocus,takeFocus,followUp,standaloneName } from "../conversation/follow-up.ts";
+import { archiveByPhone, customerLookup,continueCustomer,lookupStandalone } from "../conversation/archive.ts";
 import { customerRequest, customerQuestion, privateRequest } from "../conversation/requirements.ts";
 import { consoleReader, answerCustomerQuestion } from "../conversation/customer-chats.ts";
 import { plainWhatsApp } from "../plain-whatsapp.ts";
@@ -20,7 +20,7 @@ const maxTurns = 8;
 const consolePrompt = () => [
   executivePrompt(),
   "本輪是在 Yuni 管理控制台與同事直接對話。只根據本輪提供的文字和近期對話回答。可幫忙草擬回覆、整理資料和解答業務問題。",
-  "可以唯讀查詢客戶對話，可用已儲存的姓名或唯一的名字。本輪沒有提供客戶紀錄，不代表查無資料或沒有權限。若用戶想查客戶，請建議輸入「姓名 + 最新狀態」，不要要求貼出私人對話。沒有即時日曆、郵件、雲端檔案或待辦清單。可以根據已提供的資料協助安排優先次序、準備會議和撰寫草稿。不能使用工具、發送訊息或更改設定。"
+  "可以唯讀查詢客戶對話，可用已儲存的姓名或唯一的名字。本輪沒有提供客戶紀錄，不代表查無資料或沒有權限。若未能確定客戶，簡短詢問姓名。不要要求特定句式或貼出私人對話，也不要描述內部處理流程。沒有即時日曆、郵件、雲端檔案或待辦清單。可以根據已提供的資料協助安排優先次序、準備會議和撰寫草稿。不能使用工具、發送訊息或更改設定。"
 ].join("\n");
 
 function validText(value: unknown): value is string {
@@ -81,14 +81,16 @@ agentChat.post("/", (req,res,next) => {
     const resume=follow && (req.body.focus || follow==="messages");
     const request = customerRequest(text);
     const open = request ? undefined : customerQuestion(text);
-    if (resume || request || open || privateRequest(text)) {
+    const name=!follow && !request && !open && config.linked && config.agent.humanHistoryLimit>0 ? standaloneName(text) : undefined;
+    const standalone=name ? await lookupStandalone(consoleReader,name,focus,lang) : undefined;
+    if (standalone || resume || request || open || privateRequest(text)) {
       if (!config.linked || !(config.agent.humanHistoryLimit>0)) {
         res.status(409).json({error:"Customer search is disabled."});
         return;
       }
       const chinese = lang ? lang!=="english" : Boolean(request?.chinese ?? open?.chinese);
-      const lookup = resume ? await continueCustomer(consoleReader,text,focus,lang) : request || open ? await customerLookup(consoleReader,request,open,chinese,undefined,undefined,lang)
-        : await archiveByPhone(consoleReader,text);
+      const lookup = standalone ?? (resume ? await continueCustomer(consoleReader,text,focus,lang) : request || open ? await customerLookup(consoleReader,request,open,chinese,undefined,undefined,lang)
+        : await archiveByPhone(consoleReader,text,lang));
       let reply = typeof lookup==="string" ? lookup : lookup.text;
       if (typeof lookup!=="string" && lookup.analysis) {
         try {
@@ -99,7 +101,8 @@ agentChat.post("/", (req,res,next) => {
         }
         if (!await lookup.analysis.authorize()) throw new Error("Customer access changed");
       }
-      const next=typeof lookup!=="string" && lookup.customer ? startFocus(lookup.customer) : undefined;
+      const context=typeof lookup!=="string" && (lookup.customer ?? lookup.clarification);
+      const next=context ? startFocus(context) : undefined;
       res.json({text:original,focus:next,reply:redactSensitive(plainWhatsApp(reply)).slice(0,maxLength),private:true});
       return;
     }

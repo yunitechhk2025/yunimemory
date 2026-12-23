@@ -14,7 +14,7 @@ export function requirementsRequest(content: string | null) {
 
 type CustomerRequest =
   | { kind:"source" | "recent"; chinese:boolean; direction?:"inbound"|"outbound" }
-  | { kind:"messages" | "chat" | "requirements"; target:string; chinese:boolean; day?: "today"|"yesterday" };
+  | { kind:"messages" | "chat" | "requirements"; target:string; chinese:boolean; latestOnly?:boolean; day?: "today"|"yesterday" };
 
 const source = /^(?:在|從|从|查)?\s*(?:number\s*a(?![a-z])|a號碼|a号码|號碼\s*a|号码\s*a|whatsapp)(?:\s*(?:的|嘅|上|入面|里面|裡面))?[\s:：,，]*/iu;
 const otherService = /\b(?:gmail|google|drive|e-?mail|outlook|slack|calendar)\b|郵件|邮件|電郵|电邮|雲端硬碟|云端硬盘|日曆|日历/iu;
@@ -51,15 +51,17 @@ export function customerRequest(content: string | null): CustomerRequest | undef
   }
 
   const zh = text.replace(/^(?:請|请|麻煩|麻烦)?\s*(?:幫我|帮我)?\s*(?:查一下|看一下|睇下|看看|查看|查下)?\s*(?:客戶|客户)?\s*/u,"");
-  const incoming = /^(.{1,80}?)\s*(?:最近|剛剛|刚刚|之前|最後|最后|今天|今日|昨日|昨天|尋日|噚日)?\s*(?:(?:給|给|向|俾|畀)我(?:們|们|哋)?)?\s*(?:發|发|傳|传|講|讲|說|说|回覆|回复|send)(?:了|過|过|咗)?\s*(?:(?:給|给|俾|畀)我)?\s*(?:什麼|什么|哪些|咩|乜嘢)(?:樣的|样的|嘅)?\s*(?:消息|信息|訊息|讯息|嘢|內容|内容|話|话)?\s*(?:(?:給|给|俾|畀)我)?(?:呀|啊|呢|嗎|吗)?$/iu.exec(zh)
+  const incoming = /^(.{1,80}?)\s*(?:最近|剛剛|刚刚|之前|上次|最後|最后|今天|今日|昨日|昨天|尋日|噚日)?\s*(?:(?:給|给|向|俾|畀)我(?:們|们|哋)?)?\s*(?:發|发|傳|传|講|讲|說|说|回覆|回复|send)(?:了|過|过|咗)?\s*(?:(?:給|给|俾|畀)我)?\s*(?:什麼|什么|哪些|咩|乜嘢)(?:樣的|样的|嘅)?\s*(?:消息|信息|訊息|讯息|嘢|內容|内容|話|话)?\s*(?:(?:給|给|俾|畀)我)?(?:呀|啊|呢|嗎|吗)?$/iu.exec(zh)
     ?? /^(?:what(?: messages?)? (?:did|has) (.{1,80}?) (?:recently )?(?:send|sent|say|said|write|written|tell|text|message)(?: (?:to )?(?:me|us))?(?: recently| last| yesterday| today)?)$/iu.exec(text)
+    ?? /^(?:what (?:was|is) |show (?:me )?)?(?:customer |client )?(.{1,80}?)['’]s (?:last|latest) message$/iu.exec(text)
     ?? /^(?:please )?(?:(?:show|give|list|read|find)(?: me)? )?(?:the )?(?:(?:latest|recent|last) )?messages? from (.{1,80})$/iu.exec(text);
   const chat = /^(.{1,80}?)\s*(?:嘅|的)\s*(?:聊天[記记][錄录]|[對对][話话]|消息|訊息|信息)$/u.exec(zh)
     ?? /^(?:show (?:me )?)?(?:my |our |the )?(?:chat|conversation|chat history) with (.{1,80})$/iu.exec(text);
   const target = (incoming ?? chat)?.[1].trim().replace(/^(?:customer|client) /iu,"");
   if (!target || /^(?:我|你|佢|他|她|我哋|我们|我們|客戶|客户|i|you|they|he|she|we|my|his|her|their|them|him)$/iu.test(target)) return;
   const day=incoming && messageDay(text);
-  return {kind:incoming ? "messages" : "chat",target,chinese,...(day && {day})};
+  const latestOnly=incoming && /\b(?:last|latest) message\b/iu.test(text);
+  return {kind:incoming ? "messages" : "chat",target,chinese,...(day && {day}),...(latestOnly && {latestOnly})};
 }
 
 export function privateRequest(content: string | null, boss = true) {
@@ -94,7 +96,7 @@ export function customerQuestion(content:string|null) {
   if (/^(?:can you (?:read|access|see|check)|(?:請問|请问)?你?(?:而家|现在|現在)?(?:能不能|可唔可以|可不可以|可以|能否|能|睇唔睇到|讀唔讀到))/iu.test(text)
       && /number\s*a(?![a-z])|whatsapp|a號碼|a号码/iu.test(text)) return;
   const query = text.replace(source,"").replace(/[ \t]+/gu," ").replace(/[。！!？?.]+$/u,"").trim();
-  const zh = query.replace(/^(?:請問|请问|請|请|麻煩|麻烦)?\s*(?:幫我|帮我|我想知道)?\s*(?:查一下|看一下|睇下|看看|查看|查下|總結|总结|分析|介紹|介绍|關於|关于)?\s*(?:一下|下)?\s*(?:客戶|客户|客人)?\s*/u,"");
+  const zh = query.replace(/^(?:請問|请问|請|请|麻煩|麻烦)?\s*(?:幫我|帮我|我想知道)?\s*(?:查一下|看一下|睇下|看看|查看|查下|總結|总结|分析|介紹|介绍|關於|关于|跟進一下|跟进一下)?\s*(?:一下|下)?\s*(?:客戶|客户|客人)?\s*/u,"");
   const en=query.replace(/\s+(?:on|from|in) (?:whatsapp|number\s*a)$/iu,"").replace(/^(?:please |can you |could you )?(?:check |show me |tell me |give me )?(?:what(?:['’]s| is) )?(?:(?:the|an) )?/iu,"");
   const status =
     /^(?:(?:current|latest) )?(?:status|progress|updates|any updates|latest|news|update(?= (?:on|for|of|with) ))(?: (?:update|report))?(?: (?:on|for|of|with|from)|:)?\s+(?:customer |client )?(.{1,80})$/iu.exec(en)
