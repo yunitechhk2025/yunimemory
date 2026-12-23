@@ -1,3 +1,5 @@
+import {conversationLanguage} from "./conversation/reply-language.ts";
+import {say,type Language} from "./language.ts";
 import { redactSensitive } from "./sensitive.ts";
 // Morning brief at 08:30 and an optional Friday 18:00 wrap, Asia/Hong_Kong.
 // One row per boss per Hong Kong date, so a restart later that day does not send again.
@@ -91,12 +93,19 @@ async function deliver(kind: BriefKind, hk: HkNow): Promise<void> {
   );
   if (rows.length === 0) return;
 
-  // Same plain-text pass as a model reply. The fallback brief goes through it too.
-  const text = plainWhatsApp(await compose(kind, hk.date)).slice(0, TEXT_LIMIT);
+  const facts=kind==="morning" ? await morningFacts(hk.date) : await fridayFacts(hk.date);
+  const rendered=new Map<Language,string>();
   let sent = 0;
   let skipped = 0;
   for (const row of rows) {
-    const outcome = await deliverOne(channel, kind, hk.date, String(row.wa_id), text);
+    const waId=String(row.wa_id);
+    const window=await serviceWindow(waId,channel.phoneNumberId);
+    const lang=window.ok ? await conversationLanguage(waId,window.conversationId,true) ?? "cantonese" : "cantonese";
+    if(window.ok && !rendered.has(lang)) {
+      const text=lang==="cantonese" ? await phrase(facts(lang)) : stripEmails(facts(lang));
+      rendered.set(lang,plainWhatsApp(text).slice(0,TEXT_LIMIT));
+    }
+    const outcome = await deliverOne(channel, kind, hk.date, waId, rendered.get(lang) ?? "",window.ok ? window.conversationId : undefined);
     if (outcome === "sent") sent += 1;
     else if (outcome === "skipped") skipped += 1;
   }
@@ -109,12 +118,14 @@ async function deliverOne(
   hkDate: string,
   waId: string,
   text: string,
+  expectedConversation?:string,
 ): Promise<"sent" | "skipped" | "retry"> {
   const window = await serviceWindow(waId, channel.phoneNumberId);
+  if(window.ok && (window.conversationId!==expectedConversation || !text)) return "retry";
   const status = window.ok ? "sent" : "skipped";
   const claim = await pool.query(
     `INSERT INTO brief_deliveries (kind, wa_id, hk_date, status, reason)
-     VALUES ($1, $2, $3::date, $4, $5)
+     SELECT $1, $2, $3::date, $4, $5 WHERE EXISTS (SELECT 1 FROM boss_numbers WHERE wa_id=$2)
      ON CONFLICT DO NOTHING
      RETURNING wa_id`,
     [kind, waId, hkDate, status, window.ok ? null : window.reason],
@@ -157,7 +168,7 @@ async function serviceWindow(
   const { rows } = await pool.query(
     `SELECT cv.id AS conversation_id, max(m.sent_at) AS last_inbound
      FROM conversations cv
-     JOIN contacts c ON c.id = cv.contact_id
+     JOIN contacts c ON c.id = cv.contact_id JOIN boss_numbers b ON b.wa_id=c.wa_id
      LEFT JOIN messages m ON m.conversation_id = cv.id AND m.direction = 'inbound'
      WHERE c.wa_id = $1 AND cv.channel = 'agent' AND cv.business_phone_number_id = $2
      GROUP BY cv.id`,
@@ -172,39 +183,40 @@ async function serviceWindow(
   return { ok: true, conversationId: String(row.conversation_id) };
 }
 
-async function compose(kind: BriefKind, hkDate: string): Promise<string> {
-  const facts = kind === "morning" ? await morningFacts(hkDate) : await fridayFacts(hkDate);
-  return phrase(facts);
+function briefProblem(problem:string,lang:Language) {
+  if(problem==="未讀郵件只列出其中一部分") return say(lang,"Only some unread mail is shown.","仅列出部分未读邮件。",problem);
+  if(problem==="未讀郵件暫時讀唔到") return say(lang,"Unread mail unavailable.","无法读取未读邮件。","無法讀取未讀郵件。",problem);
+  return say(lang,"Calendar unavailable.","无法读取日历。","無法讀取日曆。",problem);
 }
 
-async function morningFacts(hkDate: string): Promise<string> {
+async function morningFacts(hkDate: string) {
   const problems: string[] = [];
   const events = await loadEvents(hkDate, "日曆暫時讀唔到", problems);
   const mail = await loadMail(problems);
   const todos = await listOpenTodos(TODOS_IN_BRIEF);
-  return buildMorningText({
-    dateLabel: hkDateLabel(hkDate),
+  return (lang:Language)=>buildMorningText({
+    dateLabel: lang==="english" ? hkDate : hkDateLabel(hkDate),
     events,
     mail: mail.items,
     todos: todos.items,
     todoTotal: todos.total,
-    problems: [...problems, ...(mail.more ? ["未讀郵件只列出其中一部分"] : [])],
-  });
+    problems: [...problems, ...(mail.more ? ["未讀郵件只列出其中一部分"] : [])].map(p=>briefProblem(p,lang)),
+  },lang);
 }
 
-async function fridayFacts(hkDate: string): Promise<string> {
+async function fridayFacts(hkDate: string) {
   const problems: string[] = [];
   const monday = nextMonday(hkDate);
   const events = await loadEvents(monday, "星期一嘅日曆暫時讀唔到", problems);
   const todos = await listOpenTodos(TODOS_IN_BRIEF);
-  return buildFridayText({
-    dateLabel: hkDateLabel(hkDate),
-    mondayLabel: hkDateLabel(monday),
+  return (lang:Language)=>buildFridayText({
+    dateLabel: lang==="english" ? hkDate : hkDateLabel(hkDate),
+    mondayLabel: lang==="english" ? monday : hkDateLabel(monday),
     mondayEvents: events,
     todos: todos.items,
     todoTotal: todos.total,
-    problems,
-  });
+    problems:problems.map(p=>briefProblem(p,lang)),
+  },lang);
 }
 
 async function loadEvents(isoDate: string, problem: string, problems: string[]): Promise<ScheduleEvent[]> {

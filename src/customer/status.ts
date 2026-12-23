@@ -1,3 +1,4 @@
+import {isSimplified,type Language} from "../language.ts";
 import { permission,type CustomerAccess,consoleReader } from "./access.ts";
 import { directory, verifiedCustomer, fresh } from "./store.ts";
 import { sources, type Snapshot } from "./sources.ts";
@@ -14,15 +15,15 @@ export interface StatusContext {
   facts:string[];
 }
 
-export async function statusContext(scope:Exclude<CustomerAccess,typeof consoleReader>,target:string,chinese:boolean,only?:"Drive"):Promise<StatusContext> {
+export async function statusContext(scope:Exclude<CustomerAccess,typeof consoleReader>,target:string,chinese:boolean,only?:"Drive",lang?:Language):Promise<StatusContext> {
   const params:unknown[]=[];
   const access=permission(scope,params);
   const {rows:[row]}=await pool.query<{revision:string;checked_at:Date;fresh:boolean;snapshot:Snapshot}>(`
     SELECT l.revision,l.checked_at,${fresh} AS fresh,l.snapshot FROM ${directory}
     WHERE ${verifiedCustomer} AND d.phone=$${params.push(target)} AND ${access}`,params);
   if (!row?.fresh) {
-    const reason=!row ? (chinese?"未連結客戶電郵或 Google":"customer email or Google not linked")
-      : row.checked_at ? (chinese?"同步資料已過期":"sync out of date") : (chinese?"等待同步":"sync pending");
+    const reason=!row ? (isSimplified(lang)?"未关联客户邮箱或 Google":chinese?"未連結客戶電郵或 Google":"customer email or Google not linked")
+      : row.checked_at ? (isSimplified(lang)?"同步资料已过期":chinese?"同步資料已過期":"sync out of date") : (chinese?"等待同步":"sync pending");
     return {coverage:"WhatsApp · "+reason,facts:[]};
   }
   const selected=only ? [only] : sources;
@@ -30,7 +31,7 @@ export async function statusContext(scope:Exclude<CustomerAccess,typeof consoleR
   const coverage=["WhatsApp"];
   for (const name of selected) {
     const page=row.snapshot[name];
-    const note=!page ? (chinese?"未能讀取":"unavailable") : !page.records.length ? (chinese?"未有匹配":"no matches")
+    const note=!page ? (isSimplified(lang)?"无法读取":chinese?"未能讀取":"unavailable") : !page.records.length ? (isSimplified(lang)?"没有匹配":chinese?"未有匹配":"no matches")
       : String(page.records.length);
     coverage.push(name+" "+note+(page?.limited ? (chinese?"（部分）":" (partial)") : ""));
   }

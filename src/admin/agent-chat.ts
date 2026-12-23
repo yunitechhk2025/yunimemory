@@ -1,3 +1,5 @@
+import {systemIntent,explainSystem,businessNote} from "../conversation/system-knowledge.ts";
+import {writtenLanguage,oneTurn,say} from "../language.ts";
 import { executivePrompt } from "../executive.ts";
 import { startFocus,takeFocus,followUp } from "../conversation/follow-up.ts";
 import { archiveByPhone, customerLookup,continueCustomer } from "../conversation/archive.ts";
@@ -61,8 +63,20 @@ agentChat.post("/", (req,res,next) => {
     return;
   }
   try {
-    const text = String(prompt.at(-1)!.content);
+    const original=String(prompt.at(-1)!.content);
+    const override=oneTurn(original);
+    const text=override?.question ?? original;
+    const lang=override?.lang;
     const focus=takeFocus(req.body.focus);
+    if(businessNote(text)) {
+      res.json({text:original,private:true,reply:say(writtenLanguage(text),"This preview is read-only. No business note was saved.","此预览只供查阅，未保存业务笔记。","此預覽只供查閱，未儲存業務筆記。")});
+      return;
+    }
+    const intent=systemIntent(text);
+    if (intent) {
+      res.json({text:original,reply:explainSystem(intent,lang ?? writtenLanguage(text)),private:true});
+      return;
+    }
     const follow=followUp(text);
     const resume=follow && (req.body.focus || follow==="messages");
     const request = customerRequest(text);
@@ -72,13 +86,13 @@ agentChat.post("/", (req,res,next) => {
         res.status(409).json({error:"Customer search is disabled."});
         return;
       }
-      const chinese = Boolean(request?.chinese ?? open?.chinese);
-      const lookup = resume ? await continueCustomer(consoleReader,text,focus) : request || open ? await customerLookup(consoleReader,request,open,chinese)
+      const chinese = lang ? lang!=="english" : Boolean(request?.chinese ?? open?.chinese);
+      const lookup = resume ? await continueCustomer(consoleReader,text,focus,lang) : request || open ? await customerLookup(consoleReader,request,open,chinese,undefined,undefined,lang)
         : await archiveByPhone(consoleReader,text);
       let reply = typeof lookup==="string" ? lookup : lookup.text;
       if (typeof lookup!=="string" && lookup.analysis) {
         try {
-          reply += (await answerCustomerQuestion(lookup.analysis)).text;
+          reply += (await answerCustomerQuestion(lookup.analysis,lang)).text;
         } catch (error) {
           if (!lookup.analysis.fallback) throw error;
           reply += lookup.analysis.fallback;
@@ -86,7 +100,7 @@ agentChat.post("/", (req,res,next) => {
         if (!await lookup.analysis.authorize()) throw new Error("Customer access changed");
       }
       const next=typeof lookup!=="string" && lookup.customer ? startFocus(lookup.customer) : undefined;
-      res.json({text,focus:next,reply:redactSensitive(plainWhatsApp(reply)).slice(0,maxLength),private:true});
+      res.json({text:original,focus:next,reply:redactSensitive(plainWhatsApp(reply)).slice(0,maxLength),private:true});
       return;
     }
     const result = await completeChat(prompt, undefined, undefined, undefined, {});

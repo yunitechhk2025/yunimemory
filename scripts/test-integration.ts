@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 
 const id = randomBytes(6).toString("hex");
-const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`, `yuni_learning_test_${id}`] as const;
+const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`, `yuni_learning_test_${id}`, `yuni_brief_test_${id}`] as const;
 const databases: string[] = [];
 const work = await mkdtemp(join(tmpdir(), "yuni-integration-"));
 const localDatabase = process.env.YUNI_TEST_DATABASE_URL;
@@ -68,6 +68,7 @@ try {
 
   const learning = { DATABASE_URL:urlFor(databaseNames[2]), WA_AGENT_PHONE_NUMBER_ID:"learning-test",
     WA_AGENT_VERIFY_TOKEN:"fixture", WA_AGENT_APP_SECRET:"fixture" };
+  await run("scripts/brief-language-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[3]),WA_AGENT_ACCESS_TOKEN:"fixture",LLM_API_KEY:"fixture",LLM_BASE_URL:"http://127.0.0.1:1"});
   await run("scripts/gemini-video-key-check.ts", { ...learning, NODE_ENV: "test", GEMINI_VIDEO_REUSE_KEY: "true" });
   await run("scripts/reply-preferences-check.ts", learning);
   await run("scripts/learning-check.ts", learning);

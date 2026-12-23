@@ -1,3 +1,4 @@
+import {systemKnowledge} from "./conversation/system-knowledge.ts";
 import { hongKongNow } from "./hk-time.ts";
 
 export const discreetReplies =
@@ -13,7 +14,7 @@ export const executiveRole =
   "Write short plain paragraphs without Markdown. "+discreetReplies;
 
 export function executivePrompt() {
-  return executiveRole+"\nHong Kong date: "+hongKongNow().date+
+  return executiveRole+"\n"+systemKnowledge+"\nHong Kong date: "+hongKongNow().date+
     "\nFor daily priorities, rank time-sensitive commitments, preparation and overdue work by urgency and impact. "+
     "For meeting preparation, identify the meeting, participants, relevant decisions, open questions and a suggested agenda. "+
     "For a commitments review, identify who promised what, deadlines and evidence of completion. Qualify missing coverage. "+

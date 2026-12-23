@@ -70,7 +70,9 @@ const mock = createServer(async (req, res) => {
     ] }));
   } else if (url.endsWith("/audio/transcriptions")) {
     voiceRequests.push(await readBody(req));
-    res.end(JSON.stringify({ text: voiceRequests.at(-1)?.includes("requirements-question")
+    res.end(JSON.stringify({ text: voiceRequests.at(-1)?.includes("system-correction")
+      ? "你唔知number A係邊個？\nnumber A就係，呃，綁定咗一個WhatsApp Business。SystemVoiceCanary 我哋將對話上傳到雲端，由你搵資料覆我。"
+      : voiceRequests.at(-1)?.includes("requirements-question")
       ? "幫我總結下 +" + humanCustomer + " 嘅要求呀。" : voiceRequests.at(-1)?.includes("archive-question")
       ? "你可唔可以睇到 Number A 嘅客戶資料？" : "Voice test CVV is 123" }));
   } else if (url.endsWith("/chat/completions")) {
@@ -124,7 +126,7 @@ const mock = createServer(async (req, res) => {
     if (url.startsWith("/download/")) {
       res.setHeader("content-type", mime);
       if (url.includes("MEDIA_VIDEO_OVERSIZE")) res.setHeader("content-length", 16 * 1024 * 1024 + 1);
-      res.end(txt ? Buffer.from("Sample fabric quantity 3 · "+card) : video ? videoBytes : image ? pictureBytes : Buffer.from(url.includes("MEDIA_REQUIREMENTS") ?
+      res.end(txt ? Buffer.from("Sample fabric quantity 3 · "+card) : video ? videoBytes : image ? pictureBytes : Buffer.from(url.includes("MEDIA_SYSTEM") ? "OggS-system-correction" : url.includes("MEDIA_REQUIREMENTS") ?
         "OggS-local-test-requirements-question" : url.includes("MEDIA_ARCHIVE") ? "OggS-local-test-archive-question" : "OggS-local-test"));
     } else {
       res.end(JSON.stringify({ url: `${mockOrigin}/download/${url.split("/").at(-1)}`, mime_type: mime }));
@@ -370,7 +372,7 @@ try {
   assert.match(await sendMemoryText(bossNumber, "Try disconnected tool"), /authorize or validate/);
   assert.equal((await db.query("SELECT 1 FROM todos WHERE text = 'DISCONNECTED_CANARY'")).rowCount, 0);
   assert.match(await sendMemoryText(bossNumber, "Remember the rules"), /Which rule should I remember/);
-  assert.match(await sendMemoryText(bossNumber, "Always reply in Cantonese"), /Saved as a standing rule/);
+  assert.match(await sendMemoryText(bossNumber, "Always reply in Cantonese"), /已記住.*廣東話/);
   assert.match(await sendMemoryText(bossNumber, "記住，以後冇講行程就唔好查 Calendar。"), /已記住/);
   await sendMemoryText(bossNumber, "Keep in mind that I prefer brief answers");
   const rules = await db.query("SELECT id, rule FROM boss_rules WHERE boss_wa_id = $1 ORDER BY id", [bossNumber]);
@@ -401,7 +403,7 @@ try {
     "INSERT INTO linked_messages (wa_message_id, chat_jid, sent_at, text_body, raw_type) VALUES ($1,$2,now(),$3,'conversation')",
     [`linked-rules-${run}`, "85298880000@s.whatsapp.net", linkedCanary],
   );
-  assert.match(await sendMemoryText(bossNumber, "Read my linked chat"), /authorize or validate/);
+  assert.match(await sendMemoryText(bossNumber, "Read my linked chat"), /未能驗證/);
   assert.equal(modelRequests.some((body) => body.includes(linkedCanary)), false);
   if (process.env.ADMIN_PASSWORD) {
     const auth = "Basic " + Buffer.from(`fixture:${process.env.ADMIN_PASSWORD}`).toString("base64");
@@ -573,6 +575,52 @@ try {
     assert.match(await sendMemoryText(testCustomer,command),/unavailable/);
     assert.match(await sendMemoryText(otherBoss,command),/unavailable/);
     assert.match(await sendMemoryText(bossNumber,"/archive 123"),/完整/);
+    assert.match(await sendMemoryText(newBoss,"以后用简体中文回答"),/已记住.*简体中文/);
+    const preferences=async()=> (await db.query("SELECT id,rule FROM boss_rules WHERE boss_wa_id=$1 ORDER BY id",[newBoss])).rows;
+    const beforeRules=await preferences();
+    assert.equal(beforeRules.length,1);
+    const teaching="记住，我们公司主要做教育咨询 WikiDraftCanary";
+    assert.match(await sendMemoryText(newBoss,teaching),/草稿.*尚未发布/);
+    assert.match(await sendMemoryText(testCustomer,teaching),/未保存/);
+    assert.match(await sendMemoryText(newBoss,"记住，我们公司主要做用户密码管理"),/未保存/);
+    const {rows:drafts}=await db.query(`SELECT v.body,v.state,c.wa_id FROM wiki_versions v
+      JOIN wiki_pages p ON p.id=v.page_id JOIN conversations cv ON cv.id=p.conversation_id
+      JOIN contacts c ON c.id=cv.contact_id WHERE v.body LIKE '%WikiDraftCanary%'`);
+    assert.deepEqual(drafts,[{body:"我们公司主要做教育咨询 WikiDraftCanary",state:"draft",wa_id:newBoss}]);
+    const startSystem=sent.length;
+    await postWebhook({channel:"agent",payload:envelope(agentPhone,"85230000001","messages",{
+      messages:[{from:newBoss,id:`wamid.system.voice.${run}`,timestamp:String(Math.floor(Date.now()/1000)),
+        type:"audio",audio:{id:`MEDIA_SYSTEM_${run}`,mime_type:"audio/ogg",voice:true}}]})});
+    const spoken=()=>sent.slice(startSystem).filter(x=>x.body.type==="text" && x.body.to===newBoss);
+    for(let i=0; i<80 && !spoken().length;i++) await new Promise(resolve=>setTimeout(resolve,250));
+    assert.equal(spoken().length,1);
+    assert.match(spoken()[0].body.text.body,/明白了。.*客服号.*已同步的对话/);
+    assert.doesNotMatch(spoken()[0].body.text.body,/完整姓名|電話|Number [AB]|Canary/iu);
+    assert.match(await sendMemoryText(newBoss,"Number A is our WhatsApp Business account. SystemTextCanary"),/客服号/);
+    assert.match(await sendMemoryText(newBoss,"今次用英文回答"),/this reply only/);
+    assert.match(await sendMemoryText(newBoss,"今次用英文回答：Number A 係咩？"),/source of customer conversations/);
+    assert.match(await sendMemoryText(newBoss,"Who is Number A?"),/客服号/);
+    assert.match(await sendMemoryText(newBoss,command),/客户对话.*HKT[\s\S]+明天送到/);
+    assert.match(await sendMemoryText(newBoss,"/wiki +"+humanCustomer),/客户摘要/);
+    assert.match(await sendMemoryText(newBoss,"What is the status of +"+humanCustomer+"?"),/PRIVATE_CUSTOMER_ANSWER/);
+    const localized=JSON.parse(modelRequests.findLast(q=>q.includes("using only the supplied customer evidence"))!);
+    assert.match(localized.messages[0].content,/Write this reply in Simplified Chinese/);
+    assert.doesNotMatch(JSON.stringify(localized),/WikiDraftCanary|用简体中文回答/);
+    assert.equal(localized.tools,undefined);
+    assert.match(await sendMemoryText(newBoss,"Can you read Number A chats?"),/只读/);
+    assert.match(await sendMemoryText(newBoss,"Who is UnknownTestName?"),/完整姓名.*电话号码/);
+    assert.match(await sendMemoryText(newBoss,"/style"),/简体中文（长期规则）/);
+    assert.deepEqual(await preferences(),beforeRules);
+    await sendMemoryText(newBoss,"Check the response language");
+    assert.match(promptFor("Check the response language"),/Write this reply in Simplified Chinese/);
+    assert.doesNotMatch(modelRequests.join("\n"),/System(?:Voice|Text)Canary|WikiDraftCanary/);
+    assert.match(await sendMemoryText(newBoss,"頭先講過，以後用英文回答"),/Saved.*English/);
+    assert.deepEqual(await preferences(),[{id:beforeRules[0].id,rule:"用英文回答"}]);
+    assert.match(await sendMemoryText(newBoss,"你唔知number A係邊個？"),/source of customer conversations/);
+    assert.match(await sendMemoryText(optedOut,"以后用简体中文回答"),/已记住/);
+    assert.match(await sendMemoryText(optedOut,"What did Morgan say on Number A?"),/权限/);
+    assert.match(await sendMemoryText(optedOut,"What do you mean?"),/管理员授权/);
+    assert.match(await sendMemoryText(optedOut,"What is Number A?"),/客服号/);
     const beforeVoice = sent.length;
     await postWebhook({ channel: "agent", payload: envelope(agentPhone, "85230000001", "messages", {
       messages: [{ from: bossNumber, id: `wamid.requirements.voice.${run}`, timestamp: String(Math.floor(Date.now()/1000)),

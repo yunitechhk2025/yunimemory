@@ -1,3 +1,4 @@
+import {say,isSimplified,type Language} from "./language.ts";
 import { excerpt, wikiContext, wikiTerms } from "./conversation/wiki.ts";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
@@ -156,28 +157,39 @@ export async function customerWiki(access:Access) {
     const snippet = (from ? "…" : "") + clean.slice(from,from+420) + (clean.length>from+420 ? "…" : "");
     items.push({...row,text:snippet});
   }
-  const last = items[0];
-  const suggestion = search || !last || (admin && access.media) ? null : last.speaker === "Staff"
-    ? "Check for a customer reply before following up on the last staff message."
-    : items.some(item=>item.id===last.id && item.topic===3)
-      ? "Review the customer’s latest concern or change before proceeding."
-      : items.some(item=>item.id===last.id && item.topic===2)
-        ? "Check the latest quote and confirm the scope before replying."
-        : "Review the latest customer message and check whether a reply is needed.";
-  return {sections,items,suggestion};
+  return {sections,items,suggestion:search || (admin && access.media) ? null : followUpSuggestion(items)};
 }
 
-export function wikiBrief(items:Evidence[], budget:number, maxChars = 3800) {
+export function followUpSuggestion(items:Evidence[],lang?:Language) {
+  const last = items[0];
+  return !last ? null : last.speaker === "Staff"
+    ? say(lang,"Check for a customer reply before following up on the last staff message.","跟进前请先查看客户是否已回复。","跟進前請先查看客戶是否已回覆。")
+    : items.some(item=>item.id===last.id && item.topic===3)
+      ? say(lang,"Review the customer’s latest concern or change before proceeding.","请先核对客户最新的疑问或更改。","請先核對客戶最新的疑問或更改。")
+      : items.some(item=>item.id===last.id && item.topic===2)
+        ? say(lang,"Check the latest quote and confirm the scope before replying.","回复前请核对最新报价和范围。","回覆前請核對最新報價和範圍。")
+        : say(lang,"Review the latest customer message and check whether a reply is needed.","请查看最新消息是否需要回复。","請查看最新訊息是否需要回覆。");
+}
+
+function topicLabels(chinese:boolean,lang?:Language) {
+  return isSimplified(lang) ? ["近期消息","需求","价格及预算","更改及疑问","决定","时间及跟进","图片","语音","视频","文件"] : chinese
+    ? ["近期訊息", "需求", "價錢及預算", "更改及疑問", "決定", "時間及跟進", "圖片", "語音", "影片", "文件"]
+    : sections;
+}
+
+export function wikiBrief(items:Evidence[], budget:number, maxChars = 3800,lang?:Language) {
+  const topics=topicLabels(Boolean(lang && lang!=="english"),lang);
   const facts = new Map<string,{item:Evidence; labels:string[]}>();
   for (const item of items) {
     const entry = facts.get(item.id) ?? {item,labels:[]};
-    if (item.topic) entry.labels.push(sections[item.topic]);
+    if (item.topic) entry.labels.push(topics[item.topic]);
     facts.set(item.id,entry);
   }
   const lines:string[] = [];
   for (const {item,labels} of facts.values()) {
-    const heading = labels.length ? labels.join(", ") : sections[0];
-    const line = fitTextTokens(`[${item.time} · ${item.speaker} · ${heading}] ${item.text}`, Math.min(350,budget));
+    const heading = labels.length ? labels.join(", ") : topics[0];
+    const speaker=item.speaker==="Customer" ? say(lang,"Customer","客户","客戶") : say(lang,"Staff","同事","同事");
+    const line = fitTextTokens(`[${item.time} · ${speaker} · ${heading}] ${item.text}`, Math.min(350,budget));
     if (!line || budget < 60 || line.length + 1 > maxChars) break;
     lines.push(line);
     maxChars -= line.length + 1;
@@ -186,10 +198,8 @@ export function wikiBrief(items:Evidence[], budget:number, maxChars = 3800) {
   return lines.join("\n");
 }
 
-export function requirementsBrief(items: Evidence[], chinese: boolean) {
-  const labels = chinese
-    ? ["近期訊息", "需求", "價錢及預算", "更改及疑問", "決定", "時間及跟進", "圖片", "語音", "影片", "文件"]
-    : sections;
+export function requirementsBrief(items: Evidence[], chinese: boolean,lang?:Language) {
+  const labels=topicLabels(chinese,lang);
   const seen = new Set<string>();
   const lines: string[] = [];
   const recent: string[] = [];
@@ -201,6 +211,6 @@ export function requirementsBrief(items: Evidence[], chinese: boolean) {
     const line = `${item.time} · ${tags.join(" / ") || labels[0]}\n「${body}」`;
     (tags.length ? lines : recent).push(line);
   }
-  const missing = chinese ? "未能從近期紀錄確認具體要求。" : "No clear requirements found in recent records.";
+  const missing = isSimplified(lang) ? "未能从近期记录确认具体要求。" : chinese ? "未能從近期紀錄確認具體要求。" : "No clear requirements found in recent records.";
   return lines.length ? lines.slice(0,6).join("\n") : [missing, ...recent.slice(0,2)].join("\n");
 }

@@ -1,3 +1,4 @@
+import {languageInstruction,isSimplified,type Language} from "../language.ts";
 import { addDays, hongKongNow } from "../hk-time.ts";
 import { executiveRole } from "../executive.ts";
 import { statusContext,statusInstructions,type StatusContext } from "../customer/status.ts";
@@ -22,9 +23,9 @@ function wikiAccess(a:CustomerAccess, target:string) {
     {kind:"boss" as const,run:a.runId,sender:a.sender,grant:a.grant,target,search:""};
 }
 
-export async function customerRequirements(a:CustomerAccess,target:string,chinese:boolean) {
+export async function customerRequirements(a:CustomerAccess,target:string,chinese:boolean,lang?:Language) {
   const page = await customerWiki({...wikiAccess(a,target),requirements:true});
-  return requirementsBrief(page.items,chinese);
+  return requirementsBrief(page.items,chinese,lang);
 }
 
 function short(text:string, limit:number) {
@@ -32,7 +33,7 @@ function short(text:string, limit:number) {
   return clean.length>limit ? clean.slice(0,limit-1)+"…" : clean;
 }
 
-export async function recentCustomers(a:CustomerAccess, chinese:boolean, direction?:string) {
+export async function recentCustomers(a:CustomerAccess, chinese:boolean, direction?:string,lang?:Language) {
   const params:unknown[] = [config.archiveId,direction,Math.min(8,config.agent.humanHistoryLimit)];
   const {rows} = await pool.query(`
     WITH latest AS (
@@ -43,17 +44,17 @@ export async function recentCustomers(a:CustomerAccess, chinese:boolean, directi
     )
     SELECT *,to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS time
     FROM latest ORDER BY sent_at DESC,message_id DESC LIMIT $3`,params);
-  const title = direction==="outbound" ? (chinese ? "團隊最近聯絡的客戶" : "Customers recently contacted by staff")
+  const title = isSimplified(lang) ? (direction==="outbound" ? "团队最近联系的客户" : direction==="inbound" ? "最近发来消息的客户" : "最近的客户对话") : direction==="outbound" ? (chinese ? "團隊最近聯絡的客戶" : "Customers recently contacted by staff")
     : direction==="inbound" ? (chinese ? "最近發來訊息的客戶" : "Customers who recently messaged us")
     : chinese ? "最近的客戶對話" : "Recent customer chats";
   const lines = rows.map(r=>{
     const label = short(r.customer_name ?? "",60);
-    const speaker = r.direction==="inbound" ? (chinese?"客戶":"Customer") : (chinese?"同事":"Staff");
+    const speaker = r.direction==="inbound" ? (isSimplified(lang)?"客户":chinese?"客戶":"Customer") : (chinese?"同事":"Staff");
     return `${r.time} · ${label} …${r.contact_wa_id.slice(-4)} · ${speaker}`;
   });
-  const tip = chinese ? "可以用客戶姓名問我對方說了甚麼、預算或下一步。" : "Ask by name about messages, budget or next steps.";
+  const tip = isSimplified(lang) ? "可以用客户姓名询问对话、预算或下一步。" : chinese ? "可以用客戶姓名問我對方說了甚麼、預算或下一步。" : "Ask by name about messages, budget or next steps.";
   return `${title} · HKT\n`+(lines.length ? lines.join("\n")+"\n"+tip :
-    chinese ? "未找到符合的對話。" : "No matching chats found.");
+    isSimplified(lang) ? "未找到符合的对话。" : chinese ? "未找到符合的對話。" : "No matching chats found.");
 }
 
 export async function resolveCustomer(a:CustomerAccess, input:string) {
@@ -79,7 +80,7 @@ export async function resolveCustomer(a:CustomerAccess, input:string) {
   return {phone:row.phone_digits as string,label:short(row.saved_name,60)};
 }
 
-export async function customerMessages(a:CustomerAccess, target:string, chinese:boolean, incoming:boolean, day?:"today"|"yesterday") {
+export async function customerMessages(a:CustomerAccess, target:string, chinese:boolean, incoming:boolean, day?:"today"|"yesterday",lang?:Language) {
   const date=day && addDays(hongKongNow().date,day==="today" ? 0 : -1);
   const params:unknown[] = [config.archiveId,target,incoming,Math.min(8,config.agent.humanHistoryLimit),date];
   const {rows} = await pool.query(`
@@ -90,14 +91,14 @@ export async function customerMessages(a:CustomerAccess, target:string, chinese:
       AND ($5::date IS NULL OR (a.sent_at AT TIME ZONE 'Asia/Hong_Kong')::date=$5)
     ORDER BY a.sent_at DESC,a.message_id DESC LIMIT $4`,params);
   const lines = rows.map(row=>{
-    const speaker = row.direction==="inbound" ? (chinese?"客戶":"Customer") : (chinese?"同事":"Staff");
+    const speaker = row.direction==="inbound" ? (isSimplified(lang)?"客户":chinese?"客戶":"Customer") : (chinese?"同事":"Staff");
     const body = short(maskLoginPair(row.content || "["+row.type+"]"),380);
     return `${row.time} · ${speaker}\n${body}`;
   });
-  return lines.join("\n") || (date ? date+" · " : "")+(chinese ? "沒有找到符合的訊息。" : "No matching messages found.");
+  return lines.join("\n") || (date ? date+" · " : "")+(isSimplified(lang) ? "没有找到符合的消息。" : chinese ? "沒有找到符合的訊息。" : "No matching messages found.");
 }
 
-export async function customerEvidence(a:CustomerAccess,target:string,open:NonNullable<ReturnType<typeof customerQuestion>>,mode?:"draft"|"documents"|"question") {
+export async function customerEvidence(a:CustomerAccess,target:string,open:NonNullable<ReturnType<typeof customerQuestion>>,mode?:"draft"|"documents"|"question",lang?:Language) {
   const {chinese,overview,status,whatsAppOnly}=open;
   const summary = status || overview || mode==="draft";
   const question = overview
@@ -115,16 +116,16 @@ export async function customerEvidence(a:CustomerAccess,target:string,open:NonNu
     ranked.sort((x,y)=>Number(y.item.id===latest)-Number(x.item.id===latest) || y.hits-x.hits);
     items = ranked.map(r=>r.item);
   }
-  const evidence = wikiBrief(items,Math.min(2000,Math.floor(config.agent.contextWindowTokens*0.08)),3400);
+  const evidence = wikiBrief(items,Math.min(2000,Math.floor(config.agent.contextWindowTokens*0.08)),3400,lang);
   let context:StatusContext|undefined;
   if (mode==="documents") {
     context=a===consoleReader || !config.linked
-      ? {coverage:chinese?"只可核對對話中提到的文件":"Only document references in chats are available",facts:[]}
-      : await statusContext(a,target,chinese,"Drive");
+      ? {coverage:isSimplified(lang)?"只能核对对话中提到的文件":chinese?"只可核對對話中提到的文件":"Only document references in chats are available",facts:[]}
+      : await statusContext(a,target,chinese,"Drive",lang);
   } else if (status || overview) {
     context=whatsAppOnly ? {coverage:"WhatsApp",facts:[]} : a===consoleReader || !config.linked
       ? {coverage:chinese?"控制台預覽只包含 WhatsApp":"WhatsApp only in console preview",facts:[]}
-      : await statusContext(a,target,chinese);
+      : await statusContext(a,target,chinese,undefined,lang);
   }
   const authorize = async () => {
     const params:unknown[] = a===consoleReader ? [config.archiveId] : [];
@@ -135,10 +136,10 @@ export async function customerEvidence(a:CustomerAccess,target:string,open:NonNu
     return result.rowCount===1;
   };
   return {question:redactSensitive(question),evidence,authorize,context,mode,
-    fallback:context && !mode ? statusFallback(evidence,context,chinese) : undefined};
+    fallback:context && !mode ? statusFallback(evidence,context,chinese,lang) : undefined};
 }
 
-export function answerCustomerQuestion({question,evidence,authorize,context,mode}:Awaited<ReturnType<typeof customerEvidence>>) {
+export function answerCustomerQuestion({question,evidence,authorize,context,mode}:Awaited<ReturnType<typeof customerEvidence>>,lang?:Language) {
   return completeChat([
     {role:"system",content:
       executiveRole+" Answer the boss’s question in their language using only the supplied customer evidence. "+
@@ -149,7 +150,7 @@ export function answerCustomerQuestion({question,evidence,authorize,context,mode
       "Answer directly, citing relevant Hong Kong dates. Check the newest corrections before older statements. "+
       "Distinguish customer requests, staff proposals, confirmed decisions and open questions. A topic label is not proof. "+
       "Qualify uncertain transcripts and visual notes. Do not infer payment, agreement or deadlines. "+
-      "If evidence is missing or conflicting, explain the gap and give one useful next step. Never repeat credentials. Keep it brief."},
+      "If evidence is missing or conflicting, explain the gap and give one useful next step. Never repeat credentials. Keep it brief. "+languageInstruction(lang)},
     {role:"user",content:JSON.stringify({question,chatEvidenceHKT:evidence,
       ...(context && {now:new Date().toISOString(),coverage:context.coverage,
         otherEvidenceHKT:fitTextTokens(context.facts.join("\n"),Math.min(1500,Math.floor(config.agent.contextWindowTokens*0.06)))})})},

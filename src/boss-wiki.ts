@@ -1,3 +1,5 @@
+import {businessNote} from "./conversation/system-knowledge.ts";
+import {say,type Language} from "./language.ts";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
 import { excerpt, wikiContext, wikiTerms } from "./conversation/wiki.ts";
@@ -62,4 +64,29 @@ export async function readBossWiki(runId:string, sender:string, messages:string[
     return result.rowCount === 1;
   };
   return {context,versions,authorize};
+}
+
+export async function draftBusinessNote(runId:string,sender:string,input:string,lang:Language) {
+  const body=businessNote(input);
+  const declined=say(lang,"No note saved. Use a single, non-sensitive text instruction from an authorized account.",
+    "未保存笔记。请用授权账号发送一条不含敏感信息的文字指示。","未儲存筆記。請用授權帳號傳送一條不含敏感資料的文字指示。");
+  if(!body || body.length>2000 || redactSensitive(input)!==input ||
+    /[\r\n?？@]|\[.*REMOVED\]|password|passcode|login|密[碼码]|[驗验][證证][碼码]|[；;。].+|this time|今次|这次|這次/iu.test(body)) return declined;
+  const result=await pool.query(
+    `WITH owner AS (
+       SELECT r.conversation_id,t.id,(SELECT created_at FROM boss_numbers WHERE wa_id=k.wa_id) AS created_at
+       ${authorizedRun}
+       AND EXISTS (SELECT 1 FROM boss_numbers b WHERE b.wa_id=k.wa_id AND b.created_at<=t.created_at)
+       AND t.type='text' AND k.wa_id=$3 AND btrim(t.text_body)=$4
+     ), page AS (
+       INSERT INTO wiki_pages(conversation_id,granted_at,title)
+       SELECT conversation_id,created_at,'Company profile' FROM owner
+       ON CONFLICT (conversation_id,granted_at,lower(title)) DO UPDATE SET title=wiki_pages.title
+       RETURNING id
+     )
+     INSERT INTO wiki_versions(page_id,source_id,body,state,author)
+     SELECT page.id,owner.id,$5,'draft','boss' FROM page CROSS JOIN owner
+     ON CONFLICT DO NOTHING`,[runId,config.channels.agent?.phoneNumberId,sender,input,body]);
+  return result.rowCount ? say(lang,"Saved a company profile draft for review. It hasn’t been published.",
+    "已保存公司简介草稿，等待审核，尚未发布。","已儲存公司簡介草稿，等待審核，尚未發布。") : declined;
 }

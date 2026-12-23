@@ -1,3 +1,5 @@
+import {systemIntent,businessNote} from "./system-knowledge.ts";
+import {languageRequest,oneTurn} from "../language.ts";
 import { normalizeNumberAAlias } from "../number-a.ts";
 
 export function requirementsRequest(content: string | null) {
@@ -23,7 +25,7 @@ export function messageDay(text:string) {
 }
 
 export function customerRequest(content: string | null): CustomerRequest | undefined {
-  if (!content || content.length > 300) return;
+  if (!content || content.length > 300 || systemIntent(content) || languageRequest(content)) return;
   const raw = normalizeNumberAAlias(content.trim().replace(/[。！!？?.]+$/u,"").trim());
   const chinese = /\p{Script=Han}/u.test(raw);
   if (source.test(raw) && /^(?:信息|訊息|消息|資料|资料|messages?|info)?$/iu.test(raw.replace(source,""))) {
@@ -35,6 +37,7 @@ export function customerRequest(content: string | null): CustomerRequest | undef
   if (requirements) return {kind:"requirements",...requirements};
   if (otherService.test(text) || /[\r\n]/u.test(text)) return;
   const compact = text.replace(/\s+/gu,"");
+  if (/^(?:幫我|帮我)?(?:睇下|看看|查下)?(?:numbera|whatsapp)?(?:最近|近期)有咩客[呀啊呢]?$/iu.test(compact)) return {kind:"recent",chinese};
   if (/(?:最近|近期|最新|剛剛|刚刚)/u.test(compact) && /客[户戶人]/u.test(compact)
       && /(?:联[系络]|聯[繫絡]|接觸|接触|搵|找|對話|对话|聊天|訊息|消息|信息|名單|名单|資料|资料|客[戶户人][嗎吗呀啊呢]?$)/u.test(compact)
       && !/(?:提醒|安排|建立|新增|刪除|删除|發送|发送|記住|记住)/u.test(compact)) {
@@ -60,7 +63,8 @@ export function customerRequest(content: string | null): CustomerRequest | undef
 }
 
 export function privateRequest(content: string | null, boss = true) {
-  return /^\s*\/(?:archive|wiki)(?:\s|$)/iu.test(content ?? "") || Boolean(customerRequest(content)) || (boss && Boolean(customerQuestion(content)));
+  content=oneTurn(content)?.question ?? content;
+  return Boolean(businessNote(content) || systemIntent(content)) || /^\s*\/(?:archive|wiki)(?:\s|$)/iu.test(content ?? "") || Boolean(customerRequest(content)) || (boss && Boolean(customerQuestion(content)));
 }
 
 function overviewName(en:string,zh:string) {
@@ -78,7 +82,7 @@ function overviewName(en:string,zh:string) {
 }
 
 export function customerQuestion(content:string|null) {
-  if (!content || content.length>500 || /\bcustomer (?:service|support)\b/iu.test(content) || otherService.test(content) || /^\s*\//u.test(content)) return;
+  if (!content || systemIntent(content) || languageRequest(content) || content.length>500 || /\bcustomer (?:service|support)\b/iu.test(content) || otherService.test(content) || /^\s*\//u.test(content)) return;
   const text = normalizeNumberAAlias(content.trim());
   if (/\b(?:draft|remind|create|delete|remember|schedule|forget)\b|記住|记住|提醒|安排會議|安排会议|刪除|删除|草稿|發送|发送|发消息|發消息/iu.test(text)) return;
   if (/^(?:please )?(?:summari[sz]e|tell me about|explain|analyse|analyze) (?:this|these|the|my|our|your|what|how|why|whether|a|an)\b/iu.test(text) &&

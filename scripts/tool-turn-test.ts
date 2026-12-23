@@ -90,3 +90,14 @@ test("failed reads explain the lookup in the user's language without a write war
     assert.match(await fixture(failure).turn.execute([call("1", {}, "todo_list")], []) ?? "", /couldn't read.*to-do/);
   }
 });
+
+test("tool errors and confirmed changes use the resolved language",async()=>{
+  const turn=new ToolTurn({
+    language:"simplified",
+    definitions:["todo_add","todo_list"].map(name=>({function:{name,parameters}})),
+    async run(name) {return name==="todo_add" ? "Added open to-do #7: Meet Sam" : "Error: secret";}
+  },Date.now()+10000);
+  const reply=await turn.execute([call("1",{text:"Meet Sam"}),call("2",{},"todo_list")],[]);
+  assert.match(reply!,/未能读取待办事项.*\n已添加待办.*Meet Sam/);
+  assert.doesNotMatch(reply!,/secret/);
+});

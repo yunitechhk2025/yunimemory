@@ -1,3 +1,4 @@
+import {ruleLanguage,savedLanguage,isSimplified} from "./language.ts";
 import { pool } from "./db.ts";
 import { config } from "./config.ts";
 
@@ -28,7 +29,7 @@ export async function replyPreferences(run: Run, boss: boolean) {
     if (boss) {
       const rules = await db.query("SELECT rule FROM boss_rules WHERE boss_wa_id=$1 ORDER BY id", [run.waId]);
       for (const {rule} of rules.rows) {
-        const style = feedback(rule)?.style;
+        const style = ruleLanguage(rule) ?? feedback(rule)?.style;
         if (style) standing[styles[style][0]] = {active: style};
       }
     }
@@ -42,7 +43,9 @@ export async function replyPreferences(run: Run, boss: boolean) {
       [run.conversationId, run.afterId, run.triggerMessageId]);
     const input = rows.length === 1 && ["audio","text"].includes(rows[0].type)
       ? String(rows[0].content ?? "").trim() : "";
-    const zh = /\p{Script=Han}/u.test(input);
+    const lang=savedLanguage([], {...prefs,...standing},paused && !standing.language);
+    const zh = lang ? lang!=="english" : /\p{Script=Han}/u.test(input);
+    const simple=isSimplified(lang);
     const command = rows[0]?.type === "text" ? input.toLowerCase() : "";
     if (rows[0] && command === "/style reset") rows[0].reset = true;
     if (rows[0] && command === "/style off") rows[0].stop = true;
@@ -59,30 +62,33 @@ export async function replyPreferences(run: Run, boss: boolean) {
       const clearKey = keys.find(key => command === `/style reset ${key}`);
       if (clearKey) {
         delete prefs[clearKey];
-        reply = `Cleared your ${clearKey} preference.`;
+        reply = zh ? simple ? "已清除这项偏好。" : "已清除此項偏好。" : "Cleared your "+clearKey+" preference.";
       } else if (["/style reset","清除回覆偏好","清除回复偏好"].includes(command)) {
         for (const key of keys) delete prefs[key];
-        reply = zh ? "已清除回覆偏好。聊天記錄及老闆規則會保留。" : "Reply preferences cleared. Chat history and boss rules are unchanged.";
+        reply = simple ? "已清除回复偏好。聊天记录和长期规则会保留。" : zh ? "已清除回覆偏好。聊天記錄及老闆規則會保留。" : "Reply preferences cleared. Chat history and boss rules are unchanged.";
       } else if (["/style off","/style on","暫停學習","暂停学习","恢復學習","恢复学习"].includes(command)) {
         paused = ["/style off","暫停學習","暂停学习"].includes(command);
-        reply = paused ? (zh ? "已暫停學習及使用回覆偏好。" : "Reply preferences paused.") :
+        reply = simple ? (paused ? "已暂停学习和使用回复偏好。" : "已恢复学习和使用回复偏好。") : paused ? (zh ? "已暫停學習及使用回覆偏好。" : "Reply preferences paused.") :
           (zh ? "已恢復學習及使用回覆偏好。" : "Reply preferences enabled.");
       } else if (["/style","我的回覆偏好","我的回复偏好"].includes(command)) {
+        const labels={english:"英文",simplified:"简体中文",traditional:"繁体中文",mandarin:"普通话",cantonese:"广东话",
+          short:"简短",detailed:"详细",formal:"正式",casual:"轻松",urgent_first:"紧急事项优先",chronological:"按期限排列"};
+        const label=(key:keyof typeof styles)=>simple ? labels[key] : styles[key][zh ? 2 : 1];
         const items = keys.flatMap(key => {
           const rule = standing[key]?.active;
-          if (rule) return [styles[rule][zh ? 2 : 1] + (zh ? "（長期規則）" : " (standing rule)")];
+          if (rule) return [label(rule) + (simple ? "（长期规则）" : zh ? "（長期規則）" : " (standing rule)")];
           const entry = prefs[key];
           return [entry?.active, entry?.pending].flatMap((name,i) => name ?
-            [styles[name][zh ? 2 : 1] + (i ? (zh ? "（待確認）" : " (pending)") : "")] : []);
+            [label(name) + (i ? (simple ? "（待确认）" : zh ? "（待確認）" : " (pending)") : "")] : []);
         });
-        reply = (zh ? (paused ? "已暫停" : "已開啟") : (paused ? "Paused" : "Enabled")) +
+        reply = (simple ? (paused ? "已暂停" : "已开启") : zh ? (paused ? "已暫停" : "已開啟") : (paused ? "Paused" : "Enabled")) +
           " · " + (items.join(", ") || (zh ? "未有偏好" : "No preferences"));
       } else if (!paused && signal) {
         const { style, explicit } = signal;
         const [key, en, cn] = styles[style];
         if (explicit) {
           prefs[key] = { active: style };
-          reply = zh ? `已記住回覆偏好（${cn}）。輸入「我的回覆偏好」可查看。` :
+          reply = simple ? "已记住回复偏好。" : zh ? `已記住回覆偏好（${cn}）。輸入「我的回覆偏好」可查看。` :
             `Saved your reply preference (${en}). Send /style to review it.`;
         } else {
           inferredPreference(prefs, style);

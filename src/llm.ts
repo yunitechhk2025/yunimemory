@@ -1,3 +1,4 @@
+import type {Language} from "./language.ts";
 // Tries configured models in priority order. The env LLM_* model joins that order
 // via app_settings.llm_env_priority (default 1000, so it stays last until dragged).
 import { ToolTurn } from "./tool-turn.ts";
@@ -29,6 +30,7 @@ interface ToolCall {
 }
 
 export interface Tools {
+  language?:Language;
   definitions: object[];
   run: (name: string, args: Record<string, unknown>) => Promise<string>;
 }
@@ -159,6 +161,7 @@ export async function completeChat(
   const deadline = Date.now() + 120_000;
   let toolInvoked = false;
   const activeTools = tools ? {
+    language:tools.language,
     definitions: tools.definitions,
     run: (name: string, args: Record<string, unknown>) => {
       toolInvoked = true;

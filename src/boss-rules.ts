@@ -1,3 +1,4 @@
+import {languageRequest,ruleLanguage} from "./language.ts";
 import { privateRequest, outsideArchiveLookup } from "./conversation/requirements.ts";
 import { feedback } from "./feedback-styles.ts";
 import { pool } from "./db.ts";
@@ -29,6 +30,7 @@ function normalize(text: string): string {
 }
 
 function identify(text: string): Action | null {
+  if (languageRequest(text)?.save===false) return null;
   if (ruleWord.test(text) && listVerb.test(text)) return "list";
   if (/[?？]\s*$/u.test(text) || historicalQuestion.test(text) || temporary.test(text)) return null;
   if (forgetVerb.test(text) && ruleWord.test(text)) return "forget";
@@ -48,11 +50,12 @@ function validatedRule(text: string): string {
 }
 
 export async function loadBossRuleTurn(conversationId: string, afterId: string, triggerId: string): Promise<RuleTurn> {
-  const { rows } = await pool.query<{ message_id: string; type: string; content: string | null; awaiting_rule: boolean }>(
-    `SELECT message_id, type, content, EXISTS (
+  const { rows } = await pool.query<{ message_id: string; type: string; trusted:boolean; content: string | null; awaiting_rule: boolean }>(
+    `SELECT message_id, type, content,
+       EXISTS (SELECT 1 FROM messages m WHERE m.id=a.message_id AND m.source='webhook') AS trusted, EXISTS (
        SELECT 1 FROM agent_runs r
        WHERE r.conversation_id = $1 AND r.trigger_message_id = $2 AND r.status = 'replied'
-         AND r.output IN ('Which rule should I remember?', '你想我記住邊條規則？')
+         AND r.output IN ('Which rule should I remember?', '你想我記住邊條規則？','你希望我记住哪条规则？','你希望我記住哪條規則？')
          AND r.finished_at >= now() - interval '15 minutes'
      ) AS awaiting_rule FROM ai_messages a
      WHERE conversation_id = $1 AND direction = 'inbound' AND message_id <= $3
@@ -66,7 +69,7 @@ export async function loadBossRuleTurn(conversationId: string, afterId: string, 
     [conversationId, afterId, triggerId],
   );
   const content = (row: typeof rows[number]) =>
-    (row.type === "text" || row.type === "audio") && !privateRequest(row.content) ? row.content?.trim() ?? "" : "";
+    row.trusted && (row.type === "text" || row.type === "audio") && !privateRequest(row.content) ? row.content?.trim() ?? "" : "";
   const messages = rows.filter((row) => BigInt(row.message_id) > BigInt(afterId)).map(content);
   return { messages, preceding: rows[1] ? content(rows[1]) || null : null, awaitingRule: rows[0]?.awaiting_rule ?? false };
 }
@@ -76,6 +79,8 @@ export function explicitBossRule(turn: RuleTurn): { text: string | null; chinese
   if (!current || turn.messages.length > 2 || (turn.messages.length === 2 && !reference.test(current))) return null;
   if (separateTask.test(current)) return null;
   const chinese = /\p{Script=Han}/u.test(current);
+  const language=languageRequest(current);
+  if(language) return language.save ? {text:language.body,chinese} : null;
   if (turn.awaitingRule && !temporary.test(current) && !/[?？]\s*$/u.test(current)) {
     const clarified = forward.exec(current)?.[1] ?? (directive.test(current) ? current : null);
     if (clarified) return { text: clarified, chinese };
@@ -112,7 +117,11 @@ export async function saveBossRule(waId: string, input: string): Promise<string>
     const { rows } = await db.query<Rule>(
       "SELECT id, rule FROM boss_rules WHERE boss_wa_id = $1 ORDER BY id", [waId],
     );
-    if (!rows.some((row) => row.rule.toLowerCase() === rule.toLowerCase())) {
+    const prior=ruleLanguage(rule) ? rows.filter(row=>ruleLanguage(row.rule)) : [];
+    if (prior.length>1) throw new Error("Multiple language rules need clarification.");
+    if (prior.length===1) {
+      await db.query("UPDATE boss_rules SET rule=$3 WHERE boss_wa_id=$1 AND id=$2",[waId,prior[0].id,rule]);
+    } else if (!rows.some((row) => row.rule.toLowerCase() === rule.toLowerCase())) {
       if (rows.length >= RULE_LIMIT) throw new Error("The saved rule list is full. Remove a rule before adding another.");
       await db.query("INSERT INTO boss_rules (boss_wa_id, rule) VALUES ($1, $2)", [waId, rule]);
     }

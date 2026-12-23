@@ -436,6 +436,16 @@ try {
   const counts = async () => (await pool.query(`SELECT (SELECT count(*) FROM messages) AS messages,
     (SELECT count(*) FROM agent_runs) AS runs, (SELECT count(*) FROM conversations) AS conversations`)).rows[0];
   const originalCounts = await counts();
+  const note=await askConsole("Remember that our company offers translation services.");
+  assert.match(note.reply,/read-only.*No business note was saved/);
+  assert.equal(note.private,true);
+  for(const query of ["你唔知number A係邊個？ Number A就係我哋嘅 WhatsApp Business。","Number A 是我们的客服号","Who is Number A?","號碼 A 是誰？"]) {
+    const system=await askConsole(query);
+    assert.equal(system.private,true);
+    assert.equal(system.focus,undefined);
+    assert.match(system.reply,/WhatsApp Business/);
+    assert.doesNotMatch(system.reply,/Morgan|完整姓名|Number [AB]|full saved name/iu);
+  }
   const simulated = await askConsole("morgan发了什么消息给我");
   assert.equal(simulated.private,true);
   assert.equal(simulated.reply,direct.text);
