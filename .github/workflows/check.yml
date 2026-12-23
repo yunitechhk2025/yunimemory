@@ -20,6 +20,11 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Install and verify the audio converter
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -nostdin -v error -f lavfi -i anullsrc=r=24000:cl=mono -t 0.1 -c:a libopus -f ogg pipe:1 > /dev/null
       - run: npm ci
       - run: npm run check
       - uses: actions/upload-artifact@v4
