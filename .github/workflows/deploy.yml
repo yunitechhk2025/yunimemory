@@ -38,7 +38,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    uses: ./.github/workflows/check.yml
+    permissions:
+      contents: read
   deploy:
+    needs: verify
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 30
@@ -99,6 +104,7 @@ jobs:
             cd "$DEPLOY_PATH"
             git remote set-url origin "$REPO_URL"
             git fetch --prune origin main
+            test "$(git rev-parse origin/main)" = "${{ github.sha }}" || { echo "Main changed since verification"; exit 1; }
             git checkout main
             git reset --hard origin/main
 

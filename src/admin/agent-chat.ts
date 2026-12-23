@@ -1,3 +1,4 @@
+import {activityFollowUp} from "../conversation/activity.ts";
 import {systemIntent,explainSystem,businessNote} from "../conversation/system-knowledge.ts";
 import {writtenLanguage,oneTurn,say} from "../language.ts";
 import { executivePrompt } from "../executive.ts";
@@ -44,7 +45,7 @@ function buildPrompt(body: unknown): ChatMessage[] | null {
   let remaining = Math.floor(config.agent.contextWindowTokens * 0.85) - estimatePromptTokens([system,current]);
   if (remaining < 0) return null;
   for (const turn of history.slice().reverse()) {
-    if (privateRequest(turn.text) || followUp(turn.text) || /^.{0,64} …\d{4} · HKT\n/u.test(turn.reply)) continue;
+    if (privateRequest(turn.text) || followUp(turn.text) || /^WhatsApp · (?:\d{4}-|All synced chats|全部已同步)/u.test(turn.reply) || /^.{0,64} …\d{4} · HKT\n/u.test(turn.reply)) continue;
     const user: ChatMessage = {role:"user", content:redactSensitive(turn.text)};
     const assistant: ChatMessage = {role:"assistant", content:redactSensitive(turn.reply)};
     remaining -= estimateMessageTokens(user) + estimateMessageTokens(assistant);
@@ -79,7 +80,7 @@ agentChat.post("/", (req,res,next) => {
     }
     const follow=followUp(text);
     const resume=follow && (req.body.focus || follow==="messages");
-    const request = customerRequest(text);
+    const request = customerRequest(text) ?? (focus && "kind" in focus ? activityFollowUp(text,focus) : undefined);
     const open = request ? undefined : customerQuestion(text);
     const name=!follow && !request && !open && config.linked && config.agent.humanHistoryLimit>0 ? standaloneName(text) : undefined;
     const standalone=name ? await lookupStandalone(consoleReader,name,focus,lang) : undefined;
@@ -101,7 +102,7 @@ agentChat.post("/", (req,res,next) => {
         }
         if (!await lookup.analysis.authorize()) throw new Error("Customer access changed");
       }
-      const context=typeof lookup!=="string" && (lookup.customer ?? lookup.clarification);
+      const context=typeof lookup!=="string" && (lookup.customer ?? lookup.clarification ?? lookup.activity);
       const next=context ? startFocus(context) : undefined;
       res.json({text:original,focus:next,reply:redactSensitive(plainWhatsApp(reply)).slice(0,maxLength),private:true});
       return;

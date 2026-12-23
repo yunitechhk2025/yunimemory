@@ -60,7 +60,7 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
        FROM saved WHERE agent_runs.id = $1`,
       [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(privateReply ? {} : sent.request), wiki ? "wiki-api" : archive ? "archive-api" : run.delivery_source],
     );
-    const focus=archive?.customer ?? archive?.clarification;
+    const focus=archive?.customer ?? archive?.clarification ?? archive?.activity;
     if (archive && focus) rememberDelivered(run.conversation_id,run.delivery_recipient,archive.grant,run.trigger_message_id,sent.waMessageId,focus);
   } catch {
     await pool.query(

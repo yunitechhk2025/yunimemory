@@ -261,6 +261,11 @@ try {
   const lastMessage=await follow("佢最後一條訊息係咩？",switched.focus);
   assert.match(lastMessage.reply,/MA_MARKER/);
   assert.doesNotMatch(lastMessage.reply,/YU_MARKER|OLD_REQUEST|STAFF_PROPOSAL/);
+  const afterActivity=await (await post("agent-chat",{text:"Help me prepare for a presentation",history:[
+    {text:"What about yesterday?",reply:"WhatsApp · 2024-03-05 HKT\nPRIVATE_ACTIVITY_MARKER"}]})).json();
+  assert.equal(afterActivity.private,undefined);
+  assert.doesNotMatch(prompts.at(-1)!,/PRIVATE_ACTIVITY_MARKER/);
+  assert.match(prompts.at(-1)!,/Never substitute a Drive search/);
   const general=await (await post("agent-chat",{text:"Give me a writing exercise",history:[
     {text:"robin ma",reply:lastMessage.reply},{text:"My topic",reply:"ORDINARY_HISTORY"}]})).json();
   assert.equal(general.private,undefined);

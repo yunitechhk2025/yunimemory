@@ -66,3 +66,15 @@ test("only visible chat pages hold a live connection",()=>{
   assert.equal(live,0);
   assert.match(html,/state\.view = wikiPage[^;]+;\s*updateChatStream\(\)/);
 });
+
+test("private replies are clearly labelled in the chat list and thread",()=>{
+  const html=readFileSync(new URL("../src/admin.html",import.meta.url),"utf8");
+  const source=html.slice(html.indexOf("function displayedMessage("),html.indexOf("const pageSize ="));
+  const {displayedMessage,chatPreview}=runInNewContext(source+"\n({displayedMessage,chatPreview})");
+  const marker="[Number A private lookup]";
+  const reply=displayedMessage(marker,"outbound");
+  assert.match(reply,/Reply hidden from chat history/);
+  assert.equal(chatPreview({last_content:marker,last_direction:"outbound"}),reply);
+  assert.equal(displayedMessage(marker,"inbound"),marker);
+  assert.ok(html.includes("displayedMessage(m.content,m.direction)"));
+});

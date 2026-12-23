@@ -1,0 +1,54 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {customerRequest,privateRequest} from "../src/conversation/requirements.ts";
+import {activityScenarios} from "./activity-scenarios.ts";
+
+test("counts, typo and spoken activity questions use the private archive",()=>{
+  for(const text of ["how many custom do i have","How many customers do we have?","How many clients do I have on WhatsApp?",
+      "我有幾多個客？","一共有多少客户？","我今天 WhatsApp 跟谁沟通？","我今日WhatsApp同邊個傾過？",
+      "今天我主动联系了谁？","今日邊個 WhatsApp 我？","今个月有几个新客户？","Which customers haven't received a reply?"]) {
+    assert.equal(customerRequest(text)?.kind,"activity",text);
+    assert.ok(privateRequest(text),text);
+  }
+});
+
+test("generated activity requests distinguish speaker, period and filter",()=>{
+  const seen=new Set<string>();
+  for(const {text,filter} of activityScenarios()){
+    const req=customerRequest(text);
+    assert.ok(req?.kind==="activity" && req.filter===filter,text);
+    assert.ok(!seen.has(text),text);
+    seen.add(text);
+  }
+  assert.ok(seen.size>=2000);
+});
+
+test("activity questions cannot swallow other sources, names or instructions",()=>{
+  for(const text of ["how many custom orders do I have","How many customers in Google Drive?",
+    "Who did I meet today?","Who called me today?","Who did I email today?","What did Alex say today?",
+    "Who messaged me on Slack today?", "Text all customers today","我今天和谁开会？","我今天和小明沟通了什么？",
+    "今天有多少订单？","昨天谁给我发邮件？","我有几个客户需要退款？","my customer Alex","今天没有收到客户回复"]) {
+    assert.notEqual(customerRequest(text)?.kind,"activity",text);
+  }
+});
+
+test("period boundaries and alternative wording",()=>{
+  for(const text of ["How many active customers in the last 30 days?","Who have I talked to today?",
+    "Who sent a message to us yesterday?", "今天谁给我发了消息？","How many customers did we contact today?"]) {
+    assert.equal(customerRequest(text)?.kind,"activity",text);
+  }
+});
+
+test("follow-ups preserve language and clarify equally sized groups",async()=>{
+  const {activityFollowUp}=await import("../src/conversation/activity.ts");
+  const req=customerRequest("我今天 WhatsApp 跟谁沟通？");
+  assert.ok(req?.kind==="activity");
+  const yesterday=activityFollowUp("那昨天呢？",req);
+  assert.equal(yesterday?.language,"simplified");
+  const prior={...req,total:3,both:2,waiting:2};
+  assert.equal(activityFollowUp("哪两个？",prior)?.ambiguous,true);
+  assert.equal(activityFollowUp("which two?",prior)?.ambiguous,true);
+  assert.equal(activityFollowUp("哪兩個？",{...prior,waiting:1})?.filter,"both");
+  assert.equal(activityFollowUp("哪些未回复？",prior)?.filter,"waiting");
+  assert.equal(activityFollowUp("What about yesterday?",req)?.language,"english");
+});

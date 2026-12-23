@@ -650,9 +650,13 @@ function customerDetails(row) {
 }
 const contactName = (row) => row.profile_name || (row.wa_id ? "+" + row.wa_id : "Unknown");
 
+function displayedMessage(content,direction) {
+  return direction==="outbound" && content==="[Number A private lookup]"
+    ? "Private customer lookup · Reply hidden from chat history" : content;
+}
 function chatPreview(c) {
   const label = {image:"📷 Photo",audio:"🎙 Voice message",video:"Video",document:"Document",sticker:"Sticker"}[c.last_type];
-  if (typeof label !== "string") return c.last_content || (c.last_type ? "[" + c.last_type + "]" : "");
+  if (typeof label !== "string") return displayedMessage(c.last_content,c.last_direction) || (c.last_type ? "[" + c.last_type + "]" : "");
   const caption = (c.last_content || "").replace(/\[(Picture|Voice note) unavailable\]$/, "").replace("[Voice transcript]", "").trim();
   return caption ? label + " · " + caption : label;
 }
@@ -850,7 +854,7 @@ async function loadMessages(scrollToEnd) {
       el("div", { class: "bubble" },
         who ? el("div", { class: "who" }, who) : null,
         renderMedia(m, staff),
-        m.content ? el("div", {}, m.content) : null,
+        m.content ? el("div", {}, displayedMessage(m.content,m.direction)) : null,
         m.content_source === "transcript" ? el("div", { class: "transcript" }, "🎙 transcript" + (m.transcript_language ? " (" + m.transcript_language + ")" : "")) : null,
         el("div", { class: "meta", title: fmtFull(m.sent_at) },
           fmtTime(m.sent_at),

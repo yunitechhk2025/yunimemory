@@ -1,3 +1,4 @@
+import type {Activity} from "./activity.ts";
 import { randomUUID } from "node:crypto";
 
 export type CustomerRef = { phone:string; label:string };
@@ -8,7 +9,7 @@ export type Clarification = {
   chinese:boolean;
   whatsAppOnly:boolean;
 };
-export type CustomerFocus = CustomerRef | Clarification;
+export type CustomerFocus = CustomerRef | Clarification | Activity;
 type Focus = { customer:CustomerFocus; expires:number };
 const lifetime=15*60_000;
 const tabs = new Map<string,Focus>();

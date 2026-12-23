@@ -505,6 +505,12 @@ try {
     await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid='88776655@lid'",[numberASession]);
   }
   assert.match(clarificationText(await askVoice("What did Morg send me?")),/full saved name/);
+  for(const question of ["我今天 WhatsApp 跟谁沟通？","how many custom do i have"]) {
+    const spoken=await askVoice(question);
+    assert.ok(spoken && typeof spoken==="object" && spoken.activity);
+    assert.equal(spoken.text,(await askConsole(question)).reply);
+    assert.doesNotMatch(spoken.text,/legacy-private|STAFF_ONLY|Google Drive/);
+  }
   const recent = await askVoice("可以知道我最近联系的客户的信息吗");
   assert.ok(recent && typeof recent==="object" && recent.grant);
   assert.match(recent.text,/團隊最近聯絡的客戶[\s\S]+Morgan/);

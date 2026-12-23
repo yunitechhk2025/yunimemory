@@ -4,6 +4,8 @@ Yuni Memory records WhatsApp conversations and runs Yuni's customer and boss ass
 
 ## Start here
 
+- After each revision, add representative QA cases for the change and run `npm run check` in the implementation checkout. Regenerate the fictional customer dataset in `data/qa/`, verify both the admin preview and the authorized boss path, and keep real customer details out of the export. Use read-only aggregate comparisons for authorized local data checks.
+
 - After every revision, refresh the local Yuni Memory app before reporting completion. Identify the checkout serving the app, reload or restart it as needed using its existing local configuration, and verify that the updated page or endpoint works. Preserve local data and linked sessions. Report any refresh or verification failure.
 - See the [LLM Wiki](llm-wiki.md) for the task-to-code graph, channel definitions, and verification map.
 

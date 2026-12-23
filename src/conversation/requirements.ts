@@ -1,3 +1,4 @@
+import {activityRequest,type Activity} from "./activity.ts";
 import {systemIntent,businessNote} from "./system-knowledge.ts";
 import {languageRequest,oneTurn} from "../language.ts";
 import { normalizeNumberAAlias } from "../number-a.ts";
@@ -27,6 +28,7 @@ export function requirementsRequest(content: string | null) {
 }
 
 type CustomerRequest =
+  | Activity
   | { kind:"source" | "recent"; chinese:boolean; direction?:"inbound"|"outbound" }
   | { kind:"messages" | "chat" | "requirements"; target:string; chinese:boolean; latestOnly?:boolean; day?: "today"|"yesterday" };
 
@@ -46,6 +48,8 @@ export function customerRequest(content: string | null): CustomerRequest | undef
   if (!content || content.length > 300 || systemIntent(content) || languageRequest(content)) return;
   const raw = normalizeNumberAAlias(content.trim().replace(/[。！!？?.]+$/u,"").trim());
   const chinese = /\p{Script=Han}/u.test(raw);
+  const activity=activityRequest(raw);
+  if(activity) return activity;
   if (source.test(raw) && /^(?:信息|訊息|消息|資料|资料|messages?|info)?$/iu.test(raw.replace(source,""))) {
     return {kind:"source",chinese};
   }
