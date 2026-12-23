@@ -1,3 +1,4 @@
+import { activeRevision } from "../customer/store.ts";
 import { currentWikiVersions } from "../boss-wiki.ts";
 import type { ArchiveResult } from "./archive.ts";
 import { config } from "../config.ts";
@@ -28,11 +29,12 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
        AND (($5::bigint[] IS NULL AND r.boss_wiki_versions IS NULL) OR
          (r.delivery_source='boss-api' AND r.boss_wiki_versions=$5 AND m.source='webhook'
            AND m.type IN ('text','audio') AND $5 <@ ${currentWikiVersions}))
+       AND ($6::uuid IS NULL OR (m.source='webhook' AND m.type IN ('text','audio') AND $6 IN (${activeRevision})))
        AND (($3::uuid IS NULL AND r.archive_grant IS NULL) OR
          (r.delivery_source='boss-api' AND r.archive_grant=$3 AND EXISTS (
            SELECT 1 FROM boss_numbers b WHERE b.wa_id=c.wa_id AND b.archive_grant=$3)))
      RETURNING r.conversation_id, r.output, r.delivery_source, r.delivery_recipient`,
-    [id, channel.phoneNumberId, archive?.grant ?? null, allowed, wiki?.versions ?? null],
+    [id, channel.phoneNumberId, archive?.grant ?? null, allowed, wiki?.versions ?? null,archive?.analysis?.context?.revision ?? null],
   );
   if (!run) {
     await pool.query(

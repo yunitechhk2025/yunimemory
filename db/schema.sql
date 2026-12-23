@@ -580,3 +580,42 @@ CREATE UNIQUE INDEX IF NOT EXISTS wiki_origin_idx ON wiki_versions(source_id) WH
 CREATE INDEX IF NOT EXISTS wiki_source_idx ON wiki_versions(source_id);
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS boss_wiki_versions bigint[];
 ALTER TABLE conversation_summaries ADD COLUMN IF NOT EXISTS wiki_filtered boolean NOT NULL DEFAULT false;
+
+ALTER TABLE google_account ADD COLUMN IF NOT EXISTS generation uuid NOT NULL DEFAULT gen_random_uuid();
+CREATE UNIQUE INDEX IF NOT EXISTS google_account_generation ON google_account(generation);
+
+CREATE TABLE IF NOT EXISTS customer_google (
+  chat_id bigint PRIMARY KEY REFERENCES linked_chats(id) ON DELETE CASCADE,
+  phone text NOT NULL CHECK (phone ~ '^[1-9][0-9]{5,14}$'),
+  generation uuid NOT NULL REFERENCES google_account(generation) ON DELETE CASCADE,
+  email text NOT NULL UNIQUE CHECK (email=lower(email) AND length(email) BETWEEN 5 AND 254),
+  link_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  linked_at timestamptz NOT NULL DEFAULT now(),
+  revision uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  snapshot jsonb NOT NULL DEFAULT '{}',
+  checked_at timestamptz,
+  due_at timestamptz NOT NULL DEFAULT now(),
+  lease uuid,
+  lease_until timestamptz
+);
+CREATE INDEX IF NOT EXISTS customer_google_due ON customer_google(due_at);
+
+CREATE OR REPLACE FUNCTION rotate_customer_account() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF (OLD.client_id,OLD.client_secret,OLD.refresh_token,OLD.email,OLD.connected_at)
+    IS DISTINCT FROM (NEW.client_id,NEW.client_secret,NEW.refresh_token,NEW.email,NEW.connected_at) THEN
+    DELETE FROM customer_google WHERE generation=OLD.generation;
+    NEW.generation := gen_random_uuid();
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER customer_account_changed BEFORE UPDATE ON google_account
+  FOR EACH ROW EXECUTE FUNCTION rotate_customer_account();
+
+CREATE OR REPLACE VIEW customer_directory AS
+  SELECT c.id AS chat_id, c.session_id, s.phone AS business_phone, c.phone_digits AS phone,
+         c.saved_name, c.verified_name, c.notify_name
+  FROM linked_chats c JOIN linked_sessions s ON s.id=c.session_id
+  WHERE NOT c.is_group AND c.phone_digits ~ '^[1-9][0-9]{5,14}$'
+    AND c.jid=c.phone_digits || '@s.whatsapp.net'
+    AND EXISTS (SELECT 1 FROM linked_messages m WHERE m.session_id=c.session_id AND m.chat_jid=c.jid);

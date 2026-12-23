@@ -1,3 +1,4 @@
+import { scheduleCustomerSync } from "./customer/store.ts";
 import { readNextWikiPhoto, transcribeNumberA } from "./number-a-media.ts";
 // Background loop: normalize new webhook events (agent-number messages are
 // acked as soon as they are stored), keep the typing indicator up, handle
@@ -199,6 +200,7 @@ export async function runWorker(): Promise<never> {
       await ingestPendingEvents();
       await keepPendingAgentTyping();
       void prepareMedia();
+      scheduleCustomerSync();
       await replyToAgentConversations(kick);
       scheduleFeedback();
       await sendDueBriefs();

@@ -66,18 +66,27 @@ export function customerQuestion(content:string|null) {
       && /number\s*a(?![a-z])|whatsapp|a號碼|a号码/iu.test(text)) return;
   const query = text.replace(source,"").replace(/[。！!？?.]+$/u,"").trim();
   const zh = query.replace(/^(?:請問|请问|請|请|麻煩|麻烦)?\s*(?:幫我|帮我|我想知道)?\s*(?:查一下|看一下|睇下|看看|查看|查下|總結|总结|分析|介紹|介绍|關於|关于)?\s*(?:一下|下)?\s*(?:客戶|客户|客人)?\s*/u,"");
-  const subject =
+  const en=query.replace(/\s+(?:on|from|in) (?:whatsapp|number\s*a)$/iu,"").replace(/^(?:please |can you |could you )?(?:check |show me |tell me |give me )?(?:what(?:['’]s| is) )?(?:(?:the|an) )?/iu,"");
+  const status =
+    /^(?:(?:current|latest) )?(?:status|progress|updates|any updates|latest|news|update(?= (?:on|for|of|with) ))(?: (?:update|report))?(?: (?:on|for|of|with)|:)?\s+(?:customer |client )?(.{1,80})$/iu.exec(en)
+    ?? /^(?:customer |client )?(.{1,80}?)(?:['’]s)?\s+(?:(?:latest|current|follow[- ]up) )?(?:status|progress|update|updates|status update)$/iu.exec(en)
+    ?? /^how(?:['’]s| is) (.{1,80}?) (?:doing|going|progressing)$/iu.exec(en)
+    ?? /^(?:where (?:are we|do we stand) with) (?:customer |client )?(.{1,80})$/iu.exec(en)
+    ?? /^(.{1,80}?)\s*(?:的|嘅)?\s*(?:最新|最近|目前|而家|现在|現在)?\s*(?:跟[進进])?\s*(?:狀態|状态|情況|情况|近況|近况|[進进][展度]|最新消息|最近點|最近怎么样|最近怎樣|而家點)(?:怎麼樣|怎么样|如何|點樣|點|如何了)?(?:了|呀|啊|呢|嗎|吗)?$/u.exec(zh);
+  if (status && /\b(?:after|before|about|conversation|case|system|server|order|ticket|payment|weather|project|flight|service|delivery|invoice|shipping|application|account|task|sync|subscription|booking|connection)\b/iu.test(status[1]) && !explicit) return;
+  if (status && /^(?:(?:my|your|our|the|send|check|show|what|how|why|when)\b|(?:request|job|health|customer|client)$|我[的嘅]|訂單|订单|付款|系統|系统)/iu.test(status[1])) return;
+  const subject = status ??
     /^(.{1,80}?)\s*(?:的|嘅)?\s*(?:預算|预算|報價|报价|價錢|价格|付款|訂單|订单|交貨|交货|跟進|跟进|進度|进度|要求|需求|資料|资料|情況|情况|需要|想要|想買|想买|想做|有沒|有没|有冇|幾時|什么时候|什麼時候|幾多|幾錢|最近|之前|上次|說過|说过|講過|確認|确认|回覆|回复|同意|決定|决定|有咩|有什麼|有什么|係邊個|是谁|是誰)/u.exec(zh)
     ?? /^(?:what(?:'s| is| was| are| were)? |how much (?:is |was )?|tell me about |summari[zs]e |show me )?(?:the )?(?:customer |client )?(.{1,80}?)['’]s (?:budget|needs?|orders?|quote|price|status|details|payment|delivery|requests?|history|requirements?|concerns?|deadline|latest|next steps?)/iu.exec(query)
     ?? /^(?:(?:what|when|how|how much|which \w+) )?(?:did|does|has|is|was|will|would|can) (?:customer |client )?(.{1,80}?) (?:agree|need|want|ask|request|say|tell|decide|confirm|pay|paid|reply|respond|order|book|change|cancel|accept|expect|mention|looking|interested|waiting|discuss|approve|send|sent|complain)\w*\b/iu.exec(query)
     ?? /^(?:tell me about|summari[zs]e|what do we know about|how (?:do|should) (?:i|we) follow up with|what did (?:we|i) (?:offer|promise|quote|tell)|what did (?:we|i) discuss with) (?:customer |client )?(.{1,80})$/iu.exec(query)
     ?? /^(?:客戶|客户|客人|customer |client )\s*(.{1,80})$/iu.exec(query);
-  const target = subject?.[1].trim();
+  const target = subject?.[1].trim().replace(/^["“「『](.+)["”」』]$/u,"$1").trim();
   if (target && /^(?:你|我|佢|她|他|我們|我们|我哋|你們|你们|my|your|our|the|i|us|you|he|she|it|we|they|this|that|your staff)$/iu.test(target)) return;
   if (!target && !explicit) return;
   const phones = text.match(/\+[1-9](?:[ -]?[0-9]){5,14}/gu);
   const conflict = phones && (phones.length!==1 || phones[0]!==target);
-  return {text,target:conflict ? undefined : target,chinese:/\p{Script=Han}/u.test(text)};
+  return {text,status:Boolean(status),whatsAppOnly:source.test(text) || /\s+(?:on|from|in) (?:whatsapp|number\s*a)$/iu.test(text),target:conflict ? undefined : target,chinese:/\p{Script=Han}/u.test(text)};
 }
 
 export const outsideArchiveLookup = `NOT EXISTS (

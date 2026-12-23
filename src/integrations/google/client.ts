@@ -15,6 +15,7 @@ export const DRIVE = "https://www.googleapis.com/drive/v3";
 const TIMEOUT_MS = 30_000;
 
 interface Account {
+  generation: string;
   client_id: string;
   client_secret: string;
   refresh_token: string | null;
@@ -24,7 +25,7 @@ interface Account {
 
 async function account(): Promise<Account | undefined> {
   const { rows } = await pool.query(
-    "SELECT client_id, client_secret, refresh_token, email, connected_at FROM google_account WHERE id = 1",
+    "SELECT generation, client_id, client_secret, refresh_token, email, connected_at FROM google_account WHERE id = 1",
   );
   return rows[0];
 }
@@ -102,20 +103,30 @@ export async function finishGoogleAuth(code: string, redirectUri: string): Promi
   if (!token.refresh_token) {
     throw new Error("Google did not return a refresh token. Remove this app's access at myaccount.google.com/permissions and connect again.");
   }
-  cachedToken = { value: token.access_token, expiresAt: Date.now() + (token.expires_in - 60) * 1000 };
-  const about = (await google(`${DRIVE}/about?fields=user(emailAddress)`)) as { user?: { emailAddress?: string } };
+  const profile = await fetch(`${DRIVE}/about?fields=user(emailAddress)`, {
+    headers: { Authorization: "Bearer " + token.access_token }, signal: AbortSignal.timeout(TIMEOUT_MS), redirect:"error",
+  });
+  if (!profile.ok) throw new Error("Could not verify the Google account.");
+  const about = await profile.json() as { user?: { emailAddress?: string } };
   const email = about.user?.emailAddress ?? null;
-  await pool.query(
-    "UPDATE google_account SET refresh_token = $1, email = $2, connected_at = now(), updated_at = now() WHERE id = 1",
-    [token.refresh_token, email],
+  const result = await pool.query(
+    "UPDATE google_account SET refresh_token = $1, email = $2, connected_at = now(), updated_at = now() WHERE id = 1 AND generation=$3 RETURNING generation",
+    [token.refresh_token, email,row.generation],
   );
+  if (!result.rowCount) throw new Error("Google connection changed. Please connect again.");
+  cachedToken = { generation:result.rows[0].generation, value: token.access_token, expiresAt: Date.now() + (token.expires_in - 60) * 1000 };
   return email ?? "";
 }
 
 export async function disconnectGoogle(): Promise<void> {
   const row = await account();
   cachedToken = null;
-  if (row?.refresh_token) {
+  if (!row) return;
+  const removed = await pool.query(
+    "UPDATE google_account SET refresh_token = NULL, email = NULL, connected_at = NULL, updated_at = now() WHERE id = 1 AND generation=$1",
+    [row.generation],
+  );
+  if (removed.rowCount && row.refresh_token) {
     await fetch("https://oauth2.googleapis.com/revoke", {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -123,16 +134,13 @@ export async function disconnectGoogle(): Promise<void> {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     }).catch((err) => console.error("Google token revoke failed:", err));
   }
-  await pool.query(
-    "UPDATE google_account SET refresh_token = NULL, email = NULL, connected_at = NULL, updated_at = now() WHERE id = 1",
-  );
 }
 
 export async function googleConnected(): Promise<boolean> {
   return Boolean((await account())?.refresh_token);
 }
 
-let cachedToken: { value: string; expiresAt: number } | null = null;
+let cachedToken: { generation:string; value: string; expiresAt: number } | null = null;
 
 async function tokenRequest(body: Record<string, string>): Promise<{
   access_token: string;
@@ -150,17 +158,19 @@ async function tokenRequest(body: Record<string, string>): Promise<{
   return JSON.parse(text);
 }
 
-async function accessToken(): Promise<string> {
-  if (cachedToken && cachedToken.expiresAt > Date.now()) return cachedToken.value;
+async function accessToken(generation?:string): Promise<string> {
   const row = await account();
   if (!row?.refresh_token) throw new Error("Google is not connected. Connect it in /admin.");
+  if (generation && generation!==row.generation) throw new Error("Google account changed");
+  if (cachedToken?.generation===row.generation && cachedToken.expiresAt > Date.now()) return cachedToken.value;
   const token = await tokenRequest({
     client_id: row.client_id,
     client_secret: row.client_secret,
     refresh_token: row.refresh_token,
     grant_type: "refresh_token",
   });
-  cachedToken = { value: token.access_token, expiresAt: Date.now() + (token.expires_in - 60) * 1000 };
+  if ((await account())?.generation!==row.generation) throw new Error("Google account changed");
+  cachedToken = { generation:row.generation, value: token.access_token, expiresAt: Date.now() + (token.expires_in - 60) * 1000 };
   return token.access_token;
 }
 
@@ -188,4 +198,17 @@ export function googleErrorMessage(err: unknown): string {
     return "That Google API is not enabled. In Google Cloud enable the Google Calendar API and the Gmail API, then try again.";
   }
   return message;
+}
+
+export async function customerGoogleReader(generation:string, current:()=>Promise<boolean>) {
+  const bearer = await accessToken(generation);
+  return async function read<T>(endpoint:string, query:Record<string,string>):Promise<T> {
+    if (!/^https:\/\/(?:gmail\.googleapis\.com\/gmail\/v1\/users\/me\/messages(?:\/[\w-]+)?|www\.googleapis\.com\/(?:drive\/v3\/files|calendar\/v3\/calendars\/primary\/events))$/u.test(endpoint)
+        || !await current()) throw new Error("Customer source unavailable");
+    const res = await fetch(endpoint+"?"+new URLSearchParams(query), {
+      headers:{Authorization:"Bearer "+bearer},redirect:"error",signal:AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new Error("Customer source unavailable");
+    return await res.json() as T;
+  };
 }

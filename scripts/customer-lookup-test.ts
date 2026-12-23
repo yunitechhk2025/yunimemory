@@ -1,3 +1,4 @@
+import { statusHistory,statusFallback } from "../src/customer/history.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { customerQuestion, customerRequest, privateRequest } from "../src/conversation/requirements.ts";
@@ -31,4 +32,33 @@ test("select the whole subject and reject conflicting identifiers", () => {
   assert.ok(privateRequest("What is customer UnknownCanary’s budget?"));
   assert.deepEqual(customerRequest("最近有哪些客户联系了我？"),{kind:"recent",chinese:true,direction:"inbound"});
   assert.deepEqual(customerRequest("可以知道我最近联系的客户的信息吗"),{kind:"recent",chinese:true,direction:"outbound"});
+});
+
+test("status questions select one customer and stay private",()=>{
+  for (const input of ["Morgan status","“Morgan” status","What's Morgan’s current status?",
+    "status of Morgan","Give me an update on Morgan","What is the status of Morgan?", "How is Morgan doing?", "Any updates on Morgan?",
+    "Morgan 最新狀態", "Morgan的进展怎么样？","Morgan 最近點呀？","幫我睇下 Morgan 跟進情況"]) {
+    const q=customerQuestion(input);
+    assert.ok(q && "status" in q && q.status,input);
+    assert.equal(q.target,"Morgan",input);
+    assert.equal(privateRequest(input),true);
+  }
+  for (const input of ["Ordinary conversation after case status","What is my order status?", "Google Drive status","Update my calendar", "send Morgan a status update","What is the payment status?"]) {
+    assert.equal(customerQuestion(input),undefined,input);
+  }
+});
+
+
+test("status prioritizes the most recent readable exchange over older sales keywords and media placeholders",()=>{
+  const rows=[
+    {id:"5",time:"2026-12-20 13:00",speaker:"Customer",text:"[LOGIN DETAILS HIDDEN]",topic:0},
+    {id:"2",time:"2026-10-07 11:00",speaker:"Customer",text:"Old budget",topic:2},
+    {id:"3",time:"2026-12-20 10:10",speaker:"Staff",text:"We will update the quote",topic:1},
+    {id:"4",time:"2026-12-20 10:30",speaker:"Customer",text:"Revised scope",topic:0},
+    {id:"6",time:"2026-12-20 14:00",speaker:"Customer",text:"[image · no readable content]",topic:6},
+  ];
+  assert.deepEqual(statusHistory(rows).map(r=>r.id),["4","3","2"]);
+  const summary=statusFallback("[2026-12-20 10:30 · Customer · Recent activity] Revised scope\n[Text shortened]\n[2026-12-20 10:10 · Staff · Recent activity] Update", {facts:[],coverage:"WhatsApp"},false);
+  assert.match(summary,/Revised scope/);
+  assert.doesNotMatch(summary,/Text shortened/);
 });

@@ -49,6 +49,7 @@ export async function archiveCommand(runId: string, run: {
   const request = questions[0] ?? source;
   const fragment = source && rows.length===2 ? rows[parsed[0]===source ? 1 : 0].content : null;
   const open = questions.length ? undefined : customerQuestion(source ? fragment : single ?? null);
+  if (open && source) open.whatsAppOnly=true;
   if (single && /^(?:什麼意思|什么意思|咩意思|咩意思呀|what do you mean)[？?。!！.]*$/iu.test(single)) {
     return explainFailure(run.conversationId,run.afterId,/\p{Script=Han}/u.test(single));
   }
@@ -141,7 +142,7 @@ export async function customerLookup(scope:CustomerAccess,request:ReturnType<typ
   }
   if (named) return result(heading+await customerMessages(scope,target,named.chinese,named.kind==="messages"));
   if (!open) return archiveHelp;
-  const analysis = await customerEvidence(scope,target,open.text);
-  if (!analysis.evidence) return result(heading+(chinese?"未找到可查證的訊息。":"No readable messages found."));
-  return {text:heading,analysis};
+  const analysis = await customerEvidence(scope,target,open.text,open.status,open.whatsAppOnly);
+  if (!analysis.evidence && !analysis.context?.facts.length) return result(heading+(chinese?"未找到可查證的訊息。":"No readable messages found."));
+  return {text:heading+(analysis.context ? analysis.context.coverage+"\n" : ""),analysis};
 }

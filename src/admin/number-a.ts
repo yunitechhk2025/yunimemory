@@ -1,3 +1,4 @@
+import { customerSources } from "./customer-sources.ts";
 import { customerDisplayName, linkedContent } from "../number-a-archive.ts";
 import { customerWiki } from "../sales-wiki.ts";
 import path from "node:path";
@@ -11,6 +12,7 @@ import { limit, offset, requireXhr } from "./request.ts";
 import { numberAScope as scope, identity, adminMediaFields, readableMediaText, storedFile, previewPath, retryableVideo, visualSettings, setVisualSettings } from "../number-a-media.ts";
 
 export const router = express.Router();
+router.use(customerSources);
 
 router.post("/chats/:id/recover", async (req,res) => {
   if (!requireXhr(req,res)) return;

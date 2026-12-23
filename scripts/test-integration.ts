@@ -76,6 +76,7 @@ try {
   await run("scripts/number-a-check.ts", { ...learning, ADMIN_PASSWORD:"fixture-admin",
     MEDIA_DIR:join(work,"linked-media"), LINKED_AUTH_DIR:join(work,"linked-auth"), WA_HUMAN_PHONE_NUMBER_ID:"former", WA_HUMAN_VERIFY_TOKEN:"fixture", WA_HUMAN_APP_SECRET:"fixture" });
   await run("scripts/boss-wiki-check.ts", { ...learning, ADMIN_PASSWORD:"fixture-admin" });
+  await run("scripts/customer-status-check.ts", { ...learning, ADMIN_PASSWORD:"fixture-admin" });
   await run("scripts/demo-cases-smoke.ts", { YUNI_DEMO_TEST_DATABASE_URL: urlFor(databaseNames[0]) });
   await run("scripts/simulate.ts", {
     DATABASE_URL: urlFor(databaseNames[1]), YUNI_SIM_START_APP: "1",

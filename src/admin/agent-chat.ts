@@ -71,8 +71,13 @@ agentChat.post("/", (req,res,next) => {
         : await archiveByPhone(consoleReader,text);
       let reply = typeof lookup==="string" ? lookup : lookup.text;
       if (typeof lookup!=="string" && lookup.analysis) {
-        const answer = await answerCustomerQuestion(lookup.analysis);
-        reply += answer.text;
+        try {
+          reply += (await answerCustomerQuestion(lookup.analysis)).text;
+        } catch (error) {
+          if (!lookup.analysis.fallback) throw error;
+          reply += lookup.analysis.fallback;
+        }
+        if (!await lookup.analysis.authorize()) throw new Error("Customer access changed");
       }
       res.json({text,reply:redactSensitive(plainWhatsApp(reply)).slice(0,maxLength),private:true});
       return;

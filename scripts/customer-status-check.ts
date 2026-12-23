@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { randomUUID } from "node:crypto";
+import { createApp } from "../src/app.ts";
+import { config } from "../src/config.ts";
+import { applySchema,pool } from "../src/db.ts";
+import { numberASession,numberADigits } from "../src/number-a.ts";
+import { syncNextCustomer } from "../src/customer/store.ts";
+import { archiveCommand } from "../src/conversation/archive.ts";
+import { answerCustomerQuestion } from "../src/conversation/customer-chats.ts";
+import { deliverPrepared } from "../src/conversation/delivery.ts";
+
+const db=new URL(config.databaseUrl);
+assert.equal(db.hostname,"127.0.0.1");
+assert.match(db.pathname,/^\/yuni_learning_test_[a-f0-9]{12}$/);
+assert.equal(config.channels.agent?.phoneNumberId,"learning-test");
+const server=createApp(()=>assert.fail("Unexpected action")).listen(0,"127.0.0.1");
+const original=globalThis.fetch;
+const email="fixture.sales@example.org", own="team@example.org";
+const boss="85290001212",phone="85290001211";
+const prompts:string[]=[];
+let failDrive=false, wrongBearer=false, paused=false;
+let waiting!:()=>void,resume!:()=>void;
+const started=new Promise<void>(resolve=>waiting=resolve),released=new Promise<void>(resolve=>resume=resolve);
+let account="one";
+globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if (url.hostname==="127.0.0.1") return original(input,init);
+  if (url.hostname==="oauth2.googleapis.com") {
+    const key=new URLSearchParams(String(init?.body)).get("refresh_token");
+    if (paused) {waiting();await released}
+    return Response.json({access_token:key,expires_in:3600});
+  }
+  if (url.hostname==="sales.invalid") {
+    prompts.push(String(init?.body));
+    return Response.json({choices:[{message:{role:"assistant",content:"Status fixture"},finish_reason:"stop"}],
+      usage:{prompt_tokens:100,completion_tokens:5}});
+  }
+  if (new Headers(init?.headers).get("Authorization")!=="Bearer "+account || (init?.method??"GET")!=="GET") wrongBearer=true;
+  if (url.pathname.endsWith("/messages")) return Response.json({messages:[{id:"mail1"},{id:"mail2"}]});
+  if (url.hostname==="gmail.googleapis.com") {
+    const id=url.pathname.split("/").pop();
+    return Response.json({id,labelIds:["INBOX"],internalDate:String(Date.now()),snippet:"4111 1111 1111 1111",
+      payload:{headers:[{name:"From",value:id==="mail1"?"Fixture <"+email+">":"Wrong <other@example.org>"},
+        {name:"To",value:own},{name:"Subject",value:id==="mail1"?"REVISED_QUOTE":"OTHER_SECRET"}]}});
+  }
+  if (url.pathname.endsWith("/files")) return failDrive ? new Response("unavailable",{status:503}) : Response.json({files:[
+    {id:"f1",name:"DRIVE_MARKER",modifiedTime:new Date().toISOString(),permissions:[{type:"user",emailAddress:email}]},
+    {id:"f2",name:"OTHER_SECRET",modifiedTime:new Date().toISOString(),permissions:[{type:"group",emailAddress:email}]}]});
+  if (url.pathname.endsWith("/events")) return Response.json({items:[
+    {id:"e1",status:"confirmed",summary:"MEETING_MARKER",start:{date:"2027-01-01"},attendees:[{email,responseStatus:"tentative"}]},
+    {id:"e2",status:"cancelled",summary:"OTHER_SECRET",attendees:[{email}]}]});
+  throw Error("Unexpected call");
+};
+try {
+  await applySchema();
+  if (!server.listening) await once(server,"listening");
+  const address=server.address();
+  assert.ok(address && typeof address!=="string");
+  const api="http://127.0.0.1:"+address.port+"/admin/api/";
+  const auth={Authorization:"Basic "+Buffer.from("admin:fixture-admin").toString("base64")};
+  const post=(path:string,body:unknown,xhr=true)=>fetch(api+path,{method:"POST",headers:{...auth,
+    "Content-Type":"application/json",...(xhr?{"X-Requested-With":"yunimemory"}:{})},body:JSON.stringify(body)});
+  await pool.query("INSERT INTO linked_sessions(id,phone) VALUES ($1,$2) ON CONFLICT(id) DO UPDATE SET phone=$2",[numberASession,numberADigits]);
+  const chat=async(session:string,num:string)=>{
+    const {rows:[row]}=await pool.query(`INSERT INTO linked_chats(session_id,jid,phone_digits,saved_name)
+      VALUES ($1,$2||'@s.whatsapp.net',$2,$3) RETURNING id,jid`,[session,num,num===phone?"Skyler Lau":"Other"]);
+    await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body)
+      VALUES ($1,$2,$3,'text',now(),'WA_MARKER original request')`,[session,row.jid,randomUUID()]);
+    return "number-a/chats/"+row.id+"/sources";
+  };
+  const path=await chat(numberASession,phone),other=await chat(numberASession,"85290001213"),old=await chat("legacy",phone);
+  await pool.query(`INSERT INTO google_account(client_id,client_secret,email,refresh_token) VALUES ('fixture','fixture',$1,$2)
+    ON CONFLICT(id) DO UPDATE SET email=$1,refresh_token=$2`,[own,account]);
+  await pool.query("INSERT INTO llm_routes(provider,model,base_url,api_key,priority) VALUES ('openai','customer-check','https://sales.invalid','fixture',-250)");
+  const state=async()=>(await fetch(api+path,{headers:auth})).json();
+  const link=async()=>({action:"link",email,account:(await state()).account});
+  const first=await link();
+  assert.equal((await fetch(api+path)).status,401);
+  assert.equal((await fetch(api+old,{headers:auth})).status,404);
+  assert.equal((await post(path,first,false)).status,403);
+  assert.equal((await post(old,first)).status,409);
+  assert.equal((await post(path,{...first,email:own})).status,409);
+  assert.equal((await post(path,{...first,email:"bad address"})).status,400);
+  assert.equal((await post(path,first)).status,201);
+  assert.equal((await post(other,first)).status,409);
+  await applySchema();
+  assert.equal((await Promise.all([syncNextCustomer(),syncNextCustomer()])).filter(Boolean).length,1);
+  const info=await state();
+  assert.deepEqual(info.sources.map((s:{count:number})=>s.count),[1,1,1]);
+  assert.doesNotMatch(JSON.stringify(info),/MARKER|REVISED/);
+  const {rows:[cv]}=await pool.query(`WITH c AS (INSERT INTO contacts(wa_id) VALUES ($1) RETURNING id)
+    INSERT INTO conversations(contact_id,business_phone_number_id,channel) SELECT id,'learning-test','agent' FROM c RETURNING id`,[boss]);
+  const ask=async(text="Skyler status")=>{
+    const {rows:[r]}=await pool.query(`WITH m AS (INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,source)
+      VALUES ($1,$2,'inbound','text',$3,now(),'{}','webhook') RETURNING id)
+      INSERT INTO agent_runs(conversation_id,trigger_message_id,status) SELECT $2,id,'running' FROM m RETURNING id,trigger_message_id`,
+      [randomUUID(),cv.id,text]);
+    return archiveCommand(r.id,{conversationId:cv.id,triggerMessageId:r.trigger_message_id,waId:boss,afterId:String(BigInt(r.trigger_message_id)-1n)});
+  };
+  assert.equal(await ask(),undefined);
+  await pool.query("INSERT INTO boss_numbers(wa_id) VALUES ($1)",[boss]);
+  const run=await ask();
+  assert.ok(run && typeof run==="object" && run.analysis?.context?.revision);
+  assert.match(run.text,/Gmail 1.*Drive 1.*Calendar 1/);
+  assert.equal((await answerCustomerQuestion(run.analysis)).text,"Status fixture");
+  assert.match(prompts[0],/WA_MARKER/);
+  for (const word of ["REVISED_QUOTE","DRIVE_MARKER","MEETING_MARKER","tentative","CARD REMOVED"]) assert.ok(prompts[0].includes(word),word);
+  assert.doesNotMatch(prompts[0],/OTHER_SECRET|4111 1111|fixture.sales@/);
+  assert.equal(JSON.parse(prompts[0]).tools,undefined);
+  const preview=await (await post("agent-chat",{text:"Skyler status"})).json();
+  assert.equal(preview.private,true);
+  assert.match(preview.reply,/WhatsApp only/);
+  assert.doesNotMatch(prompts[1],/REVISED_QUOTE|DRIVE_MARKER|MEETING_MARKER/);
+  const scoped=await ask("Number A Skyler status");
+  assert.ok(scoped && typeof scoped==="object" && scoped.analysis?.context);
+  assert.equal(scoped.analysis.context.facts.length,0);
+  const chatOnly=await ask("What did Skyler send me recently?");
+  assert.ok(chatOnly && typeof chatOnly==="object" && !chatOnly.analysis);
+  assert.doesNotMatch(chatOnly.text,/REVISED_QUOTE|DRIVE_MARKER|MEETING_MARKER/);
+  await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
+  assert.equal(await run.analysis.authorize(),false);
+  await assert.rejects(answerCustomerQuestion(run.analysis),/access expired/);
+  assert.equal(prompts.length,2);
+  assert.match(String(await ask()),/permission/);
+  await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+  const pending=await ask("Skyler 最新狀態");
+  assert.ok(pending && typeof pending==="object" && pending.analysis?.context?.revision);
+  await pool.query(`UPDATE agent_runs SET delivery_source='boss-api',output='[Number A private lookup]',
+    archive_grant=$2,delivery_deadline=now()+interval '1 hour',delivery_state='ready',
+    delivery_recipient=$3,delivery_phone='learning-test' WHERE id=$1`,[pending.runId,pending.grant,boss]);
+  const remove={action:"unlink",account:info.account,link:info.link};
+  assert.equal((await post(other,remove)).status,409);
+  assert.equal((await post(path,remove)).status,200);
+  assert.equal((await post(path,first)).status,201);
+  assert.equal((await post(path,remove)).status,409);
+  assert.equal(await pending.analysis.authorize(),false);
+  await deliverPrepared(pending.runId,async()=>assert.fail("Stale delivery"),pending);
+  assert.equal((await pool.query("SELECT delivery_state FROM agent_runs WHERE id=$1",[pending.runId])).rows[0].delivery_state,"skipped");
+  failDrive=true;
+  assert.equal(await syncNextCustomer(),true);
+  const partial=await ask();
+  assert.ok(partial && typeof partial==="object" && partial.analysis?.context?.revision);
+  assert.match(partial.text,/Drive unavailable/);
+  assert.doesNotMatch(JSON.stringify(partial),/DRIVE_MARKER/);
+  const rotate=async(key:string)=>{
+    account=key;
+    await pool.query("UPDATE google_account SET refresh_token=$1 WHERE id=1",[key]);
+    assert.equal((await state()).link,null);
+    assert.equal((await post(path,await link())).status,201);
+  };
+  await rotate("two");
+  assert.equal(await partial.analysis.authorize(),false);
+  paused=true;
+  const stale=syncNextCustomer();
+  await Promise.race([started,stale.then(()=>assert.fail("Expected a paused account refresh"))]);
+  await rotate("three");
+  paused=false;
+  failDrive=false;
+  assert.equal(await syncNextCustomer(),true);
+  resume();
+  assert.equal(await stale,false);
+  assert.equal(wrongBearer,false);
+  assert.equal((await state()).sources[1].count,1);
+  await pool.query("UPDATE customer_google SET checked_at=now()-interval '1 hour'");
+  assert.doesNotMatch(JSON.stringify(await ask()),/DRIVE_MARKER|REVISED_QUOTE/);
+  await pool.query("UPDATE google_account SET refresh_token=NULL WHERE id=1");
+  assert.equal((await state()).link,null);
+  console.log("Customer status checks passed for all sources, account changes, delivery, stale data and role isolation.");
+} finally {
+  globalThis.fetch=original;
+  server.close();
+  await pool.end();
+}

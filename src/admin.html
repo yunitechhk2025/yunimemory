@@ -171,6 +171,10 @@
   #wikiBody summary { font-weight:600; }
   #wikiBody article { margin:10px 0; padding-left:12px; border-left:2px solid #c8dedb; }
   #wikiBody .sub { margin:0 0 3px; }
+  .sourceLinks { margin:0 0 14px; padding:12px 0; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+  .sourceLinks summary { color:var(--accent); cursor:pointer; font-weight:600; }
+  .sourceLinks .sub, .sourceLinks .toolbar { margin:8px 0; }
+  .sourceLinks .filters { padding:6px 0; border:none; }
   #wikiBody .hint { background:#edf7f5; padding:12px; border-radius:8px; }
   #wikiBody .moreMedia { padding:6px 0; font-weight:600; }
   #wikiBody .source { white-space:pre-wrap; }
@@ -500,6 +504,7 @@
           <button type="button" id="googleTest">Test Google</button>
           <button type="button" id="googleDisconnect">Disconnect</button>
         </div>
+        <p class="sub">Disconnecting, reconnecting or changing the OAuth client clears customer email links and synced Google records. WhatsApp history stays available.</p>
         <p class="sub">Calendar and Gmail need a fresh Connect Google click, with every permission ticked. In Google Cloud, enable the Google Calendar API and the Gmail API as well as Drive and Sheets.</p>
         <div id="googleTestResult" class="sub"></div>
         <details style="margin-top:10px">
@@ -1594,6 +1599,56 @@ wikiDialog.onclose = () => {
 byId("wikiSearch").onsubmit = event => { event.preventDefault(); void loadWiki(); };
 byId("wikiQuery").onsearch = () => { if (!byId("wikiQuery").value) void loadWiki(); };
 
+function customerSources(base) {
+  const details=el("details",{class:"sourceLinks"});
+  const panel=el("div",{});
+  const info=el("div",{class:"sub",role:"status"});
+  const path=base+"sources";
+  async function load() {
+    panel.replaceChildren();
+    info.textContent="Checking connection…";
+    try {
+      const data=await api(path);
+      if (!details.isConnected) return;
+      const refresh=el("button",{class:"link",type:"button",onclick:load},"Refresh status");
+      const change=async(action,email)=>{
+        panel.replaceChildren();
+        info.textContent="Saving…";
+        try {
+          await post(path,{action,email,account:data.account,link:data.link});
+          if (details.isConnected) await load();
+        } catch(error) {
+          info.textContent=error.message;
+          panel.append(refresh);
+        }
+      };
+      info.textContent=data.enabled ? "Bosses with customer search can use linked records on Number B. Console chat previews WhatsApp only." :
+        data.account ? "Enable customer search and check the Google account." : "Connect Google in Settings to link this customer.";
+      if (data.link) {
+        const summary=data.sources.map(s=>s.name+" "+(s.count==null?"unavailable":s.count+(s.limited?" (partial)":""))).join(" · ");
+        const remove=el("button",{type:"button",class:"link",onclick:()=>{
+          if (confirm("Remove this email link and its synced records? WhatsApp messages will stay.")) void change("unlink");
+        }},"Unlink");
+        panel.append(el("b",{},data.email),el("div",{class:"sub"},data.checked ? summary+" · Last check "+fmtFull(data.checked) : "Waiting for first sync"),
+          el("div",{class:"toolbar"},refresh,remove));
+      } else if (data.enabled) {
+        const email=el("input",{type:"email",required:true,maxlength:254,autocomplete:"off",placeholder:"Verified customer email","aria-label":"Verified customer email"});
+        panel.append(el("div",{class:"sub"},"Confirm the address belongs to this customer. Yuni syncs direct email excerpts, shared file names and calendar events about every 15 minutes."),
+          el("form",{class:"filters",onsubmit:event=>{
+            event.preventDefault();
+            if (confirm("Link "+email.value+" to "+byId("wikiName").textContent+"?")) void change("link",email.value);
+          }},email,el("button",{type:"submit",class:"primary"},"Link email")));
+      } else panel.append(refresh);
+    } catch {
+      info.textContent="Open a direct customer chat with a verified phone number to manage linked sources.";
+    }
+  }
+  details.append(el("summary",{},"Gmail, Drive and Calendar"),info,panel);
+  details.ontoggle=()=>{if(details.open) void load()};
+  return details;
+}
+
+
 async function loadWiki() {
   const id = wikiCustomer;
   if (!wikiDialog.open || !id) return;
@@ -1609,6 +1664,7 @@ async function loadWiki() {
     body.replaceChildren();
     body.scrollTop = 0;
     if (!page.items.length) { body.textContent = "No matching messages."; return; }
+    if (!q) body.append(customerSources(base));
     if (page.suggestion) {
       const last = page.items[0];
       body.append(el("div",{class:"hint"},el("div",{class:"sub"},"Last message · "+last.speaker+" · "+last.time+" HKT"),
@@ -1874,7 +1930,7 @@ document.getElementById("googleForm").addEventListener("submit", async (e) => {
   }
 });
 document.getElementById("googleDisconnect").addEventListener("click", async () => {
-  if (!confirm("Disconnect Google? The agent will stop using Drive, Calendar and Gmail.")) return;
+  if (!confirm("Disconnect Google and clear customer email links and synced Google records?")) return;
   try { await post("google/disconnect"); await loadGoogle(); } catch (err) { alert(err.message); }
 });
 document.getElementById("googleTest").addEventListener("click", async () => {

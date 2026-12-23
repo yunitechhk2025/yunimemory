@@ -11,6 +11,35 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 - **Number A · +852 6611 6071.** Yuni Memory reads and archives customer and staff conversations. Staff reply directly in WhatsApp, and the companion archives their replies.
 - **Number B · +852 5361 5061.** Users chat with Yuni and authorized users teach it standing rules, workflows, and preferences. Yuni Memory sends replies, typing indicators, and reactions through Number B.
 
+### Customer status and connected sources
+
+**23 December 2026 · Local implementation on `feature/customer-status`.** Number A records WhatsApp Business conversations in PostgreSQL. A status request such as “Morgan status” or “Morgan 最新狀態” resolves one verified direct customer. The [status reader](src/customer/status.ts) combines the [recent exchange and relevant decisions](src/customer/history.ts) with matching Google records from the database for an authorized Number B boss. An explicit WhatsApp or Number A request uses WhatsApp alone. A name collision needs clarification. The console preview stays limited to WhatsApp.
+
+```mermaid
+flowchart LR
+  A["Number A · read only"] --> WA["Direct chats and customer wiki"]
+  WA --> D["Customer directory"]
+  Admin["Admin confirms unique email"] --> L["Link to customer and Google connection"]
+  D --> L
+  G["Gmail · Drive · Calendar"] --> S["Read-only background sync"]
+  L --> S
+  S --> DB["Dated, screened Google records"]
+  B["Number B · authorized boss"] --> Q["Resolve one customer"]
+  D --> Q
+  Q --> E["Select evidence and check permissions"]
+  DB --> E
+  WA --> E
+  E --> M["Isolated analysis without tools"]
+  M --> R["Recheck grant and record version"]
+  R --> B
+```
+
+1. Connect the shared account under **Settings → Google account**. Open **Customers → Customer wiki → Gmail, Drive and Calendar**, verify ownership of the email address independently and select **Link email**. One address maps to one verified Number A phone. A name, mention or forwarded sign-in cannot link a mailbox. The [admin routes](src/admin/customer-sources.ts) expose sync state and counts. Unlinking removes the Google snapshot. Changing, disconnecting or reconnecting the Google account clears its customer links and snapshots. Relink verified addresses afterward. WhatsApp history stays intact.
+2. The [worker](src/customer/store.ts) leases due records separately from WhatsApp processing. The [readers](src/customer/sources.ts) inspect up to six Gmail matches from 180 days, 12 recently modified Drive entries and 50 primary calendar events from the past 30 through the next 90 days. The current snapshot holds up to six records per source, including source IDs and dates. Gmail requires matching sender and recipient without visible copies. Drive checks individual permission or ownership and records file names and modification times only. Calendar verifies attendees and records titles, start times and RSVP state. Bounded results can omit older items. Treat evidence as incomplete.
+3. A successful sync is due again after 15 minutes. Failed sources retry after five minutes. A new snapshot replaces previous results, including removed items. Expired snapshots over 35 minutes old are excluded. The agent marks missing or partial sources and uses dated excerpts if the analysis model is unavailable. The [authorization checks](src/customer/access.ts) require an active boss run. A changed grant, Google generation, customer link or snapshot blocks stale Google answers before a model attempt and at the delivery claim. Private evidence stays out of ordinary history and run diagnostics.
+
+**Local verification, 23 December 2026.** Type checking, 31 unit tests, [isolated customer tests](scripts/customer-status-check.ts) and the full integration suite passed. Tests simulated Google, model responses, a paused token refresh across account changes, a revoked grant, an unlink before delivery and a source outage. Desktop and mobile browser checks used the local offline archive for status and mocked Google link controls. Live Google reads, live Number B delivery and production rollout remain unverified.
+
 ### Customer questions on Number B
 
 **22 December 2026.** For authorized bosses, [customer questions](src/conversation/requirements.ts) go to the read-only [Number A archive](src/conversation/archive.ts) before Google, rules or ordinary chat. Text and screened voice transcripts support recent customers, messages sent by a customer, both sides of a chat and questions about sales details. A separate Number A source hint and one question can arrive in either order in a batch. Multiple questions need clarification. Explicit email or Drive queries keep their own routes.
