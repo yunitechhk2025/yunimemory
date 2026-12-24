@@ -40,6 +40,7 @@ test("model choices cannot invent contacts, grant authority or expand the plan s
     assert.equal(plan(item),undefined);
   }
   assert.deepEqual(dates("lastMonth","2024-03-06"),{start:"2024-02-01",end:"2024-02-29"});
+  assert.deepEqual(dates("dayBeforeYesterday","2024-03-02"),{start:"2024-02-29",end:"2024-02-29"});
   assert.deepEqual(dates("yesterday","2024-03-01"),{start:"2024-02-29",end:"2024-02-29"});
 });
 test("contact references and larger numbers cannot satisfy a missing count",()=>{
@@ -67,6 +68,15 @@ test("a new period preserves prior filters, but explicit list, all dates and fil
     language:"simplified" as const,count:false,chinese:true,period:{start:"2024-03-06",end:"2024-03-06"}};
   const plan=(changes:object)=>groupGoal(decode({action:"customers",language:"simplified",previous:true,...changes},
     "那上周呢？","2024-03-06",focus)!,focus);
+  const dateOnly={action:"customers",language:"simplified",periodOnly:true,period:"dayBeforeYesterday",report:"list",filter:"all"};
+  const clarified=groupGoal(decode(dateOnly,"那前天呢？","2024-03-06",focus)!,focus);
+  assert.equal(clarified.report,"volume");
+  assert.equal(clarified.filter,"waiting");
+  assert.deepEqual(clarified.within,["inbound"]);
+  assert.deepEqual(clarified.period,{start:"2024-03-04",end:"2024-03-04"});
+  assert.equal(decode(dateOnly,"那前天呢？","2024-03-06"),undefined);
+  for(const conflicts of [{write:true},{target:"Robin"},{period:"unchanged"},{action:"workspace"},{periodOnly:"yes"}])
+    assert.equal(decode({...dateOnly,...conflicts},"Robin","2024-03-06",focus),undefined);
   const other=plan({period:"lastWeek"});
   assert.equal(other.filter,"waiting");
   assert.deepEqual(other.within,["inbound"]);

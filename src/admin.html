@@ -960,7 +960,7 @@ async function loadModels() {
         el("button", { type: "button", class: "grip", title: "Drag to reorder", "aria-label": "Drag to reorder" }, "⠿")),
       el("td", { class: "order" }, String(r.priority)),
       el("td", {}, r.provider + (admin ? "" : " (env fallback)")),
-      el("td", {}, r.model),
+      el("td", {}, r.model, ...(r.nativeGemini ? [el("div", {class:"sub"}, "Google GenAI SDK")] : [])),
       el("td", { class: "wrap" }, r.baseUrl),
       el("td", {}, r.keyHint),
       el("td", { class: "wrap" }, checkCell(modelChecks.get(r.id))),
@@ -1138,7 +1138,7 @@ function usageCells(row) {
   const tokensOut = audio ? "—" : fmtCount(row.output_tokens);
   const audioText = audio ? (row.audio_seconds == null ? "unknown" : row.audio_seconds.toLocaleString() + " s") : "—";
   return [
-    el("td", {}, tokensIn),
+    el("td", {}, tokensIn, ...(row.cached_tokens == null ? [] : [el("div", {class:"sub"}, fmtCount(row.cached_tokens) + " cached")])),
     el("td", {}, tokensOut),
     el("td", {}, audioText),
     el("td", {}, fmtUsd(row.estimated_usd)),

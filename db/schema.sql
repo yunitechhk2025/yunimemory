@@ -464,6 +464,7 @@ CREATE TABLE IF NOT EXISTS llm_usage (
   audio_seconds  numeric,
   created_at     timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS cached_tokens int;
 CREATE INDEX IF NOT EXISTS llm_usage_created_idx ON llm_usage (created_at);
 
 CREATE TABLE IF NOT EXISTS demo_cases (

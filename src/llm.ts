@@ -1,3 +1,4 @@
+import {GEMINI_OPENAI_BASE,nativeGemini,nativeChat,nativeSpeech,type Decision} from "./gemini-native.ts";
 import {allowedModel} from "./model-policy.ts";
 import {failure,mark,measure,StageError,type Stage} from "./diagnostics.ts";
 import type {Language} from "./language.ts";
@@ -13,7 +14,7 @@ import { addUsage, readModelUsage, recordModelUsage, type ModelUsage } from "./u
 
 const TIMEOUT_MS = 60_000;
 
-export const GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai";
+export {GEMINI_OPENAI_BASE};
 
 export type ImagePart = { type: "image_url"; image_url: { url: string } };
 type ChatContentPart = { type: "text"; text: string } | ImagePart;
@@ -32,6 +33,7 @@ interface ToolCall {
 }
 
 export interface Tools {
+  authorize?:()=>Promise<boolean>;
   language?:Language;
   definitions: object[];
   run: (name: string, args: Record<string, unknown>) => Promise<string>;
@@ -77,6 +79,7 @@ type ListedRoute = {
   priority: number;
   enabled: boolean;
   blocked: boolean;
+  nativeGemini: boolean;
   keyHint: string;
   source: "admin" | "env";
 };
@@ -132,6 +135,7 @@ export async function listRoutes(): Promise<ListedRoute[]> {
     priority: row.priority as number,
     enabled: row.enabled && allowedModel(row.model,row.base_url),
     blocked: !allowedModel(row.model,row.base_url),
+    nativeGemini:nativeGemini({model:row.model,baseUrl:row.base_url}),
     keyHint: hint(row.api_key as string),
     source: "admin" as const,
   }));
@@ -144,6 +148,7 @@ export async function listRoutes(): Promise<ListedRoute[]> {
       priority: envPriority,
       enabled: true,
       blocked: false,
+      nativeGemini:nativeGemini(config.agent),
       keyHint: hint(config.agent.apiKey),
       source: "env",
     });
@@ -175,6 +180,7 @@ export async function completeChat(
   let toolInvoked = false;
   const activeTools = tools ? {
     language:tools.language,
+    authorize:tools.authorize,
     definitions: tools.definitions,
     run: (name: string, args: Record<string, unknown>) => {
       toolInvoked = true;
@@ -320,17 +326,27 @@ const TRANSCRIBE_PROMPT =
   "Do not translate it into Mandarin (普通話) or any other language. " +
   "Do not add a translation, summary, labels, or commentary. Return only the transcript.";
 
-/**
- * Official OpenAI-compatible audio input: chat/completions with input_audio.
- * Documented formats are wav and mp3.
- * https://ai.google.dev/gemini-api/docs/openai
- */
 export async function transcribeWithGemini(
-  audio: Buffer,
-  format: "wav" | "mp3",
+  input:Buffer,mime:string,prepare:()=>Promise<{data:Buffer;format:"wav"|"mp3"}>,
 ): Promise<{ text: string; model: string; usage: ModelUsage }> {
   const route = await geminiOrSavedRoute();
   if (!route) throw new Error("No enabled Gemini route");
+  const native=nativeGemini(route);
+  const signal=AbortSignal.timeout(120_000);
+  const speech=(data:Buffer,type:string)=>measure("speech",()=>nativeSpeech(route,TRANSCRIBE_PROMPT,data,type,signal));
+  if(native && input.length>0 && input.length<=15_000_000 && ["audio/ogg","audio/opus"].includes(mime)){
+    try {
+      return await speech(input,mime);
+    } catch(error) {
+      if(!(error instanceof StageError) || ![400,415].includes(error.http??0)) throw error;
+    }
+  }
+  const {data,format}=await measure("conversion",prepare);
+  if(native) return speech(data,format==="mp3"?"audio/mpeg":"audio/wav");
+  return measure("speech",()=>compatibleSpeech(route,data,format,signal));
+}
+
+async function compatibleSpeech(route:Route,audio:Buffer,format:"wav"|"mp3",signal:AbortSignal){
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
     method: "POST",
     redirect: "error",
@@ -345,14 +361,14 @@ export async function transcribeWithGemini(
         ],
       }],
     }),
-    signal: AbortSignal.timeout(120_000),
+    signal,
   });
   if (!res.ok) {
     await res.body?.cancel();
     throw new StageError("provider",`Gemini transcription failed with HTTP ${res.status}`,res.status);
   }
   const result = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
-  const usage = readModelUsage(result);
+  const usage = readModelUsage(result,route.baseUrl===GEMINI_OPENAI_BASE);
   await recordModelUsage({ kind: "transcription", model: route.model, usage });
   const text = messageText(result.choices?.[0]?.message?.content);
   if (!text) throw new StageError("incomplete","Transcription response had no text");
@@ -444,6 +460,7 @@ async function runWithTools(
   let outputBudget = 8192;
   const execution = new ToolTurn(tools, deadline);
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    if(tools.authorize && !await tools.authorize()) throw new StageError("access","Workspace access changed");
     const final = round === MAX_TOOL_ROUNDS;
     const definitions = final ? tools.definitions : [...tools.definitions, ASK_TOOL];
     const messages = budgetToolResults(exchange, definitions, contextWindowTokens);
@@ -460,6 +477,7 @@ async function runWithTools(
       if (!usage) throw error;
       return { text: execution.reply("I couldn't finish the remaining steps."), usage, executionError: "Model unavailable after tool execution" };
     }
+    if(tools.authorize && !await tools.authorize()) throw new StageError("access","Workspace access changed");
     usage = addUsage(usage, turn.usage);
     outputBudget -= turn.usage.outputTokens ?? estimateTextTokens(JSON.stringify(turn.message));
     const calls = turn.message.tool_calls ?? [];
@@ -500,15 +518,17 @@ async function request(
   toolChoice?: "none",
   signal?: AbortSignal,
   maxTokens?: number,
-  quickPlan = false,
+  decision?: Decision,
 ): Promise<{ message: ChatMessage; usage: ModelUsage; finishReason?: string }> {
+  if(nativeGemini(route)) return nativeChat(route,messages,signal??AbortSignal.timeout(TIMEOUT_MS),
+    tools,toolChoice==="none",maxTokens,decision);
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
     method: "POST",
     redirect: "error",
     headers: { Authorization: `Bearer ${route.apiKey}`, "content-type": "application/json" },
     body: JSON.stringify({
       model: route.model,
-      ...(quickPlan && route.baseUrl===GEMINI_OPENAI_BASE && route.model==="gemini-4-hydrogen" ? {reasoning_effort:"low"}:{}),
+      ...(decision?.firstStage==="planner" && route.baseUrl===GEMINI_OPENAI_BASE && route.model==="gemini-4-hydrogen" ? {reasoning_effort:"low"}:{}),
       messages: messages.map((message) => ({
         ...message,
         content: Array.isArray(message.content)
@@ -533,7 +553,7 @@ async function request(
     throw new StageError("provider",`Chat request failed with HTTP ${res.status}`,res.status);
   }
   const result = (await res.json()) as { choices?: { message?: ChatMessage; finish_reason?: string }[] };
-  const usage = readModelUsage(result);
+  const usage = readModelUsage(result,route.baseUrl===GEMINI_OPENAI_BASE);
   await recordModelUsage({ kind: "chat", model: route.model, usage });
   const message = result.choices?.[0]?.message;
   if (!message) throw new StageError("incomplete","response had no message");
@@ -564,7 +584,7 @@ export async function describeWikiPhoto(image:ImagePart, allowed:()=>Promise<boo
 }
 
 export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<boolean>,limit=1024,
-  accept?:(value:unknown,model:string,key:string)=>boolean,stage:Stage="planner",attempt=1,until=Infinity) {
+  accept?:(value:unknown,model:string,key:string)=>boolean,stage:Stage="planner",attempt=1,until=Infinity,schema?:object) {
   const begin=performance.now();
   const routes=await enabledRoutes();
   if(!routes.length) {
@@ -591,7 +611,8 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
       throw new StageError("access","Access changed");
     }
     try {
-      const {message,finishReason}=await request(route,messages,undefined,undefined,signal,outputBudget,stage==="planner" && attempt===1);
+      const {message,finishReason}=await request(route,messages,undefined,undefined,signal,outputBudget,
+        schema ? {schema,firstStage:attempt===1?stage:undefined}:undefined);
       if(message.tool_calls?.length || (finishReason && finishReason!=="stop")){
         const truncated=finishReason==="length" || finishReason==="max_tokens";
         mark(stage,start,truncated?"truncated":"incomplete",attempt);

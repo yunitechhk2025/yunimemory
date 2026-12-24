@@ -40,7 +40,7 @@ export async function transcriptionEnabled(): Promise<boolean> {
 }
 
 /**
- * Transcribe one stored audio file. Gemini chat/completions (input_audio) wins.
+ * Transcribe one stored audio file. Gemini is preferred.
  * Whisper /audio/transcriptions runs when Gemini is not enabled, or when the
  * Gemini call fails and a separate speech-to-text key is configured.
  */
@@ -55,8 +55,7 @@ export async function transcribeAudio(input: {
   let geminiError: string | null = null;
   if (gemini) {
     try {
-      const prepared = await measure("conversion",()=>audioForGemini(input.data,input.mime));
-      const result = await measure("speech",()=>transcribeWithGemini(prepared.data,prepared.format));
+      const result = await transcribeWithGemini(input.data,baseMime(input.mime),()=>audioForGemini(input.data,input.mime));
       return { text: redactSensitive(result.text), model: result.model, language: null, usage: result.usage };
     } catch (err) {
       geminiError = (err instanceof Error ? err.message : String(err)).slice(0, 300);

@@ -4,6 +4,7 @@ import { pool } from "./db.ts";
 
 export interface ModelUsage {
   inputTokens: number | null;
+  cachedTokens?: number;
   outputTokens: number | null;
   audioSeconds: number | null;
 }
@@ -57,6 +58,7 @@ const EXCLUDED = "WhatsApp Cloud API conversation fees and the Alibaba server ar
 
 const NOTES = [
   EXCLUDED,
+  "Cached input shows provider-reported hits only. Estimates use full list prices before cache discounts.",
   "Token counts are saved only from responses that include them, starting with this log. Earlier calls are counted, and their tokens are unknown. Those missing counts are not estimated.",
   "Gemini 4 Hydrogen has no separate audio price. Transcription audio is billed as input tokens at $1.50 per 1M, the same rate as text. Output, including thinking tokens, is $7.50 per 1M.",
   "whisper-1 is $0.006 per minute of audio, not per token. The estimate uses the duration on the transcription response. A call with no duration stays unknown.",
@@ -69,6 +71,7 @@ export function addUsage(total: ModelUsage | null, next: ModelUsage): ModelUsage
   return {
     inputTokens: total.inputTokens == null || next.inputTokens == null ? null : total.inputTokens + next.inputTokens,
     outputTokens: total.outputTokens == null || next.outputTokens == null ? null : total.outputTokens + next.outputTokens,
+    ...((total.cachedTokens!=null || next.cachedTokens!=null) && {cachedTokens:(total.cachedTokens??0)+(next.cachedTokens??0)}),
     audioSeconds: total.audioSeconds == null && next.audioSeconds == null
       ? null
       : (total.audioSeconds ?? 0) + (next.audioSeconds ?? 0),
@@ -92,12 +95,27 @@ function firstNumber(values: unknown[]): number | null {
 }
 
 /** Reads token counts and audio duration when the provider included them. Missing fields stay null. */
-export function readModelUsage(body: unknown): ModelUsage {
+export function readModelUsage(body: unknown, geminiCompatible=false): ModelUsage {
   const record = asRecord(body);
+  const native=asRecord(record?.usageMetadata);
+  if(native) {
+    const input=finiteNumber(native.promptTokenCount);
+    const total=finiteNumber(native.totalTokenCount);
+    const visible=finiteNumber(native.candidatesTokenCount);
+    const cached=finiteNumber(native.cachedContentTokenCount);
+    return {
+      inputTokens:input,
+      outputTokens:total!=null && input!=null && total>=input ? total-input :
+        visible==null ? null : visible+(finiteNumber(native.thoughtsTokenCount)??0),
+      ...(cached!=null && input!=null && cached<=input && {cachedTokens:cached}),
+      audioSeconds:null
+    };
+  }
   const usage = asRecord(record?.usage);
   const seconds = firstNumber([usage?.seconds, usage?.duration, record?.duration]);
   const input = firstNumber([usage?.prompt_tokens, usage?.input_tokens]);
-  const output = firstNumber([usage?.completion_tokens, usage?.output_tokens]);
+  const total = geminiCompatible ? finiteNumber(usage?.total_tokens) : null;
+  const output = total!=null && input!=null && total>=input ? total-input : firstNumber([usage?.completion_tokens, usage?.output_tokens]);
   return {
     inputTokens: input == null ? null : Math.round(input),
     outputTokens: output == null ? null : Math.round(output),
@@ -113,9 +131,9 @@ export async function recordModelUsage(input: {
 }): Promise<void> {
   try {
     await pool.query(
-      `INSERT INTO llm_usage (kind, model, input_tokens, output_tokens, audio_seconds)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [input.kind, input.model, input.usage.inputTokens, input.usage.outputTokens, input.usage.audioSeconds],
+      `INSERT INTO llm_usage (kind, model, input_tokens, output_tokens, audio_seconds, cached_tokens)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [input.kind, input.model, input.usage.inputTokens, input.usage.outputTokens, input.usage.audioSeconds, input.usage.cachedTokens??null],
     );
   } catch (err) {
     console.error("llm usage log failed:", err instanceof Error ? err.message : err);
@@ -128,6 +146,7 @@ interface UsageRow {
   calls: number;
   calls_with_tokens: number;
   input_tokens: string | number;
+  cached_tokens: string | number | null;
   output_tokens: string | number;
   calls_with_audio: number;
   audio_seconds: number;
@@ -135,25 +154,26 @@ interface UsageRow {
 
 const USAGE_SQL = `
 WITH calls AS (
-  SELECT kind, model, input_tokens, output_tokens, audio_seconds, created_at
+  SELECT kind, model, input_tokens, output_tokens, audio_seconds, created_at, cached_tokens
   FROM llm_usage
   UNION ALL
-  SELECT 'chat', model, input_tokens, output_tokens, NULL::numeric, created_at
+  SELECT 'chat', model, input_tokens, output_tokens, NULL::numeric, created_at, NULL
   FROM agent_runs
   WHERE model IS NOT NULL AND usage_captured = false
   UNION ALL
-  SELECT 'transcription', model, input_tokens, output_tokens, audio_seconds, created_at
+  SELECT 'transcription', model, input_tokens, output_tokens, audio_seconds, created_at, NULL
   FROM transcripts
   WHERE usage_captured = false
   UNION ALL
   SELECT 'transcription', transcript_model, transcript_input_tokens, transcript_output_tokens,
-         transcript_audio_seconds, created_at
+         transcript_audio_seconds, created_at, NULL
   FROM linked_messages
   WHERE transcript IS NOT NULL
     AND transcript_model IS NOT NULL
     AND transcript_usage_captured = false
 )
 SELECT model, kind,
+       sum(cached_tokens)::bigint AS cached_tokens,
        count(*)::int AS calls,
        count(*) FILTER (WHERE input_tokens IS NOT NULL AND output_tokens IS NOT NULL)::int AS calls_with_tokens,
        COALESCE(sum(input_tokens) FILTER (WHERE input_tokens IS NOT NULL AND output_tokens IS NOT NULL), 0)::bigint AS input_tokens,
@@ -185,6 +205,7 @@ interface Folded {
   calls: number;
   callsWithTokens: number;
   inputTokens: number;
+  cachedTokens: number | null;
   outputTokens: number;
   callsWithAudio: number;
   audioSeconds: number;
@@ -199,6 +220,7 @@ function fold(rows: UsageRow[]): Map<string, Folded> {
       calls: 0,
       callsWithTokens: 0,
       inputTokens: 0,
+      cachedTokens: null,
       outputTokens: 0,
       callsWithAudio: 0,
       audioSeconds: 0,
@@ -208,6 +230,7 @@ function fold(rows: UsageRow[]): Map<string, Folded> {
     else folded.chatCalls += calls;
     folded.calls += calls;
     folded.callsWithTokens += row.calls_with_tokens;
+    if(row.cached_tokens!=null) folded.cachedTokens=(folded.cachedTokens??0)+asNumber(row.cached_tokens);
     folded.inputTokens += asNumber(row.input_tokens);
     folded.outputTokens += asNumber(row.output_tokens);
     folded.callsWithAudio += row.calls_with_audio;
@@ -223,6 +246,7 @@ export interface UsageModel {
   chat_calls: number;
   transcriptions: number;
   input_tokens: number | null;
+  cached_tokens: number | null;
   output_tokens: number | null;
   audio_seconds: number | null;
   estimated_usd: number | null;
@@ -247,6 +271,7 @@ function modelLine(model: string, folded: Folded): UsageModel {
     billing,
     chat_calls: folded.chatCalls,
     transcriptions: folded.transcriptions,
+    cached_tokens: folded.cachedTokens,
     input_tokens: billing === "audio_minutes" ? null : tokensKnown ? folded.inputTokens : null,
     output_tokens: billing === "audio_minutes" ? null : tokensKnown ? folded.outputTokens : null,
     audio_seconds: billing === "audio_minutes" && audioKnown ? Math.round(folded.audioSeconds * 1000) / 1000 : null,
@@ -271,6 +296,7 @@ function summarize(rows: UsageRow[]): { models: UsageModel[]; totals: UsageModel
       billing: null,
       chat_calls: chatCalls,
       transcriptions,
+      cached_tokens: tokenLines.some(l=>l.cached_tokens!=null) ? tokenLines.reduce((sum,l)=>sum+(l.cached_tokens??0),0) : null,
       input_tokens: empty || !tokensComplete ? (empty ? 0 : null) : tokenLines.reduce((sum, line) => sum + (line.input_tokens ?? 0), 0),
       output_tokens: empty || !tokensComplete ? (empty ? 0 : null) : tokenLines.reduce((sum, line) => sum + (line.output_tokens ?? 0), 0),
       audio_seconds: null,

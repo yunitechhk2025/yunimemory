@@ -7,7 +7,7 @@ import { customerEvidence,resolveCustomer } from "../conversation/customer-chats
 import type { CustomerFocus } from "../conversation/follow-up.ts";
 import type { Activity } from "../conversation/activity.ts";
 import { redactSensitive } from "../sensitive.ts";
-import { decide,record,type Values,type Authorize,type Plan,type Report,type Filter } from "./model.ts";
+import { decide,record,shortlistSchema,type Values,type Authorize,type Plan,type Report,type Filter } from "./model.ts";
 
 type Scope = CustomerAccess|ReportAccess;
 export function allowed(scope:Scope):Authorize {
@@ -142,7 +142,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
           const refs=new Set(v.selected);
           const picked=batch.filter(item=>refs.has(item.ref));
           if(picked.length===v.selected.length) return picked;
-        });
+        },2,shortlistSchema);
     };
     for(let i=0;i<people.length;i+=16){
       if(!await authorize()) throw Error("Read expired");

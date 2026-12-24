@@ -67,8 +67,32 @@ export type Plan = {
   quote?:string; id?:string; minute?:number; weekday?:number; event?:boolean; write:boolean;
 };
 
+const string={type:"string"}, boolean={type:"boolean"}, integer={type:"integer"};
+const choices=(values:readonly string[])=>({type:"string",enum:values});
+function shape(properties:Json,required=Object.keys(properties)){
+  return {type:"object",properties,required,additionalProperties:false};
+}
+const planSchema=(followUp:boolean)=>shape({
+  ...(followUp && {periodOnly:{type:"boolean",description:"True when the only change is a new date or date range for the previous question. Keep the previous subject and metric."}}),
+  action:choices(actions),language:choices(languages),previous:boolean,
+  period:{anyOf:[choices(["all","today","yesterday","dayBeforeYesterday","week","lastWeek","month","lastMonth",...(followUp?["unchanged"]:[])]),
+    integer,shape({start:string,end:string})]},
+  report:choices(reports),filter:choices(filters),topic:choices(topics),target:string,narrow:boolean,more:boolean,whatsappOnly:boolean,quote:string,id:string,
+  minute:integer,weekday:integer,event:boolean,write:boolean,
+  draft:{type:"array",items:{anyOf:[string,shape({field:choices(draftFields)})]}}
+},followUp?["periodOnly","action","language","period"]:["action","language"]);
+const approval=shape({approved:boolean});
+const rule={anyOf:[string,{type:"null"}]};
+const schemas:Partial<Record<Stage,object>>={
+  planner:planSchema(false),"scope review":planSchema(false),writer:shape({answer:string}),
+  verifier:shape({valid:boolean,issue:string},["valid"]),consent:approval,"mutation audit":approval,
+  "memory source":shape({rule}),"memory preview":shape({rule,language:choices(languages)}),
+  "brief language":shape({language:choices(languages)}),sales:shape({analysis:string})
+};
+export const shortlistSchema=shape({selected:{type:"array",items:string,minItems:1,maxItems:2}});
+
 export async function decide<T>(role:Stage,instructions:string,facts:unknown,authorize:Authorize,
-  validate:(value:unknown)=>T|undefined,attempts=2):Promise<T> {
+  validate:(value:unknown)=>T|undefined,attempts=2,schema=schemas[role]):Promise<T> {
   const deadline=performance.now()+20_000;
   for(let i=0;i<attempts;i++) {
     if(i && deadline-performance.now()<5_000) break;
@@ -86,7 +110,7 @@ export async function decide<T>(role:Stage,instructions:string,facts:unknown,aut
       const turn=trace.getStore();
       if(turn && (role==="writer" || (role==="planner" || role==="scope review") && record(accepted) && accepted.draft)) Object.assign(turn,{model,feedbackRoute});
       return true;
-    },role,i+1,deadline);
+    },role,i+1,deadline,schema);
     if(!await authorize()) throw new StageError("access","Access changed");
     if(accepted!==undefined) return accepted;
   }
@@ -99,6 +123,7 @@ export function dates(v:unknown,today:string):Period|undefined|false {
   const month=today.slice(0,8)+"01";
   switch(v) {
     case "today": return {start:today,end:today};
+    case "dayBeforeYesterday": return {start:addDays(today,-2),end:addDays(today,-2)};
     case "yesterday": return {start:addDays(today,-1),end:addDays(today,-1)};
     case "week": return {start:monday,end:today};
     case "lastWeek": return {start:addDays(monday,-7),end:addDays(monday,-1)};
@@ -115,6 +140,15 @@ export function dates(v:unknown,today:string):Period|undefined|false {
 
 export function decode(v:unknown,text:string,today:string,focus?:CustomerFocus):Plan|undefined {
   if(!record(v) || !member(v.action,actions) || !member(v.language,languages)) return;
+  if(v.periodOnly!==undefined){
+    if(!focus || typeof v.periodOnly!=="boolean") return;
+    const {periodOnly,...rest}=v;
+    if(!periodOnly) return decode(rest,text,today,focus);
+    const action="kind" in focus?"customers":"contact";
+    if((v.action!==action && v.action!=="repeat") || v.period==null || v.period==="unchanged" ||
+      Object.keys(v).some(k=>!["action","language","periodOnly","period","report","filter","topic","previous"].includes(k))) return;
+    return decode({action,language:v.language,previous:true,period:v.period},text,today,focus);
+  }
   const fields=["action","language","report","filter","topic","target","period","previous","narrow","more","whatsappOnly","quote","id","minute","weekday","event","write","draft"];
   if(Object.keys(v).some(key=>!fields.includes(key))) return;
   const {action,language}=v;
@@ -130,9 +164,10 @@ export function decode(v:unknown,text:string,today:string,focus?:CustomerFocus):
   if(id!==undefined && (typeof id!=="string" || id.length>18 || !Number.isSafeInteger(Number(id)) || String(Number(id))!==id || Number(id)<1)) return;
   if(minute!==undefined && (typeof minute!=="number" || !Number.isInteger(minute) || minute<0 || minute>1439)) return;
   if(weekday!==undefined && (typeof weekday!=="number" || !Number.isInteger(weekday) || weekday<0 || weekday>6)) return;
-  const period=dates(v.period,today);
+  const selector=focus && v.period==="unchanged"?undefined:v.period;
+  const period=dates(selector,today);
   if(period===false || (target && v.previous) || (action==="schedule" && record(v.period))) return;
-  const when=typeof v.period==="string" || typeof v.period==="number" ? v.period:undefined;
+  const when=typeof selector==="string" || typeof selector==="number" ? selector:undefined;
   const draft=action==="customers" && !continuing && ["count","list","volume"].includes(report) &&
     Object.keys(v).every(k=>["action","language","report","filter","period","draft"].includes(k)) ? readParts(v.draft):undefined;
   return {action,language,report,filter,topic,target,quote,id,minute,weekday,period,when,...(draft && {draft}),previous:v.previous===true,
@@ -149,7 +184,7 @@ const planInstructions = [
   "Default filter all includes one-sided messages for lists, counts and rankings (聊天、聊得最多、对话、交流、沟通、傾過, chat with). Use both ONLY for explicit two-way messages (双方都发过消息、有来有回), inbound for people contacting us, outbound for people we messaged.",
   'For a fresh simple customers query also compose draft, an array mixing original prose strings in the selected language and objects {"field":"key"}. Mention synced WhatsApp and requested period in words. Use each required field exactly once: count needs total; list needs total, shown (number displayed on this page), people (names joined); volume asking for one winner needs leader and messages. Separate fields with prose. No literal digits, braces, names, internal labels or invented facts in prose. Omit draft for follow-ups, complex questions or actions.',
   discreetReplies,
-  "period: all, today, yesterday, week, lastWeek, month, lastMonth, integer trailing days, or {start,end} ISO dates in HKT. Within one month means 30 days. Use month for this calendar month. No dates defaults to all for counts/lists, 30 days for analysis. For a change of date alone keep the prior action (customers or contact), set previous:true and change only period. Omit unchanged report, filter and topic. Use explicit list or all only when requested. Use narrow:true to intersect a prior cohort, more:true to paginate. A fresh subject starts a new query.",
+  "period: all, today, yesterday, dayBeforeYesterday (two days before today), week, lastWeek, month, lastMonth, integer trailing days, or {start,end} ISO dates in HKT. Within one month means 30 days. Use month for this calendar month. No dates defaults to all for counts/lists, 30 days for analysis. For a change of date alone keep the prior action (customers or contact), set previous:true and change only period. Omit unchanged report, filter and topic. Use explicit list or all only when requested. Use narrow:true to intersect a prior cohort, more:true to paginate. A fresh subject starts a new query.",
   "contact for a single person. target must be exact name or complete phone copied from this question, including a bare name or corrected name. An opening 'what about [name]?' asks for a fresh customer summary. Never combine an explicit target with previous:true. Use previous:true for a pronoun, never infer identities. topic: "+topics.join("|")+". Named status checks linked sources unless whatsappOnly:true. documents only for explicit document requests.",
   "When previous context exists a complaint about not understanding, being stupid or giving the wrong answer requires action repeat. Reserve correction for feedback without a previous query. When a user corrects a query with new details, instead plan the corrected query. workspace only for requested Gmail, Calendar, Drive, task or briefing work. write:true only with an explicit request to change records now, never for a review, greeting or a draft in chat.",
   "wiki searches published company knowledge. note creates an explicitly requested company draft. preferences lists personal rules. history reviews recent changes. remember, edit, forget or undo only for explicit durable preferences or corrections requested as lasting. Copy exact rule text into quote, no paraphrase, and supply an existing id as a string for edit/forget.",
@@ -161,19 +196,22 @@ export async function planTurn(text:string,focus:CustomerFocus|undefined,context
   const now=hongKongNow();
   const previous=focus && ("kind" in focus ? {group:focus.filter,period:focus.period,report:focus.report,within:focus.within} :
     {individual:true,unresolved:"pending" in focus?focus.pending:undefined,topic:focus.requested,period:focus.range,whatsappOnly:focus.whatsAppOnly});
-  const input={now,previous,...context,question:text};
-  const first=await decide("planner",planInstructions,input,authorize,v=>{
+  const input={now:{...now,yesterday:addDays(now.date,-1),dayBeforeYesterday:addDays(now.date,-2)},previous,...context,question:text};
+  const instructions=focus ? planInstructions+
+    " Decide periodOnly first. For a new date alone use periodOnly:true with the previous action and the new period. Use false for a changed task, metric, filter or person. Always specify period. Resolve dates against now in Hong Kong. Use dayBeforeYesterday for two days before today (前天、前日). Use unchanged only when no period is requested. Never use weekday for a date change." : planInstructions;
+  const schema=planSchema(Boolean(focus));
+  const first=await decide("planner",instructions,input,authorize,v=>{
     const plan=decode(v,text,now.date,focus);
     if(plan?.action==="correction" && focus) return {...plan,action:"repeat" as const};
     return plan;
-  });
+  },2,schema);
   if(first.action!=="clarify" && !(first.action==="contact" && !first.target && !first.previous)) return first;
-  const review=await decide("scope review",planInstructions+
+  const review=await decide("scope review",instructions+
     " Before asking for missing details, check independently whether this is answerable from synced business records. For comparison, engagement, customer priority, importance, counts and lists use customers, even when one winner is requested. Use the correct report. A business account is a capability question. Return clarify when an actual individual lacks identification. Only customers, contact, capability or clarify are allowed. No actions or changes.",
     input,authorize,v=>{
       const candidate=decode(v,text,now.date,focus);
       if(candidate && !candidate.write && ["customers","contact","capability","clarify"].includes(candidate.action)) return candidate;
-    });
+    },2,schema);
   return review.action==="clarify"?first:review;
 }
 

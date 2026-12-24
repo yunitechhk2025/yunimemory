@@ -1,3 +1,4 @@
+import {checkNative} from "./gemini-native-check.ts";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {mkdir,writeFile} from "node:fs/promises";
@@ -42,6 +43,13 @@ globalThis.fetch=async(url,init)=>{
   }
   calls.push(body.model);
   if(mode==="effort"){
+    if(String(url).startsWith("https://generativelanguage.googleapis.com/")){
+      assert.ok(String(url).endsWith(":generateContent"));
+      assert.equal(init?.redirect,"error");
+      assert.equal(body.generationConfig.responseMimeType,"application/json");
+      efforts.push(body.generationConfig.thinkingConfig?.thinkingLevel?.toLowerCase());
+      return Response.json({candidates:[{finishReason:"STOP",content:{role:"model",parts:[{text:JSON.stringify({valid:efforts.length!==2})}]}}]});
+    }
     efforts.push(body.reasoning_effort);
     return Response.json({choices:[{message:{content:JSON.stringify({valid:efforts.length!==2})}}]});
   }
@@ -87,14 +95,15 @@ try{
   mode="effort";
   const probe=()=>decide("planner","fixture",{},async()=>true,v=>(v as {valid:boolean}).valid || undefined);
   await pool.query("UPDATE llm_routes SET base_url=$1,model='gemini-4-hydrogen'",[GEMINI_OPENAI_BASE]);
+  await checkNative();
   await ask();
   await probe();
   await pool.query("UPDATE llm_routes SET model='gemini-fixture'");
   await probe();
   await pool.query("UPDATE llm_routes SET model='gemini-4-hydrogen',base_url='https://planner.invalid'");
   await probe();
-  assert.deepEqual(efforts,[undefined,"low",undefined,undefined,undefined]);
-  results.push({scenario:"writer, planner, retry, different model, custom endpoint",expected:"only first official Hydrogen plan uses low effort",efforts});
+  assert.deepEqual(efforts,["low","low",undefined,undefined,undefined]);
+  results.push({scenario:"writer, planner, retry, different model, custom endpoint",expected:"first native Hydrogen writer and planner use low effort",efforts});
   await pool.query("UPDATE llm_routes SET model='gemini-fixture'");
   calls.length=0;
   mode="slow";

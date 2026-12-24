@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import {mkdir,writeFile} from "node:fs/promises";
+import {listRoutes,completeChat,testRoute,transcribeWithGemini,type ChatMessage} from "../src/llm.ts";
+import {planTurn,decide} from "../src/intelligence/model.ts";
+import {transcribeAudio} from "../src/transcribe.ts";
+import {readModelUsage,usageReport} from "../src/usage.ts";
+import {timings,type Timing} from "../src/diagnostics.ts";
+
+export async function checkNative(){
+  const original=globalThis.fetch;
+  const results:object[]=[];
+  const requests:Record<string,any>[]=[];
+  const queue:Response[]=[];
+  const approve=async()=>true;
+  const chat:ChatMessage[]=[{role:"user",content:"Show my open tasks."}];
+  const definitions=[{type:"function",function:{name:"todo_list",description:"List open tasks",
+    parameters:{type:"object",properties:{limit:{type:"integer"}}}}}];
+  const signed={functionCall:{name:"todo_list",args:{limit:3}},thoughtSignature:"c2lnbmVk"};
+  const reply=(parts:object[],finishReason="STOP")=>Response.json({
+    candidates:[{content:{role:"model",parts},finishReason,...(finishReason==="CONTINUATION"?{continuationToken:"fixture"}:{})}],
+    usageMetadata:{promptTokenCount:100,totalTokenCount:126,candidatesTokenCount:8,thoughtsTokenCount:18,cachedContentTokenCount:60}});
+  const respond=(text:string)=>reply([{text}]);
+  const report=(question:string,expected:unknown,actual:unknown)=>{
+    assert.deepEqual(actual,expected,question);
+    results.push({question,expected,actual,passed:true});
+  };
+  globalThis.fetch=async(url,init)=>{
+    assert.equal(String(url),"https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent");
+    assert.equal(init?.method,"POST");
+    assert.equal(init.redirect,"error");
+    assert.ok(init.signal);
+    assert.equal(new Headers(init.headers).get("x-goog-api-key"),"fixture");
+    requests.push(JSON.parse(String(init.body)));
+    const response=queue.shift();
+    assert.ok(response,"unexpected SDK retry or continuation");
+    return response;
+  };
+  try{
+    report("Official Gemini route uses the native adapter",true,(await listRoutes())[0].nativeGemini);
+    const usage={usage:{prompt_tokens:41,total_tokens:76,completion_tokens:9}};
+    report("Count reasoning tokens only for Gemini compatibility",[35,9],
+      [readModelUsage(usage,true).outputTokens,readModelUsage(usage).outputTokens]);
+    for(const mime of ["audio/ogg; codecs=opus","audio/opus"]){
+      const stages:Timing[]=[];
+      queue.push(respond("昨天和谁聊过？ CVV is 123"));
+      const input=Buffer.from("OggS-fictional");
+      const result=await timings.run(stages,()=>transcribeAudio({data:input,mime,filename:"sample.ogg"}));
+      const req=requests.at(-1)!;
+      assert.equal(req.contents[0].parts[1].inlineData.data,input.toString("base64"));
+      report(mime,["昨天和谁聊过? CVV is [CARD DETAIL REMOVED]",mime.split(";")[0],["speech"],26,60],
+        [result.text,req.contents[0].parts[1].inlineData.mimeType,stages.map(s=>s.stage),result.usage.outputTokens,result.usage.cachedTokens]);
+    }
+    report("Usage counts reported cache hits",120,(await usageReport()).all_time.totals.cached_tokens);
+    for(const status of [400,415,429,503]){
+      const before=requests.length;
+      queue.push(new Response("provider_canary",{status}));
+      if(status===400 || status===415) queue.push(respond("Which customer called?"));
+      const result=await transcribeWithGemini(Buffer.from("OggS"),"audio/ogg",async()=>({data:Buffer.from("wave"),format:"wav"}))
+        .catch(e=>{assert.doesNotMatch(e.message,/provider_canary/);return {text:"failed"}});
+      report("Audio HTTP "+status,status===400 || status===415?["Which customer called?","audio/ogg","audio/wav"]:["failed","audio/ogg"],
+        [result.text,...requests.slice(before).map(r=>r.contents[0].parts[1].inlineData.mimeType)]);
+    }
+    for(const finish of ["CONTINUATION","SAFETY","MAX_TOKENS"]){
+      const before=requests.length;
+      let count=0;
+      queue.push(reply([signed],finish));
+      await assert.rejects(completeChat(chat,{definitions,run:async()=>{count++;return "forbidden"}}));
+      report("Reject partial tool call "+finish,[1,0],[requests.length-before,count]);
+    }
+    let allowed=true;
+    const before=requests.length;
+    queue.push(reply([signed]));
+    await assert.rejects(completeChat(chat,{definitions,authorize:async()=>allowed,run:async()=>{
+      allowed=false;
+      return "revoked-result";
+    }}),/access changed/);
+    report("Owner removed during a task lookup",[1,false],[requests.length-before,JSON.stringify(requests).includes("revoked-result")]);
+    for(const n of [1,2]){
+      const originalDefinitions=JSON.stringify(definitions);
+      const args:number[]=[];
+      queue.push(reply([signed,{functionCall:{name:"todo_list",id:"second",args:{limit:4}}}]),respond("Two lists reviewed."));
+      const result=await completeChat(chat,{definitions,authorize:approve,run:async(_,a)=>{
+        args.push(Number(a.limit));return "Task fixture CVV is 123";
+      }});
+      const follow=requests.at(-1)!;
+      assert.equal(follow.contents[1].parts[0].thoughtSignature,signed.thoughtSignature);
+      assert.equal(JSON.stringify(definitions),originalDefinitions);
+      assert.ok(!JSON.stringify(result).includes(signed.thoughtSignature));
+      assert.ok(!JSON.stringify(follow).includes("CVV is 123"));
+      assert.equal(follow.tools[0].functionDeclarations[0].parametersJsonSchema.properties.limit.type,"integer");
+      const parts=follow.contents[2].parts;
+      report("Consecutive parallel tool exchange "+n,[[3,4],2,"todo_list",null,"second","Two lists reviewed."],
+        [args,parts.length,parts[0].functionResponse.name,parts[0].functionResponse.id??null,parts[1].functionResponse.id,result.text]);
+    }
+    let executed=false;
+    queue.push(reply([{functionCall:{name:"todo_add",args:{text:"untrusted"}}}]));
+    await completeChat(chat,{definitions,authorize:approve,run:async()=>{executed=true;return "forbidden"}});
+    report("Unlisted write on a read-only request",false,executed);
+    const question="我昨天跟谁聊得最多？";
+    const start=requests.length;
+    await assert.rejects(planTurn(question,undefined,{},async()=>false));
+    report("Denied before planning",0,requests.length-start);
+    queue.push(respond('{"action":"contact","language":"simplified","target":"Invented"}'),
+      respond('{"action":"customers","language":"simplified","report":"volume","period":"yesterday"}'));
+    const plan=await planTurn(question,undefined,{},approve);
+    const [first,retry]=requests.slice(start);
+    assert.equal(first.generationConfig.responseMimeType,"application/json");
+    assert.deepEqual(first.generationConfig.responseJsonSchema.required,["action","language"]);
+    report(question,["customers","volume","yesterday","LOW",null],
+      [plan.action,plan.report,plan.when,first.generationConfig.thinkingConfig.thinkingLevel,retry.generationConfig.thinkingConfig??null]);
+    const prior={kind:"activity" as const,report:"volume" as const,filter:"all" as const,language:"simplified" as const,
+      count:false,chinese:true,period:{start:"2024-03-01",end:"2024-03-01"}};
+    for(const [query,period] of [["那前天呢？","dayBeforeYesterday"],["Same period, please","unchanged"]]){
+      queue.push(respond(JSON.stringify({action:"customers",language:"simplified",periodOnly:period!=="unchanged",previous:true,period,...(period!=="unchanged" && {report:"list"})})));
+      const next=await planTurn(query,prior,{},approve);
+      assert.deepEqual(requests.at(-1)!.generationConfig.responseJsonSchema.required,["periodOnly","action","language","period"]);
+      report(query,["volume",period==="unchanged"?null:period],[next.report,next.when??null]);
+    }
+    queue.push(respond('{"valid":false}'));
+    const verdict=await decide("verifier","Check the draft.",{},approve,v=>(v as {valid:boolean}).valid);
+    report("Do not lower verification effort",[false,null],[verdict,requests.at(-1)?.generationConfig.thinkingConfig??null]);
+    queue.push(respond("Image checked"));
+    await completeChat([{role:"user",content:[{type:"image_url",image_url:{url:"data:image/png;base64,YWJj"}},
+      {type:"text",text:"Explain this. CVV is 123"}]}]);
+    const image=requests.at(-1)!.contents[0].parts;
+    report("Inline image with sensitive caption",["image/png","YWJj",false],[image[0].inlineData.mimeType,image[0].inlineData.data,image[1].text.includes("123")]);
+    queue.push(new Response("provider_canary",{status:429}));
+    const probe=await testRoute();
+    assert.doesNotMatch(probe.error??"",/provider_canary/);
+    report("Sanitized model probe failure",false,probe.ok);
+    const probeStart=requests.length;
+    queue.push(respond("First reply"),respond("Second reply"));
+    for(const question of ["客户甲的情况？","客户乙的情况？"]){
+      await completeChat([{role:"system",content:"Shared business instructions"},{role:"user",content:question}]);
+    }
+    const [one,two]=requests.slice(probeStart);
+    assert.deepEqual(one.systemInstruction,two.systemInstruction);
+    report("Stable instructions across isolated conversations",[false,false,false],
+      [JSON.stringify(two).includes("客户甲"),JSON.stringify(one.systemInstruction).includes("客户甲"),"cachedContent" in two]);
+    assert.equal(queue.length,0);
+    await mkdir("data/qa",{recursive:true});
+    await writeFile("data/qa/customer-qa.gemini.json",JSON.stringify(results,null,2));
+    console.log("Native Gemini",results.length,"offline checks passed");
+  }finally{
+    globalThis.fetch=original;
+  }
+}
