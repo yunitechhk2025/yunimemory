@@ -68,3 +68,10 @@ esac
     }
   }finally{rmSync(work,{recursive:true,force:true})}
 });
+
+test("release teardown waits for closing evaluation connections without terminating sessions",()=>{
+  const fixture=readFileSync("scripts/model-fixture.ts","utf8");
+  const close=fixture.indexOf("await pool.end()");
+  assert.ok(close>0 && fixture.indexOf('await client.query("DROP DATABASE "+name)')>close);
+  assert.doesNotMatch(fixture,/\bFORCE\b|pg_terminate_backend/i);
+});

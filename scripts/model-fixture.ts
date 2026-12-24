@@ -26,5 +26,5 @@ try{
       await import("./model-conversations.ts");
       await import("./orchestrator-model.ts");
     }finally{if(!pool.ended) await pool.end()}
-  }finally{await client.query("DROP DATABASE "+name+" WITH (FORCE)")}
+  }finally{await client.query("DROP DATABASE "+name)}
 }finally{await client.end()}
