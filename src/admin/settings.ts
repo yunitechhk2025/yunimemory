@@ -1,3 +1,4 @@
+import {allowedModel} from "../model-policy.ts";
 import { randomBytes } from "node:crypto";
 import express from "express";
 import { briefSettings, saveBriefSettings } from "../briefs.ts";
@@ -31,6 +32,10 @@ export function createSettingsRouter(wakeWorker: () => void) {
     const priority = Number.isInteger(req.body?.priority) ? req.body.priority : provider === "gemini" ? 0 : 10;
     if (!provider || !model || model.length > 120 || !apiKey || !baseUrl.startsWith("https://") || priority < 0 || priority > 1000) {
       res.status(400).json({ error: "Need provider (gemini|openai), model, an https base URL, and an API key." });
+      return;
+    }
+    if(!allowedModel(model,baseUrl)){
+      res.status(400).json({error:"This model or endpoint is blocked."});
       return;
     }
     const { rows } = await pool.query(
@@ -75,6 +80,10 @@ export function createSettingsRouter(wakeWorker: () => void) {
       return;
     }
     if (req.body?.enabled !== undefined) {
+      if(req.body.enabled && !(await listRoutes()).some(row=>row.id===String(id) && !row.blocked)){
+        res.status(400).json({error:"Model unavailable or blocked."});
+        return;
+      }
       await pool.query("UPDATE llm_routes SET enabled = $2 WHERE id = $1", [id, Boolean(req.body.enabled)]);
     }
     if (Number.isInteger(req.body?.priority) && req.body.priority >= 0 && req.body.priority <= 1000) {

@@ -433,7 +433,7 @@ try{
     assert.equal(stages.at(-1).stage,stage);
     assert.equal(stages.at(-1).reason,reason);
     if(reason==="provider")assert.equal(stages.at(-1).http,429);
-    assert.equal(stages.filter((e:{stage:string})=>e.stage===stage).length,2);
+    assert.equal(stages.filter((e:{stage:string})=>e.stage===stage).length,reason==="timeout" || reason==="provider" ? 1:2);
     checked.push({question,expected:{stage,reason},actual:stages.at(-1),sent:false});
   }
   fault="";

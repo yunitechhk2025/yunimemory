@@ -32,7 +32,9 @@ export type Plan = {
 
 export async function decide<T>(role:Stage,instructions:string,facts:unknown,authorize:Authorize,
   validate:(value:unknown)=>T|undefined,attempts=2):Promise<T> {
+  const deadline=performance.now()+20_000;
   for(let i=0;i<attempts;i++) {
+    if(i && deadline-performance.now()<5_000) break;
     if(!await authorize()) throw new StageError("access","Access changed");
     let accepted:T|undefined;
     await privatePlan([
@@ -47,7 +49,7 @@ export async function decide<T>(role:Stage,instructions:string,facts:unknown,aut
       const turn=trace.getStore();
       if(turn && role==="writer") Object.assign(turn,{model,feedbackRoute});
       return true;
-    },role,i+1);
+    },role,i+1,deadline);
     if(!await authorize()) throw new StageError("access","Access changed");
     if(accepted!==undefined) return accepted;
   }

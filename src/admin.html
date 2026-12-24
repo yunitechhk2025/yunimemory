@@ -433,7 +433,7 @@
 
   <section class="view" id="models">
     <div class="tablewrap">
-      <p class="sub">The agent tries enabled models from top to bottom. Drag the handle to change that order. If one fails, the next one answers. The env model is always the last fallback.</p>
+      <p class="sub">The agent tries enabled models in priority order within the request deadline. Drag to reorder. Blocked models cannot receive requests or tests.</p>
       <form id="modelForm" class="filters" style="flex-wrap:wrap;border:1px solid var(--border);border-radius:8px;margin-bottom:12px;background:#fff">
         <select id="modelProvider">
           <option value="gemini">Gemini</option>
@@ -447,7 +447,7 @@
       </form>
       <div class="toolbar">
         <button type="button" id="checkModels">Check all models</button>
-        <span class="sub" id="checkStatus" style="margin:0">Sends a short Cantonese test from this server to every model, including disabled ones.</span>
+        <span class="sub" id="checkStatus" style="margin:0">Tests all permitted models, including disabled ones, with a short Cantonese prompt.</span>
       </div>
       <table>
         <thead><tr><th class="handle"></th><th>Order</th><th>Provider</th><th>Model</th><th>Base URL</th><th>Key</th><th>Status</th><th></th></tr></thead>
@@ -942,7 +942,7 @@ function applyProviderPreset() {
   if (gemini) {
     base.value = GEMINI_BASE;
     priority.value = "0";
-    if (!name.value || name.value === "qwen-plus" || name.value === "gemini-2.5-flash") name.value = "gemini-4-hydrogen";
+    if (!name.value || name.value === "gemini-2.5-flash") name.value = "gemini-4-hydrogen";
   } else if (base.value === GEMINI_BASE) {
     base.value = "";
     if (priority.value === "0") priority.value = "10";
@@ -965,7 +965,7 @@ async function loadModels() {
       el("td", {}, r.keyHint),
       el("td", { class: "wrap" }, checkCell(modelChecks.get(r.id))),
       el("td", {}, admin ? el("span", {},
-        el("button", { class: "link", onclick: async () => { await post("models/" + r.id, { enabled: !r.enabled }); loadModels(); } }, r.enabled ? "Disable" : "Enable"),
+        r.blocked ? "Blocked" : el("button", { class: "link", onclick: async () => { await post("models/" + r.id, { enabled: !r.enabled }); loadModels(); } }, r.enabled ? "Disable" : "Enable"),
         " · ",
         el("button", { class: "link", onclick: async () => { if (confirm("Remove " + r.model + "?")) { await del("models/" + r.id); loadModels(); } } }, "Remove"),
       ) : el("span", { class: "note" }, r.enabled ? "on" : "off")),
@@ -990,7 +990,7 @@ async function checkModels() {
   const status = document.getElementById("checkStatus");
   button.disabled = true;
   for (const row of document.querySelectorAll("#modelRows tr[data-id]")) modelChecks.set(row.dataset.id, "running");
-  status.textContent = "Checking every model…";
+  status.textContent = "Checking permitted models…";
   await loadModels();
   try {
     const results = await post("models/check", {});

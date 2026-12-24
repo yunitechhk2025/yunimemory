@@ -53,7 +53,23 @@ export async function customerEvidence(a:CustomerAccess,target:string,open:{text
     ? (chinese ? "根據 WhatsApp 對話，用四行、最多 180 個中文字概括客戶需要、最新進展、待確認事項和一個建議行動。"
       : "Give a WhatsApp customer overview in four short lines, at most 100 words. Cover their main need, latest development, open decision and one recommended next step.")
     : open.text;
-  const page = await customerWiki({...wikiAccess(a,target),question:summary ? undefined : question});
+  const linkedContext=async()=>{
+    let context:StatusContext|undefined;
+    if (mode==="documents") {
+      context=a===consoleReader || !config.linked
+        ? {coverage:isSimplified(lang)?"只能核对对话中提到的文件":chinese?"只可核對對話中提到的文件":"Only document references in chats are available",facts:[]}
+        : await statusContext(a,target,chinese,"Drive",lang);
+    } else if (status || overview) {
+      context=whatsAppOnly ? {coverage:"WhatsApp",facts:[]} : a===consoleReader || !config.linked
+        ? {coverage:chinese?"控制台預覽只包含 WhatsApp":"WhatsApp only in console preview",facts:[]}
+        : await statusContext(a,target,chinese,undefined,lang);
+    }
+    return context;
+  };
+  const [page,context]=await Promise.all([
+    customerWiki({...wikiAccess(a,target),question:summary ? undefined : question}),
+    linkedContext(),
+  ]);
   let items = page.items;
   if (summary) {
     items = statusHistory(items);
@@ -65,16 +81,6 @@ export async function customerEvidence(a:CustomerAccess,target:string,open:{text
     items = ranked.map(r=>r.item);
   }
   const evidence = wikiBrief(items,Math.min(2000,Math.floor(config.agent.contextWindowTokens*0.08)),3400,lang);
-  let context:StatusContext|undefined;
-  if (mode==="documents") {
-    context=a===consoleReader || !config.linked
-      ? {coverage:isSimplified(lang)?"只能核对对话中提到的文件":chinese?"只可核對對話中提到的文件":"Only document references in chats are available",facts:[]}
-      : await statusContext(a,target,chinese,"Drive",lang);
-  } else if (status || overview) {
-    context=whatsAppOnly ? {coverage:"WhatsApp",facts:[]} : a===consoleReader || !config.linked
-      ? {coverage:chinese?"控制台預覽只包含 WhatsApp":"WhatsApp only in console preview",facts:[]}
-      : await statusContext(a,target,chinese,undefined,lang);
-  }
   const authorize = async () => {
     const params:unknown[] = a===consoleReader ? [config.archiveId] : [];
     const check=permission(a,params);

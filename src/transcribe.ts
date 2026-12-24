@@ -1,3 +1,4 @@
+import {allowedModel} from "./model-policy.ts";
 import {failure,measure,StageError} from "./diagnostics.ts";
 import { numberASession } from "./number-a.ts";
 // Speech-to-text target. An enabled Gemini route is used first. A row in
@@ -78,14 +79,14 @@ export async function activeTranscribe(): Promise<TranscribeTarget | null> {
   const row = await storedConfig();
   if (row) {
     const apiKey = String(row.api_key || "").trim();
-    if (!row.enabled || !apiKey) return null;
+    if (!row.enabled || !apiKey || !allowedModel(row.model,row.base_url)) return null;
     return {
       baseUrl: String(row.base_url).replace(/\/$/, ""),
       apiKey,
       model: String(row.model).trim(),
     };
   }
-  if (!config.transcribe.apiKey) return null;
+  if (!config.transcribe.apiKey || !allowedModel(config.transcribe.model,config.transcribe.baseUrl)) return null;
   return {
     baseUrl: config.transcribe.baseUrl,
     apiKey: config.transcribe.apiKey,
@@ -113,7 +114,7 @@ export async function transcribeView(): Promise<{
     return {
       baseUrl: String(row.base_url),
       model: String(row.model),
-      enabled: Boolean(row.enabled),
+      enabled: row.enabled && allowedModel(row.model,row.base_url),
       keyHint: apiKey ? hint(apiKey) : "",
       source: "admin",
       geminiModel,
@@ -123,7 +124,7 @@ export async function transcribeView(): Promise<{
     return {
       baseUrl: config.transcribe.baseUrl,
       model: config.transcribe.model,
-      enabled: true,
+      enabled: allowedModel(config.transcribe.model,config.transcribe.baseUrl),
       keyHint: hint(config.transcribe.apiKey),
       source: "env",
       geminiModel,
@@ -164,6 +165,7 @@ export async function saveTranscribeConfig(input: {
   const model = input.model.trim();
   if (!model || model.length > 120) throw new Error("Model is required");
   if (!acceptableBaseUrl(baseUrl)) throw new Error("Base URL must be https (or http://localhost)");
+  if (!allowedModel(model,baseUrl)) throw new Error("This speech model or endpoint is blocked.");
   if (!apiKey) throw new Error("API key required");
   await pool.query(
     `INSERT INTO transcribe_config (id, base_url, model, api_key, enabled, updated_at)

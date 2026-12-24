@@ -172,7 +172,7 @@ async function transcribe(row:Recording,buffered?:Buffer) {
 }
 
 const activeVoice=new Set<string>();
-const voiceSlots=2;
+const voiceSlots=3;
 
 async function dispatchVoice() {
   const phone=config.channels.agent?.phoneNumberId;
@@ -189,7 +189,7 @@ async function dispatchVoice() {
           AND (md.transcribe_attempts=0 OR md.last_attempt_at IS NULL OR md.last_attempt_at<now()-interval '5 seconds')
           AND NOT EXISTS (
           SELECT 1 FROM transcripts t WHERE t.media_id=md.id)))
-    ORDER BY md.id LIMIT $5`,[phone,[...activeVoice],enabled,config.transcribe.maxAttempts,voiceSlots-activeVoice.size]);
+    ORDER BY row_number() OVER (PARTITION BY cv.id ORDER BY md.id),md.id LIMIT $5`,[phone,[...activeVoice],enabled,config.transcribe.maxAttempts,voiceSlots-activeVoice.size]);
   for(const row of rows){
     activeVoice.add(row.id);
     void prepareVoice(row,enabled).finally(()=>activeVoice.delete(row.id))
@@ -246,9 +246,8 @@ export async function runWorker(respond=replyToAgentConversations): Promise<neve
     workRequested = false;
     try {
       await ingestPendingEvents();
-      await keepPendingAgentTyping();
       void prepareMedia();
-      await dispatchVoice();
+      await Promise.all([keepPendingAgentTyping(),dispatchVoice()]);
       scheduleCustomerSync();
       await respond(kick);
       scheduleFeedback();

@@ -82,7 +82,7 @@ export const config = {
   agent: {
     baseUrl: (process.env.LLM_BASE_URL || "").replace(/\/$/, ""),
     apiKey: process.env.LLM_API_KEY || "",
-    model: process.env.LLM_MODEL || "qwen-plus",
+    model: process.env.LLM_MODEL?.trim() || "",
     systemPrompt: systemPrompt(),
     contextWindowTokens: contextWindowTokens(),
     /** Messages from the same customer's human-number chat given as background; 0 disables. */

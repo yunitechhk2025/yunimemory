@@ -1,6 +1,7 @@
+import {sharedAccess} from "../intelligence/shared-access.ts";
 import {failure,mark,measure,StageError,timings,type Stage} from "../diagnostics.ts";
 import { identify,checkOwner } from "../intelligence/owner.ts";
-import { orchestrate,recentConversation,type Response } from "../intelligence/orchestrator.ts";
+import { orchestrate,type Response } from "../intelligence/orchestrator.ts";
 import { trace,writeAnswer,type ModelTrace } from "../intelligence/model.ts";
 import { inboundTurn,type ArchiveResult } from "./archive.ts";
 import { visualEnabled } from "../number-a-media.ts";
@@ -12,7 +13,7 @@ import { config } from "../config.ts";
 import { executivePrompt,discreetReplies } from "../executive.ts";
 import { buildConversationPrompt, type HistoryRow } from "./history.ts";
 import { pool } from "../db.ts";
-import { demoCommand } from "../cases/whatsapp-command.ts";
+import { demoCommand, isDemoCommand } from "../cases/whatsapp-command.ts";
 import { completeChat, type ChatMessage, type ImagePart } from "../llm.ts";
 import { plainWhatsApp } from "../plain-whatsapp.ts";
 import { redactSensitive } from "../sensitive.ts";
@@ -22,6 +23,7 @@ import { deliverPrepared, resumePrepared } from "./delivery.ts";
 import { beginTyping, endTyping, keepTyping } from "./typing.ts";
 import { findVideoInput, replyToVideo } from "./video.ts";
 
+const demoAccess=sharedAccess();
 const WHATSAPP_TEXT_LIMIT = 4096;
 const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const IMAGE_UNAVAILABLE = "[用户发送了一张图片，暂时无法读取图片内容]";
@@ -141,12 +143,12 @@ async function answer(run: {
     stage="prepare";
     stageStart=performance.now();
     if(owner && owner.epoch===role?.epoch && text && inbound.every(row=>row.trusted)) {
-      const demo=owner.mutable ? await demoCommand(run) : null;
+      const demo=owner.mutable && isDemoCommand(text) ? await demoAccess(true,checkOwner(owner),()=>demoCommand(run)) : null;
       if(demo) {
         const body=await trace.run(metrics,()=>writeAnswer({question:text,language:"english",purpose:"Demo case receipt",facts:demo},checkOwner(owner),true));
         response={text:body,route:"demo",private:true};
       } else {
-        response=await trace.run(metrics,async()=>orchestrate(text,{owner,history:await measure("history",()=>recentConversation(owner))}));
+        response=await trace.run(metrics,()=>orchestrate(text,{owner}));
       }
       if(!await checkOwner(owner)()) throw new StageError("access","Owner expired");
     } else {
@@ -221,20 +223,19 @@ async function answer(run: {
   }
 }
 
-const active = new Map<string, boolean>();
+const active = new Set<string>();
 const maxReplies = 4;
 
 export async function replyToAgentConversations(onComplete?: () => void): Promise<void> {
   const phoneNumberId = config.channels.agent?.phoneNumberId;
   if (!phoneNumberId || active.size >= maxReplies) return;
-  await resumePrepared(undefined, [...active.keys()]);
+  await resumePrepared(undefined, [...active]);
   const transcribing = await transcriptionEnabled();
   const { rows } = await pool.query(
     `WITH batches AS (
        SELECT cv.id AS conversation_id, c.wa_id, p.after_id, min(m.id) AS first_id,
               max(m.id) AS trigger_message_id, max(m.sent_at) AS last_inbound_at,
-              (array_agg(m.wa_message_id ORDER BY m.id DESC))[1] AS wa_message_id,
-              EXISTS(SELECT 1 FROM boss_numbers b WHERE b.wa_id=c.wa_id) AS boss
+              (array_agg(m.wa_message_id ORDER BY m.id DESC))[1] AS wa_message_id
        FROM conversations cv
        JOIN contacts c ON c.id = cv.contact_id
        CROSS JOIN LATERAL (
@@ -245,7 +246,7 @@ export async function replyToAgentConversations(onComplete?: () => void): Promis
        WHERE cv.channel = 'agent' AND cv.business_phone_number_id = $1 AND cv.id <> ALL($2::bigint[])
        GROUP BY cv.id, c.wa_id, p.after_id
      ), ready AS (
-       SELECT *, row_number() OVER (PARTITION BY boss ORDER BY first_id) AS position
+       SELECT *
        FROM batches b WHERE NOT EXISTS (
          SELECT 1 FROM messages m JOIN media md ON md.message_id=m.id
          WHERE m.conversation_id=b.conversation_id AND m.direction='inbound'
@@ -255,14 +256,14 @@ export async function replyToAgentConversations(onComplete?: () => void): Promis
              AND md.transcribe_attempts<$4 AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.media_id=md.id)))
        )
      )
-     SELECT * FROM ready WHERE NOT boss OR position=1 ORDER BY first_id LIMIT 5`,
-    [phoneNumberId, [...active.keys()], transcribing, config.transcribe.maxAttempts],
+     SELECT * FROM ready ORDER BY first_id LIMIT $5`,
+    [phoneNumberId, [...active], transcribing, config.transcribe.maxAttempts, maxReplies-active.size],
   );
   const pending: Promise<void>[] = [];
   for (const row of rows) {
     if (active.size >= maxReplies) break;
-    if (active.has(row.conversation_id) || (row.boss && [...active.values()].includes(true))) continue;
-    active.set(row.conversation_id, row.boss);
+    if (active.has(row.conversation_id)) continue;
+    active.add(row.conversation_id);
     const task = timings.run([],()=>answer({
       conversationId: row.conversation_id,
       waId: row.wa_id,
@@ -272,7 +273,7 @@ export async function replyToAgentConversations(onComplete?: () => void): Promis
       lastInboundAt: row.last_inbound_at,
       transcribing,
     })).finally(() => active.delete(row.conversation_id));
-    if (onComplete) void task.then(onComplete, () => console.error("Agent reply failed"));
+    if (onComplete) void task.then(onComplete, () => { console.error("Agent reply failed"); onComplete(); });
     else pending.push(task);
   }
   await Promise.all(pending);

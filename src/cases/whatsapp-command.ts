@@ -3,7 +3,7 @@ import { caseView, createCase } from "./service.ts";
 import { linkWhatsAppSource } from "./sources.ts";
 import { DemoError } from "./workflows.ts";
 
-function isDemoCommand(text: string | null): boolean {
+export function isDemoCommand(text: string | null): boolean {
   return Boolean(text && /^\/demo(?:\s|$)/i.test(text.trim()));
 }
 

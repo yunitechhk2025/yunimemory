@@ -19,6 +19,8 @@ Yuni Memory records WhatsApp conversations and runs Yuni's customer and boss ass
 
 ## Agent implementation and verification
 
+- Keep Qwen and DashScope out of runtime requests, fallback routes, probes, transcription and real-provider evaluation. Use Gemini for release evaluation. Test blocked model settings with intercepted requests only.
+
 - Keep all natural-language intent and reply decisions for boss text, transcripts and admin preview in the shared AI orchestration flow. Do not introduce regex, keyword routers or canned replies. Keep server authority, schema validation, evidence computation and redaction independent of the model.
 - Preserve earlier regressions. After each revision run `npm run check` to regenerate and compare the fictional QA dataset on the current handlers. Keep historical fixtures separate from live-path tests. Report simulated and configured-provider results separately. Never export private customer data.
 

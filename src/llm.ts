@@ -1,3 +1,4 @@
+import {allowedModel} from "./model-policy.ts";
 import {failure,mark,measure,StageError,type Stage} from "./diagnostics.ts";
 import type {Language} from "./language.ts";
 // Tries configured models in priority order. The env LLM_* model joins that order
@@ -75,6 +76,7 @@ type ListedRoute = {
   baseUrl: string;
   priority: number;
   enabled: boolean;
+  blocked: boolean;
   keyHint: string;
   source: "admin" | "env";
 };
@@ -108,8 +110,13 @@ function byRouteOrder(a: { priority: number; source: "admin" | "env" }, b: { pri
   return a.priority - b.priority || (a.source === "env" ? 1 : 0) - (b.source === "env" ? 1 : 0);
 }
 
+function environmentEnabled() {
+  const {model,baseUrl,apiKey}=config.agent;
+  return Boolean(apiKey && allowedModel(model,baseUrl));
+}
+
 export async function listRoutes(): Promise<ListedRoute[]> {
-  const envOn = Boolean(config.agent.baseUrl && config.agent.apiKey);
+  const envOn = environmentEnabled();
   const [{ rows }, envPriority] = await Promise.all([
     pool.query(
       `SELECT id, provider, model, base_url, api_key, priority, enabled
@@ -123,7 +130,8 @@ export async function listRoutes(): Promise<ListedRoute[]> {
     model: row.model as string,
     baseUrl: row.base_url as string,
     priority: row.priority as number,
-    enabled: row.enabled as boolean,
+    enabled: row.enabled && allowedModel(row.model,row.base_url),
+    blocked: !allowedModel(row.model,row.base_url),
     keyHint: hint(row.api_key as string),
     source: "admin" as const,
   }));
@@ -135,6 +143,7 @@ export async function listRoutes(): Promise<ListedRoute[]> {
       baseUrl: config.agent.baseUrl,
       priority: envPriority,
       enabled: true,
+      blocked: false,
       keyHint: hint(config.agent.apiKey),
       source: "env",
     });
@@ -251,16 +260,16 @@ async function probe(route: Route): Promise<{ ok: boolean; ms: number; text?: st
   }
 }
 
-/** Calls every route (disabled ones too) from this server, so region blocks show up per model. */
+/** Check each permitted route, including disabled models. */
 export async function checkAllRoutes(): Promise<{ id: string; model: string; ok: boolean; ms: number; text?: string; error?: string }[]> {
   const { rows } = await pool.query("SELECT id, model, base_url, api_key FROM llm_routes ORDER BY priority, id");
-  const routes = rows.map((row) => ({
+  const routes = rows.filter(row=>allowedModel(row.model,row.base_url)).map((row) => ({
     id: String(row.id),
     model: row.model as string,
     baseUrl: String(row.base_url).replace(/\/$/, ""),
     apiKey: row.api_key as string,
   }));
-  if (config.agent.baseUrl && config.agent.apiKey) {
+  if (environmentEnabled()) {
     routes.push({
       id: "env",
       model: config.agent.model,
@@ -282,12 +291,12 @@ async function geminiOrSavedRoute(id?: number): Promise<Route | null> {
         `SELECT model, base_url, api_key FROM llm_routes WHERE id = $1`,
         [id],
       );
-  const routes = rows.map((row) => ({
+  const routes = rows.filter(row=>allowedModel(row.model,row.base_url)).map((row) => ({
     model: row.model as string,
     baseUrl: String(row.base_url).replace(/\/$/, ""),
     apiKey: row.api_key as string,
   }));
-  const directGemini = id == null && config.agent.baseUrl === GEMINI_OPENAI_BASE && config.agent.apiKey
+  const directGemini = id == null && config.agent.baseUrl === GEMINI_OPENAI_BASE && environmentEnabled()
     ? config.agent
     : null;
   return routes[0] ?? directGemini;
@@ -361,7 +370,7 @@ function messageText(content: unknown): string {
 }
 
 async function enabledRoutes(): Promise<OrderedRoute[]> {
-  const envOn = Boolean(config.agent.baseUrl && config.agent.apiKey);
+  const envOn = environmentEnabled();
   const [{ rows }, envPriority] = await Promise.all([
     pool.query(
       `SELECT model, base_url, api_key, priority, provider FROM llm_routes
@@ -369,7 +378,7 @@ async function enabledRoutes(): Promise<OrderedRoute[]> {
     ),
     envOn ? envLlmPriority() : Promise.resolve(ENV_PRIORITY_DEFAULT),
   ]);
-  const routes: OrderedRoute[] = rows.map((row) => ({
+  const routes: OrderedRoute[] = rows.filter(row=>allowedModel(row.model,row.base_url)).map((row) => ({
     model: row.model as string,
     baseUrl: String(row.base_url).replace(/\/$/, ""),
     apiKey: row.api_key as string,
@@ -388,7 +397,13 @@ async function enabledRoutes(): Promise<OrderedRoute[]> {
     });
   }
   routes.sort(byRouteOrder);
-  return routes;
+  const seen=new Set<string>();
+  return routes.filter(route=>{
+    const key=routeKey(route);
+    if(seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export async function officialGeminiApiKey(preferredModel: string): Promise<string | null> {
@@ -547,23 +562,31 @@ export async function describeWikiPhoto(image:ImagePart, allowed:()=>Promise<boo
 }
 
 export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<boolean>,limit=1024,
-  accept?:(value:unknown,model:string,key:string)=>boolean,stage:Stage="planner",attempt=1) {
+  accept?:(value:unknown,model:string,key:string)=>boolean,stage:Stage="planner",attempt=1,until=Infinity) {
   const begin=performance.now();
   const routes=await enabledRoutes();
-  if(!routes.length) mark(stage,begin,"missing_model",attempt);
+  if(!routes.length) {
+    mark(stage,begin,"missing_model",attempt);
+    if(accept) throw new StageError("missing_model","No enabled chat model");
+    return;
+  }
   const writerLimit=attempt===1 ? 4096 : 6144;
   const outputBudget=stage==="writer"
     ? Math.max(2048,Math.min(writerLimit,config.agent.contextWindowTokens-estimatePromptTokens(messages)))
     : 2048;
-  const deadline=performance.now()+15000;
-  for(const [index,route] of routes.entries()){
+  const deadline=Math.min(until,performance.now()+(stage==="writer"?20_000:15_000));
+  let terminal:StageError|undefined;
+  for(const route of routes){
     const start=performance.now();
     const remaining=deadline-start;
-    if(remaining<=0) return;
-    const signal=AbortSignal.timeout(Math.ceil(remaining/Math.min(routes.length-index,2)));
+    if(remaining<=0) {
+      mark(stage,start,"timeout",attempt);
+      throw new StageError("timeout","Stage deadline reached");
+    }
+    const signal=AbortSignal.timeout(Math.ceil(remaining));
     if(!await authorized()) {
       mark(stage,start,"access",attempt);
-      return;
+      throw new StageError("access","Access changed");
     }
     try {
       const {message,finishReason}=await request(route,messages,undefined,undefined,signal,outputBudget);
@@ -579,8 +602,7 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
       }
       const plan:unknown=JSON.parse(content.replace(/^```(?:json)?\s*([\s\S]*)\s*```$/iu,"$1"));
       if(!await authorized()){
-        mark(stage,start,"access",attempt);
-        return;
+        throw new StageError("access","Access changed");
       }
       if(accept && !accept(plan,route.model,routeKey(route))){
         mark(stage,start,"invalid_schema",attempt);
@@ -589,7 +611,12 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
       mark(stage,start,stage==="verifier" && (plan as {valid?:boolean})?.valid===false?"rejected":undefined,attempt);
       return plan;
     } catch (err) {
-      mark(stage,start,signal.aborted?"timeout":failure(err),attempt,err instanceof StageError?err.http:undefined);
+      const reason=signal.aborted?"timeout":failure(err);
+      const http=err instanceof StageError?err.http:undefined;
+      mark(stage,start,reason,attempt,http);
+      if(reason==="timeout" || reason==="access") throw new StageError(reason,"Stage stopped");
+      if(http && http>=400 && http<500 && http!==408) terminal=new StageError("provider","Request rejected",http);
     }
   }
+  if(terminal) throw terminal;
 }

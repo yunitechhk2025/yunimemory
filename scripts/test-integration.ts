@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 
 const id = randomBytes(6).toString("hex");
-const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`, `yuni_learning_test_${id}`, `yuni_brief_test_${id}`, `yuni_activity_test_${id}`, `yuni_ai_test_${id}`, `yuni_simulate_test_live_${id}`] as const;
+const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`, `yuni_learning_test_${id}`, `yuni_brief_test_${id}`, `yuni_activity_test_${id}`, `yuni_ai_test_${id}`, `yuni_simulate_test_live_${id}`, `yuni_speed_test_${id}`] as const;
 const databases: string[] = [];
 const work = await mkdtemp(join(tmpdir(), "yuni-integration-"));
 const localDatabase = process.env.YUNI_TEST_DATABASE_URL;
@@ -37,7 +37,7 @@ async function connect(url: URL): Promise<pg.Client> {
 
 async function run(script: string, variables: NodeJS.ProcessEnv): Promise<void> {
   const child = spawn(process.execPath, [script], {
-    env: { PATH: process.env.PATH, ...variables },
+    env: { PATH: process.env.PATH, LLM_MODEL:"gemini-fixture", ...variables },
     stdio: "inherit",
   });
   const [code, signal] = await once(child, "exit");
@@ -68,6 +68,7 @@ try {
 
   const learning = { DATABASE_URL:urlFor(databaseNames[2]), WA_AGENT_PHONE_NUMBER_ID:"learning-test",
     WA_AGENT_VERIFY_TOKEN:"fixture", WA_AGENT_APP_SECRET:"fixture" };
+  await run("scripts/speed-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[7]),WA_AGENT_ACCESS_TOKEN:"fixture",ADMIN_PASSWORD:"fixture-admin"});
   await run("scripts/orchestrator-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[5]),WA_AGENT_ACCESS_TOKEN:"fixture",ADMIN_PASSWORD:"fixture-admin"});
   await run("scripts/activity-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[4]),WA_AGENT_ACCESS_TOKEN:"fixture",ADMIN_PASSWORD:"fixture-admin"});
   await run("scripts/brief-language-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[3]),WA_AGENT_ACCESS_TOKEN:"fixture",LLM_API_KEY:"fixture",LLM_BASE_URL:"http://127.0.0.1:1"});

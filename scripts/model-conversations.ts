@@ -62,6 +62,9 @@ await Promise.all([
     await check("how many custom do i have","9 distinct contacts",s=>/\b(9|nine)\b/iu.test(s));
   })()
 ]);
+await check("帮我总结我的客户都有哪些。","Chinese contact list • first 8 of 9",(text,scope)=>
+  !!scope && "kind" in scope && scope.report==="list" && scope.total===9 && /[\u4e00-\u9fff]/u.test(text) &&
+  ["Avery","Max","June","Ira","Juneau","Ellis","Sam","Robin"].every(name=>text.includes(name)));
 const phone="85290001109";
 const jid=phone+"@s.whatsapp.net";
 await pool.query("INSERT INTO linked_chats(session_id,jid,phone_digits,saved_name,is_group) VALUES ($1,$2,$3,$4,false)",

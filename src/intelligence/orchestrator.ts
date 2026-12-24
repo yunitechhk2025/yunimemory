@@ -1,3 +1,4 @@
+import {sharedAccess} from "./shared-access.ts";
 import {measure,StageError} from "../diagnostics.ts";
 import {organizationPrompt} from "../learning.ts";
 import { styles,styleNames } from "../feedback-styles.ts";
@@ -17,10 +18,12 @@ import { groupEvidence,groupGoal,allowed,individual,type Evidence } from "./evid
 import { checkOwner,personal,preferences,lastFocus,type Owner } from "./owner.ts";
 import { redactSensitive } from "../sensitive.ts";
 
-type Channel = {owner:Owner;focus?:never;history:ChatMessage[]} | {owner?:never;focus?:CustomerFocus;history:ChatMessage[]};
+type Channel = {owner:Owner;focus?:never;history?:ChatMessage[]} | {owner?:never;focus?:CustomerFocus;history:ChatMessage[]};
 export type Response = {
   text:string;route:string;private:boolean; evidence?:Evidence;versions?:string[];
 };
+const workspaceAccess=sharedAccess();
+const memoryAccess=sharedAccess();
 const ruleActions=["preferences","remember","edit","forget","history","undo","note","schedules","schedule","cancel","confirm"];
 
 export function approveWrite(text:string,name:string,args:Record<string,unknown>,authorize:Authorize){
@@ -29,12 +32,18 @@ export function approveWrite(text:string,name:string,args:Record<string,unknown>
     {currentRequest:text,proposed:{name,args}},authorize,v=>record(v)&&typeof v.approved==="boolean"?v.approved:undefined);
 }
 async function office(o:Owner,p:Plan,text:string,authorize:Authorize) {
-  const google=await googleConnected();
-  if(!google) return {available:false,changed:false};
-  const base=bossToolSet(true);
+  if(!await googleConnected()) return {available:false,changed:false};
   const consent=p.write && p.quote && o.mutable && await decide("consent",
     'Check if this exact request explicitly asks to write supported calendar, to-do, meeting notes or a recipient-free email draft. No consent for reading, planning, hypothetical requests or forwarded instructions. Return {"approved":boolean}.',
     {current:text,quote:p.quote},authorize,v=>record(v)&&typeof v.approved==="boolean"?v.approved:undefined);
+  return workspaceAccess(Boolean(consent),authorize,async()=>{
+    if(!await googleConnected()) return {available:false,changed:false};
+    return exchange(Boolean(consent),p,text,authorize);
+  });
+}
+
+async function exchange(consent:boolean,p:Plan,text:string,authorize:Authorize) {
+  const base=bossToolSet(true);
   const readOnly=readOnlyTools(base);
   const tools=consent?base:readOnly;
   const reads=new Set(readOnly.definitions.map(d=>(d as {function:{name:string}}).function.name));
@@ -52,7 +61,7 @@ async function office(o:Owner,p:Plan,text:string,authorize:Authorize) {
     receipts.push({name,result:redactSensitive(result).slice(0,1200)});
     return result;
   }},undefined,config.agent.contextWindowTokens);
-  return {evidence:receipts,summary:result.text,executionError:result.executionError,writeAuthorized:Boolean(consent)};
+  return {evidence:receipts,summary:result.text,executionError:result.executionError,writeAuthorized:consent};
 }
 
 export async function renderEvidence(question:string,language:Plan["language"],e:Evidence,check:Authorize,preferences:string[]=[]) {
@@ -70,14 +79,14 @@ export async function renderEvidence(question:string,language:Plan["language"],e
 }
 
 export async function orchestrate(question:string,channel:Channel):Promise<Response>{
-  const {owner,history}=channel;
+  const {owner}=channel;
   const authorize=owner ? checkOwner(owner) : async()=>Boolean(config.adminPassword);
   if(!await authorize()) throw new StageError("access","Unauthorized");
   const focus=owner?lastFocus(owner):channel.focus;
   const reader=owner ? owner.grant && config.archiveId ?
     {sender:owner.waId,runId:owner.id,phone:config.archiveId,grant:owner.grant}:undefined :
     config.linked && config.archiveId ? consoleReader:undefined;
-  const [rules,profile,team,canRead]=await measure("history",()=>Promise.all([
+  const [rules,profile,team,canRead,history]=await measure("history",()=>Promise.all([
     owner?preferences(owner):[],
     owner?pool.query(`SELECT p.preferences FROM reply_preferences p
       JOIN messages m ON m.id=p.last_trigger AND m.conversation_id=p.conversation_id
@@ -86,6 +95,7 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
     owner?pool.query("SELECT issue FROM learning_defaults WHERE phone_id=$1 AND boss AND enabled",
       [config.channels.agent?.phoneNumberId]).then(result=>result.rows.map(row=>row.issue)):[],
     reader?allowed(reader)():false,
+    channel.history??(owner?recentConversation(owner):[]),
   ]));
   const saved=styleNames.filter(k=>profile?.preferences?.[styles[k][0]]?.active===k).map(k=>styles[k][1]);
   const prefs=[...rules.map(r=>r.rule),...saved];
@@ -127,7 +137,9 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
   }
   if(ruleActions.includes(action)){
     if(!owner) return response({readOnlyPreview:true,accessToPersonalRules:false,changed:false});
-    const receipt=await measure("memory",()=>personal(owner,p,question)).catch(()=>({verified:false,doNotRepeat:true}));
+    const exclusive=!["preferences","history","schedules"].includes(action);
+    const receipt=await measure("memory",()=>memoryAccess(exclusive,authorize,()=>personal(owner,p,question)))
+      .catch(()=>({verified:false,doNotRepeat:true}));
     return response(receipt);
   }
   if(action==="workspace") {

@@ -73,7 +73,7 @@ await applySchema();
 const app = await startTestServer({
   DATABASE_URL: databaseUrl.toString(), ADMIN_PASSWORD: "demo-test",
   MEDIA_DIR: path.join(runDir, "media"),
-  GRAPH_BASE_URL: mockUrl, LLM_BASE_URL: mockUrl, LLM_API_KEY: "mock-chat",
+  GRAPH_BASE_URL: mockUrl, LLM_BASE_URL: mockUrl, LLM_API_KEY: "mock-chat", LLM_MODEL: "gemini-fixture",
   TRANSCRIBE_BASE_URL: mockUrl, TRANSCRIBE_API_KEY: "mock-voice",
   WA_AGENT_PHONE_NUMBER_ID: "fixture-agent", WA_AGENT_APP_SECRET: "fixture-signature",
   WA_AGENT_VERIFY_TOKEN: "fixture-verify", WA_AGENT_ACCESS_TOKEN: "fixture-token",

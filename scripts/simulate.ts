@@ -13,7 +13,7 @@ let base = `http://localhost:${process.env.PORT || 3000}`;
 const sent: { phoneId: string; body: any }[] = [];
 const pictureBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==", "base64");
 const voiceRequests: string[] = [];
-let slowStarted=false;
+let slowStarted=0;
 let releaseSlow:()=>void;
 const slowGate=new Promise<void>(resolve=>{releaseSlow=resolve});
 const pictureCaption = "这张图片里面有什么？";
@@ -80,7 +80,7 @@ const mock = createServer(async (req, res) => {
       return;
     }
     if(recording.includes("held-voice")){
-      slowStarted=true;
+      slowStarted++;
       await slowGate;
     }
     res.end(JSON.stringify({ text: recording.includes("system-correction")
@@ -403,10 +403,10 @@ try {
     const start=sent.length;
     if(isolated){
       await postWebhook({channel:"agent",payload:envelope(agentPhone,"85230000001","messages",{
-        messages:[{from:testCustomer,id:"wamid.held."+run,timestamp:String(Math.floor(Date.now()/1000)),
-          type:"audio",audio:{id:"MEDIA_HELD_"+run,mime_type:"audio/ogg",voice:true}}]})});
-      for(let i=0;i<100 && !slowStarted;i++) await new Promise(resolve=>setTimeout(resolve,50));
-      assert.ok(slowStarted);
+        messages:[1,2].map(n=>({from:testCustomer,id:"wamid.held."+n+"."+run,timestamp:String(Math.floor(Date.now()/1000)),
+          type:"audio",audio:{id:"MEDIA_HELD_"+n+"_"+run,mime_type:"audio/ogg",voice:true}}))})});
+      for(let i=0;i<100 && slowStarted<2;i++) await new Promise(resolve=>setTimeout(resolve,50));
+      assert.equal(slowStarted,2);
     }
     const inbound={channel:"agent" as const,payload:envelope(agentPhone,"85230000001","messages",{
       messages:[{from:bossNumber,id:"wamid.archive.voice."+run,timestamp:String(Math.floor(Date.now()/1000)),
@@ -423,7 +423,7 @@ try {
       const held=()=>sent.slice(start).filter(item=>item.body.type==="text" && item.body.to===testCustomer);
       for(let i=0;i<100 && !held().length;i++) await new Promise(resolve=>setTimeout(resolve,50));
       assert.equal(held().length,1);
-      assert.equal(voiceRequests.filter(body=>body.includes("held-voice")).length,1);
+      assert.equal(voiceRequests.filter(body=>body.includes("held-voice")).length,2);
       assert.equal(voiceRequests.filter(body=>body.includes("archive-question")).length,1);
       const auth="Basic "+Buffer.from("fixture:"+process.env.ADMIN_PASSWORD).toString("base64");
       const results=await fetch(base+"/admin/api/agent-runs",{headers:{Authorization:auth}});
