@@ -1,3 +1,4 @@
+import {geminiRouting,saveGeminiTransport} from "../gemini-routing.ts";
 import {allowedModel} from "../model-policy.ts";
 import { randomBytes } from "node:crypto";
 import express from "express";
@@ -17,6 +18,24 @@ import { requireXhr } from "./request.ts";
 
 export function createSettingsRouter(wakeWorker: () => void) {
   const router = express.Router();
+
+  router.get("/api/gemini-routing", async (_req,res) => {
+    res.json(await geminiRouting());
+  });
+  router.post("/api/gemini-routing", (req,res,next) => {
+    if (requireXhr(req,res)) next();
+  }, express.json({limit:"1kb"}), async (req,res) => {
+    const transport = req.body?.transport;
+    if ((transport !== "native" && transport !== "compat") || Object.keys(req.body).length !== 1) {
+      res.status(400).json({error:"Choose Google GenAI SDK or OpenAI-compatible."});
+      return;
+    }
+    if (!await saveGeminiTransport(transport)) {
+      res.status(409).json({error:"The server has locked Gemini to OpenAI-compatible mode."});
+      return;
+    }
+    res.json(await geminiRouting());
+  });
 
   router.get("/api/models", async (_req, res) => {
     res.json(await listRoutes());

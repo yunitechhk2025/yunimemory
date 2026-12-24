@@ -16,6 +16,33 @@ export function unavailableMediaMessage(kind: string): string {
   return UNSCREENED_ATTACHMENT;
 }
 
+export function convertAudio(input: Buffer, output: "ogg" | "wav"): Promise<Buffer> {
+  const limit = output === "ogg" ? MAX_STORED_MEDIA_BYTES : 15_000_000;
+  const videoPolicy = output === "ogg" ? ["-vn"] : ["-map","0:v?","-c:v","copy"];
+  const codec = output === "ogg" ? ["-ar","24000","-c:a","libopus"] : ["-ar","16000","-c:a","pcm_s16le"];
+  return new Promise((resolve,reject) => {
+    const ffmpeg = spawn("ffmpeg", [
+      "-nostdin","-loglevel","error","-protocol_whitelist","pipe",
+      "-format_whitelist","ogg,mov,mp3,aac,amr,wav,flac,matroska,webm,aiff,caf",
+      "-i","pipe:0","-map","0:a:0",...videoPolicy,"-ac","1",...codec,"-f",output,"pipe:1",
+    ],{stdio:["pipe","pipe","ignore"],timeout:30000,killSignal:"SIGKILL",env:{PATH:process.env.PATH}});
+    const chunks: Buffer[] = [];
+    let length = 0;
+    ffmpeg.on("error",reject);
+    ffmpeg.stdin.on("error",()=>{});
+    ffmpeg.stdout.on("data",(chunk:Buffer) => {
+      length += chunk.length;
+      if (length > limit) ffmpeg.kill("SIGKILL");
+      else chunks.push(chunk);
+    });
+    ffmpeg.on("close",code => {
+      if (code || code === null || length === 0 || length > limit) reject(new Error());
+      else resolve(Buffer.concat(chunks,length));
+    });
+    ffmpeg.stdin.end(input);
+  });
+}
+
 function runLocal(command: string, args: string[], input: Buffer): Promise<string | null> {
   return new Promise((resolve) => {
     const child = spawn(command, args, {

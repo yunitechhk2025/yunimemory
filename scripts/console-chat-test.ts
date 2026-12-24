@@ -3,7 +3,7 @@ import { once } from "node:events";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
 
-test("console chat is gated, text only and cannot select identities, roles or tools", async () => {
+test("console chat is gated, strictly typed and cannot select identities, roles or tools", async () => {
   process.env.DATABASE_URL = "postgresql://fixture@127.0.0.1/unused";
   process.env.ADMIN_PASSWORD = "console-test";
   const {createApp} = await import("../src/app.ts");
@@ -36,7 +36,7 @@ test("console chat is gated, text only and cannot select identities, roles or to
     const sent:{history:unknown[]}[]=[];
     const input={value:"",style:{},focus(){}};
     const form:{onsubmit?:(event:unknown)=>Promise<void>}={};
-    const page=html.slice(html.indexOf("const askHistory ="),html.indexOf('byId("askNew").onclick'));
+    const page=html.slice(html.indexOf("const askHistory ="),html.indexOf('window.addEventListener("pagehide"'));
     runInNewContext(page,{
       askInput:input,askStatus:{},askLog:{append(){}},state:{view:"ask"},byId:(id:string)=>id==="askForm"?form:{},
       el:()=>({querySelector:()=>({})}),post:async (_:string,request:{text:string})=>{
@@ -52,4 +52,34 @@ test("console chat is gated, text only and cannot select identities, roles or to
   } finally {
     app.close();
   }
+});
+
+test("new and existing proxy sites stream only the chat upload route above the webhook cap",async()=>{
+  const {readFileSync,writeFileSync,mkdirSync,mkdtempSync,rmSync}=await import("node:fs");
+  const {tmpdir}=await import("node:os");
+  const {execFileSync}=await import("node:child_process");
+  const template="deploy/nginx/host/yunimemory.conf.template";
+  const media="location = /admin/api/agent-chat/media";
+  for(const path of [template,"deploy/nginx/templates/default.conf.template"]){
+    const source=readFileSync(path,"utf8");
+    assert.ok(source.includes("client_max_body_size 6m;"));
+    const location=source.split(media)[1].split("}")[0];
+    for(const setting of ["client_max_body_size 17m;","proxy_request_buffering off;","proxy_http_version 1.1;","proxy_read_timeout 420s;"])
+      assert.ok(location.includes(setting));
+  }
+  const dir=mkdtempSync(tmpdir()+"/yuni-proxy-");
+  try {
+    mkdirSync(dir+"/conf.d");
+    const path=dir+"/conf.d/vhosts";
+    const other="server {\n server_name unrelated.test;\n location / { proxy_pass http://other; }\n}\n";
+    writeFileSync(path,other+"server {\n server_name yuni.test;\n location / { proxy_pass http://old; }\n}\n");
+    const script=readFileSync("deploy/deploy.sh","utf8").split("<<'PY'\n")[1].split("\nPY\n")[0];
+    for(const port of [3000,4000]){
+      execFileSync("python3",["-","yuni.test","127.0.0.1:"+port,template,dir],{input:script});
+      const rendered=readFileSync(path,"utf8");
+      assert.ok(rendered.startsWith(other));
+      assert.equal(rendered.split(media).length,2);
+      assert.equal(rendered.split("proxy_pass http://127.0.0.1:"+port+";").length,3);
+    }
+  } finally {rmSync(dir,{recursive:true,force:true})}
 });

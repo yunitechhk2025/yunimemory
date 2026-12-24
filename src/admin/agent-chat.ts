@@ -1,3 +1,4 @@
+import {adminVideoStatus,parseUpload,readVisual,readVoice,UploadError,uploadLimit} from "./chat-media.ts";
 import { failure,safeTimings,timings,type Timing } from "../diagnostics.ts";
 import { orchestrate } from "../intelligence/orchestrator.ts";
 import { startFocus,takeFocus } from "../conversation/follow-up.ts";
@@ -23,14 +24,20 @@ function validText(value: unknown): value is string {
   return typeof value === "string" && value.length <= maxLength && !!value.trim();
 }
 
-function buildPrompt(body: unknown): ChatMessage[] | null {
-  if (!body || typeof body !== "object" || !("text" in body) || !validText(body.text) ||
+type Turn = {text:string; focus?:string; history?:{text:string;reply:string}[]};
+function validTurn(body:unknown): body is Turn {
+  if (!body || typeof body !== "object" || !("text" in body) || typeof body.text!=="string" || body.text.length>maxLength ||
       ("focus" in body && (typeof body.focus !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(body.focus))) ||
-      Object.keys(body).some(key => key !== "text" && key !== "history" && key !== "focus")) return null;
+      Object.keys(body).some(key => key !== "text" && key !== "history" && key !== "focus")) return false;
   const history = "history" in body ? body.history : [];
   if (!Array.isArray(history) || history.length > maxTurns || !history.every(turn =>
     turn && typeof turn === "object" && Object.keys(turn).length === 2 &&
-    validText(turn.text) && validText(turn.reply))) return null;
+    validText(turn.text) && validText(turn.reply))) return false;
+  return true;
+}
+
+function buildPrompt(body:Turn): ChatMessage[] | null {
+  const history=body.history??[];
 
   const system: ChatMessage = {role:"system", content:consolePrompt()};
   const text = redactSensitive(body.text.trim());
@@ -49,25 +56,45 @@ function buildPrompt(body: unknown): ChatMessage[] | null {
   return [system,...recent,current];
 }
 
-agentChat.post("/", (req,res,next) => {
+agentChat.get("/video",async (_req,res)=>{
+  res.json({mode:await adminVideoStatus()});
+});
+
+const guard:express.RequestHandler = (req,res,next) => {
   if (requireXhr(req,res)) next();
-}, express.json({limit:(2 * maxTurns + 1) * maxLength * 6 + 1024}), async (req,res) => {
-  const prompt = buildPrompt(req.body);
-  if (!prompt) {
-    res.status(400).json({error:"Check the chat history or shorten your message. The limit is 4,096 characters."});
-    return;
-  }
+};
+const handle:express.RequestHandler = async (req,res) => {
   const stages:Timing[]=[];
   try {
+    const upload = req.route.path === "/media" ? await parseUpload(req.body,req.get("content-type")??"") : undefined;
+    const body:unknown=upload ? upload.turn : req.body;
+    if (!validTurn(body)) throw new UploadError("Check the chat history or shorten your message. The limit is 4,096 characters.");
+    let text=redactSensitive(body.text.trim());
+    if (upload) {
+      const {file}=upload;
+      if (file.kind!=="voice") {
+        res.json(await timings.run(stages,()=>readVisual(file,text,req.get("X-Yuni-Video-Key")==="reuse-once")));
+        return;
+      }
+      const transcript=await timings.run(stages,()=>readVoice(file));
+      text=[text,transcript].filter(Boolean).join("\n");
+    }
+    const prompt=buildPrompt({...body,text});
+    if (!prompt) throw new UploadError("Use a shorter message or recording. Text and transcript together must fit 4,096 characters.");
     const original=String(prompt.at(-1)!.content);
-    const response=await timings.run(stages,()=>orchestrate(original,{focus:takeFocus(req.body.focus),history:prompt.slice(1,-1)}));
+    const response=await timings.run(stages,()=>orchestrate(original,{focus:takeFocus(body.focus),history:prompt.slice(1,-1)}));
     const focus=response.evidence?.scope;
     res.json({text:original,private:response.private,focus:focus ? startFocus(focus):undefined,reply:response.text});
   } catch (err) {
+    if (err instanceof UploadError) {
+      res.status(err.status).json({error:err.message});
+      return;
+    }
     const last=safeTimings(stages).at(-1);
     const reason=last?.reason??failure(err);
     const stage=last?.reason ? last.stage : reason==="invalid_reply" ? "format" : undefined;
-    const error=reason==="missing_model" ? "No enabled chat model. Check Settings → AI models." :
+    const error=reason==="unavailable" ? "Check Settings → Voice transcription." :
+      reason==="missing_model" ? "No enabled chat model. Check Settings → AI models." :
       reason==="access" ? "Access changed. Check your permissions and try again." :
       reason==="timeout" ? "The request timed out. Please retry." :
       reason==="provider" && last?.http===429 ? "The model is busy. Please retry shortly." :
@@ -78,8 +105,12 @@ agentChat.post("/", (req,res,next) => {
     console.warn("Admin chat failed", {stage,reason,http:last?.http,attempt:last?.attempt});
     res.status(503).json({error,stage,reason});
   }
-});
+};
+
+agentChat.post("/",guard,express.json({limit:(2 * maxTurns + 1) * maxLength * 6 + 1024}),handle);
+agentChat.post("/media",guard,express.raw({type:"multipart/form-data",limit:uploadLimit,inflate:false}),handle);
 
 agentChat.use(((err, _req, res, _next) => {
-  res.status(err.status === 413 ? 413 : 400).json({error:"Invalid chat request. Start a new chat or shorten your message."});
+  if (err.status===413) res.status(413).json({error:"Request too large. Use a smaller file or shorter message."});
+  else res.status(400).json({error:"Invalid chat request. Start a new chat or shorten your message."});
 }) satisfies express.ErrorRequestHandler);

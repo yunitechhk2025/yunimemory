@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -8,7 +7,7 @@ import { fileTypeFromBuffer } from "file-type";
 import { notifyChats } from "./admin/chat-updates.ts";
 import { config } from "./config.ts";
 import { pool } from "./db.ts";
-import { MAX_STORED_MEDIA_BYTES, MAX_PROMPT_IMAGE_BYTES, PROMPT_IMAGES, unavailableMediaMessage } from "./local-media.ts";
+import { convertAudio, MAX_STORED_MEDIA_BYTES, MAX_PROMPT_IMAGE_BYTES, PROMPT_IMAGES, unavailableMediaMessage } from "./local-media.ts";
 import { numberADigits, numberASession } from "./number-a.ts";
 import { redactSensitive } from "./sensitive.ts";
 import { describeWikiPhoto, listRoutes } from "./llm.ts";
@@ -102,30 +101,6 @@ async function savePreview(msg:WAMessage,id:string,current:()=>boolean) {
   return true;
 }
 
-function browserAudio(input: Buffer): Promise<Buffer> {
-  return new Promise((resolve,reject) => {
-    const ffmpeg = spawn("ffmpeg", [
-      "-nostdin","-loglevel","error","-protocol_whitelist","pipe",
-      "-format_whitelist","ogg,mov,mp3,aac,amr,wav,flac,matroska,webm,aiff,caf",
-      "-i","pipe:0","-map","0:a:0","-vn","-ac","1","-ar","24000","-c:a","libopus","-f","ogg","pipe:1",
-    ],{stdio:["pipe","pipe","ignore"],timeout:30000,killSignal:"SIGKILL",env:{PATH:process.env.PATH}});
-    const chunks: Buffer[] = [];
-    let length = 0;
-    ffmpeg.on("error",reject);
-    ffmpeg.stdin.on("error",()=>{});
-    ffmpeg.stdout.on("data",(chunk:Buffer) => {
-      length += chunk.length;
-      if (length > MAX_STORED_MEDIA_BYTES) ffmpeg.kill("SIGKILL");
-      else chunks.push(chunk);
-    });
-    ffmpeg.on("close",code => {
-      if (code || code === null || length === 0 || length > MAX_STORED_MEDIA_BYTES) reject(new Error());
-      else resolve(Buffer.concat(chunks,length));
-    });
-    ffmpeg.stdin.end(input);
-  });
-}
-
 export async function saveNumberAMedia(sock: WASocket, msg: WAMessage, id: string, kind: string,
   caption: string | null, current: () => boolean) {
   let reason = "Download unavailable";
@@ -150,7 +125,7 @@ export async function saveNumberAMedia(sock: WASocket, msg: WAMessage, id: strin
       if (format.hasAudio && !format.hasVideo) mime = audioType;
     }
     if (kind === "audio" && current() && (!mime || !formats.has(mime) || ["audio/amr","audio/aac"].includes(mime))) {
-      bytes = await browserAudio(bytes);
+      bytes = await convertAudio(bytes,"ogg");
       mime = "audio/ogg";
     }
     if (!mime?.startsWith(kind + "/") || !formats.has(mime) || !current()) throw new Error();

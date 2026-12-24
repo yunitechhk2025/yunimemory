@@ -1,4 +1,5 @@
-import {GEMINI_OPENAI_BASE,nativeGemini,nativeChat,nativeSpeech,type Decision} from "./gemini-native.ts";
+import {geminiRouting, type GeminiTransport} from "./gemini-routing.ts";
+import {GEMINI_OPENAI_BASE,directGemini,nativeGemini,nativeChat,nativeSpeech,type Decision} from "./gemini-native.ts";
 import {allowedModel} from "./model-policy.ts";
 import {failure,mark,measure,StageError,type Stage} from "./diagnostics.ts";
 import type {Language} from "./language.ts";
@@ -66,6 +67,7 @@ const ASK_TOOL = {
 };
 
 interface Route {
+  transport: GeminiTransport;
   model: string;
   baseUrl: string;
   apiKey: string;
@@ -120,12 +122,13 @@ function environmentEnabled() {
 
 export async function listRoutes(): Promise<ListedRoute[]> {
   const envOn = environmentEnabled();
-  const [{ rows }, envPriority] = await Promise.all([
+  const [{ rows }, envPriority, {transport}] = await Promise.all([
     pool.query(
       `SELECT id, provider, model, base_url, api_key, priority, enabled
        FROM llm_routes ORDER BY priority, id`,
     ),
     envOn ? envLlmPriority() : Promise.resolve(ENV_PRIORITY_DEFAULT),
+    geminiRouting(),
   ]);
   const routes: ListedRoute[] = rows.map((row) => ({
     id: String(row.id),
@@ -135,7 +138,7 @@ export async function listRoutes(): Promise<ListedRoute[]> {
     priority: row.priority as number,
     enabled: row.enabled && allowedModel(row.model,row.base_url),
     blocked: !allowedModel(row.model,row.base_url),
-    nativeGemini:nativeGemini({model:row.model,baseUrl:row.base_url}),
+    nativeGemini:transport === "native" && nativeGemini({model:row.model,baseUrl:row.base_url}),
     keyHint: hint(row.api_key as string),
     source: "admin" as const,
   }));
@@ -148,7 +151,7 @@ export async function listRoutes(): Promise<ListedRoute[]> {
       priority: envPriority,
       enabled: true,
       blocked: false,
-      nativeGemini:nativeGemini(config.agent),
+      nativeGemini:transport === "native" && nativeGemini(config.agent),
       keyHint: hint(config.agent.apiKey),
       source: "env",
     });
@@ -213,7 +216,7 @@ export function estimateChatInput(messages: ChatMessage[], tools?: Tools): numbe
   return estimatePromptTokens(messages, tools ? [...tools.definitions, ASK_TOOL] : undefined);
 }
 
-export function routeKey(route: Route) {
+export function routeKey(route: Omit<Route,"transport">) {
   return createHash("sha256").update(JSON.stringify([route.baseUrl,route.model,route.apiKey])).digest("hex");
 }
 
@@ -268,11 +271,14 @@ async function probe(route: Route): Promise<{ ok: boolean; ms: number; text?: st
 
 /** Check each permitted route, including disabled models. */
 export async function checkAllRoutes(): Promise<{ id: string; model: string; ok: boolean; ms: number; text?: string; error?: string }[]> {
-  const { rows } = await pool.query("SELECT id, model, base_url, api_key FROM llm_routes ORDER BY priority, id");
+  const [{rows},{transport}] = await Promise.all([
+    pool.query("SELECT id, model, base_url, api_key FROM llm_routes ORDER BY priority, id"), geminiRouting(),
+  ]);
   const routes = rows.filter(row=>allowedModel(row.model,row.base_url)).map((row) => ({
     id: String(row.id),
     model: row.model as string,
     baseUrl: String(row.base_url).replace(/\/$/, ""),
+    transport,
     apiKey: row.api_key as string,
   }));
   if (environmentEnabled()) {
@@ -280,6 +286,7 @@ export async function checkAllRoutes(): Promise<{ id: string; model: string; ok:
       id: "env",
       model: config.agent.model,
       baseUrl: config.agent.baseUrl.replace(/\/$/, ""),
+      transport,
       apiKey: config.agent.apiKey,
     });
   }
@@ -287,23 +294,24 @@ export async function checkAllRoutes(): Promise<{ id: string; model: string; ok:
 }
 
 async function geminiOrSavedRoute(id?: number): Promise<Route | null> {
-  const { rows } = id == null
-    ? await pool.query(
+  const [{rows},{transport}] = await Promise.all([id == null
+    ? pool.query(
         `SELECT model, base_url, api_key FROM llm_routes
          WHERE enabled AND provider = 'gemini'
          ORDER BY priority, id`,
       )
-    : await pool.query(
+    : pool.query(
         `SELECT model, base_url, api_key FROM llm_routes WHERE id = $1`,
         [id],
-      );
+      ), geminiRouting()]);
   const routes = rows.filter(row=>allowedModel(row.model,row.base_url)).map((row) => ({
     model: row.model as string,
     baseUrl: String(row.base_url).replace(/\/$/, ""),
+    transport,
     apiKey: row.api_key as string,
   }));
   const directGemini = id == null && config.agent.baseUrl === GEMINI_OPENAI_BASE && environmentEnabled()
-    ? config.agent
+    ? {...config.agent,transport}
     : null;
   return routes[0] ?? directGemini;
 }
@@ -314,9 +322,21 @@ function publicError(err: unknown, secret: string): string {
   return message.slice(0, 300);
 }
 
+async function adminGeminiRoute() {
+  return (await enabledRoutes()).find(route => directGemini(route) && route.apiKey.trim());
+}
+
+export async function adminVideoKeyOnce() {
+  return (await adminGeminiRoute())?.apiKey.trim() || null;
+}
+
+async function speechRoute(source?:"admin-chat") {
+  return await geminiOrSavedRoute() ?? (source==="admin-chat" ? await adminGeminiRoute() : null);
+}
+
 /** First enabled Gemini route's model, or null when voice notes should not use Gemini. */
-export async function enabledGeminiModel(): Promise<string | null> {
-  const route = await geminiOrSavedRoute();
+export async function enabledGeminiModel(source?:"admin-chat"): Promise<string | null> {
+  const route = await speechRoute(source);
   return route?.model ?? null;
 }
 
@@ -327,11 +347,11 @@ const TRANSCRIBE_PROMPT =
   "Do not add a translation, summary, labels, or commentary. Return only the transcript.";
 
 export async function transcribeWithGemini(
-  input:Buffer,mime:string,prepare:()=>Promise<{data:Buffer;format:"wav"|"mp3"}>,
+  input:Buffer,mime:string,prepare:()=>Promise<{data:Buffer;format:"wav"|"mp3"}>,source?:"admin-chat",
 ): Promise<{ text: string; model: string; usage: ModelUsage }> {
-  const route = await geminiOrSavedRoute();
+  const route = await speechRoute(source);
   if (!route) throw new Error("No enabled Gemini route");
-  const native=nativeGemini(route);
+  const native=route.transport==="native" && nativeGemini(route);
   const signal=AbortSignal.timeout(120_000);
   const speech=(data:Buffer,type:string)=>measure("speech",()=>nativeSpeech(route,TRANSCRIBE_PROMPT,data,type,signal));
   if(native && input.length>0 && input.length<=15_000_000 && ["audio/ogg","audio/opus"].includes(mime)){
@@ -387,16 +407,18 @@ function messageText(content: unknown): string {
 
 async function enabledRoutes(): Promise<OrderedRoute[]> {
   const envOn = environmentEnabled();
-  const [{ rows }, envPriority] = await Promise.all([
+  const [{ rows }, envPriority, {transport}] = await Promise.all([
     pool.query(
       `SELECT model, base_url, api_key, priority, provider FROM llm_routes
        WHERE enabled ORDER BY priority, id`,
     ),
     envOn ? envLlmPriority() : Promise.resolve(ENV_PRIORITY_DEFAULT),
+    geminiRouting(),
   ]);
   const routes: OrderedRoute[] = rows.filter(row=>allowedModel(row.model,row.base_url)).map((row) => ({
     model: row.model as string,
     baseUrl: String(row.base_url).replace(/\/$/, ""),
+    transport,
     apiKey: row.api_key as string,
     priority: row.priority as number,
     source: "admin" as const,
@@ -406,6 +428,7 @@ async function enabledRoutes(): Promise<OrderedRoute[]> {
     routes.push({
       model: config.agent.model,
       baseUrl: config.agent.baseUrl,
+      transport,
       apiKey: config.agent.apiKey,
       priority: envPriority,
       source: "env",
@@ -520,7 +543,7 @@ async function request(
   maxTokens?: number,
   decision?: Decision,
 ): Promise<{ message: ChatMessage; usage: ModelUsage; finishReason?: string }> {
-  if(nativeGemini(route)) return nativeChat(route,messages,signal??AbortSignal.timeout(TIMEOUT_MS),
+  if(route.transport==="native" && nativeGemini(route)) return nativeChat(route,messages,signal??AbortSignal.timeout(TIMEOUT_MS),
     tools,toolChoice==="none",maxTokens,decision);
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
     method: "POST",

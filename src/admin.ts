@@ -60,7 +60,7 @@ export function createAdminRouter(wakeWorker: () => void, chat=agentChat) {
   admin.get("/", (_req, res) => {
     res.set(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'",
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:",
     );
     res.type("html").send(page);
   });

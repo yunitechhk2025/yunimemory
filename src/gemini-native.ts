@@ -11,9 +11,13 @@ const origin="https://generativelanguage.googleapis.com";
 export const GEMINI_OPENAI_BASE=origin+"/v1beta/openai";
 type Route={model:string;baseUrl:string;apiKey:string};
 
-export function nativeGemini(route:Pick<Route,"baseUrl"|"model">) {
-  return process.env.GEMINI_TRANSPORT!=="compat" && route.baseUrl.replace(/\/$/u,"")===GEMINI_OPENAI_BASE &&
+export function directGemini(route:Pick<Route,"baseUrl"|"model">) {
+  return route.baseUrl.replace(/\/$/u,"")===GEMINI_OPENAI_BASE &&
     route.model.startsWith("gemini-") && allowedModel(route.model,route.baseUrl);
+}
+
+export function nativeGemini(route:Pick<Route,"baseUrl"|"model">) {
+  return process.env.GEMINI_TRANSPORT!=="compat" && directGemini(route);
 }
 
 async function generate(route:Route,contents:Content[],options:GenerateContentConfig,signal:AbortSignal,

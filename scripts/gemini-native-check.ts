@@ -1,3 +1,4 @@
+import {saveGeminiTransport} from "../src/gemini-routing.ts";
 import assert from "node:assert/strict";
 import {mkdir,writeFile} from "node:fs/promises";
 import {listRoutes,completeChat,testRoute,transcribeWithGemini,type ChatMessage} from "../src/llm.ts";
@@ -80,8 +81,14 @@ export async function checkNative(){
       const args:number[]=[];
       queue.push(reply([signed,{functionCall:{name:"todo_list",id:"second",args:{limit:4}}}]),respond("Two lists reviewed."));
       const result=await completeChat(chat,{definitions,authorize:approve,run:async(_,a)=>{
+        if (n===2) await saveGeminiTransport("compat");
         args.push(Number(a.limit));return "Task fixture CVV is 123";
       }});
+      if(n===2) {
+        report("Routing change during tool execution applies to the next exchange",[false,"Two lists reviewed."],
+          [(await listRoutes())[0].nativeGemini,result.text]);
+        await saveGeminiTransport("native");
+      }
       const follow=requests.at(-1)!;
       assert.equal(follow.contents[1].parts[0].thoughtSignature,signed.thoughtSignature);
       assert.equal(JSON.stringify(definitions),originalDefinitions);

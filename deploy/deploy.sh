@@ -92,16 +92,17 @@ render_host_site() {
 
 # Retarget existing server_name $DOMAIN vhosts to APP_UPSTREAM (keeps Certbot SSL lines).
 patch_existing_domain_sites() {
-  python3 - "$DOMAIN" "$APP_UPSTREAM" <<'PY'
+  python3 - "$DOMAIN" "$APP_UPSTREAM" "$HOST_TMPL_DIR/yunimemory.conf.template" /etc/nginx <<'PY'
 import pathlib, re, sys
 
-domain, upstream = sys.argv[1], sys.argv[2]
-roots = [
-    pathlib.Path("/etc/nginx/sites-enabled"),
-    pathlib.Path("/etc/nginx/conf.d"),
-    pathlib.Path("/etc/nginx/sites-available"),
-]
-name_re = re.compile(r"server_name\s+[^;]*\b" + re.escape(domain) + r"\b[^;]*;")
+domain, upstream, template, nginx_dir = sys.argv[1:]
+media_path = "/admin/api/agent-chat/media"
+template_text = pathlib.Path(template).read_text()
+start = template_text.index("    location = " + media_path)
+media = template_text[start:].split("\n\n", 1)[0].replace("__APP_UPSTREAM__", upstream)
+roots = [pathlib.Path(nginx_dir) / folder for folder in ("sites-enabled", "conf.d", "sites-available")]
+name_re = re.compile(r"(?m)^[ \t]*server_name\s+([^;]+);")
+root_location = re.compile(r"(?m)^[ \t]*location\s+(?:\^~\s+)?/\s*\{")
 proxy_re = re.compile(r"(proxy_pass\s+)https?://[^;]+(;)")
 seen_inodes = set()
 changed = []
@@ -122,11 +123,23 @@ for root in roots:
             continue
         seen_inodes.add(inode)
         text = path.read_text()
-        if not name_re.search(text):
+        blocks = re.split(r"(?m)(?=^[ \t]*server\s*\{)", text)
+        matched = False
+        for index, block in enumerate(blocks):
+            if not any(domain in names.split() for names in name_re.findall(block)):
+                continue
+            block, n = proxy_re.subn(rf"\g<1>http://{upstream}\g<2>", block)
+            if not n:
+                continue
+            matched = True
+            location = root_location.search(block)
+            if location and media_path not in block:
+                nested = "\n".join("    " + line for line in media.splitlines())
+                block = block[:location.end()] + "\n" + nested + "\n" + block[location.end():]
+            blocks[index] = block
+        if not matched:
             continue
-        new_text, n = proxy_re.subn(rf"\g<1>http://{upstream}\g<2>", text)
-        if n == 0:
-            continue
+        new_text = "".join(blocks)
         path.write_text(new_text)
         changed.append(str(path))
 

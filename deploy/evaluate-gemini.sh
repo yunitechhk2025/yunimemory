@@ -16,9 +16,10 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exe
   import {pool} from "./src/db.ts";
   try {
     const {rows:[route]}=await pool.query(
-      "SELECT model,api_key FROM llm_routes WHERE enabled AND rtrim(base_url,$1)=$2 AND lower(model) LIKE $3 ORDER BY priority,id LIMIT 1",
-      ["/","https://generativelanguage.googleapis.com/v1beta/openai","gemini-%"]);
+      "SELECT model,api_key,(SELECT value FROM app_settings WHERE key=$4) AS compat FROM llm_routes WHERE enabled AND rtrim(base_url,$1)=$2 AND lower(model) LIKE $3 ORDER BY priority,id LIMIT 1",
+      ["/","https://generativelanguage.googleapis.com/v1beta/openai","gemini-%","gemini_compat"]);
     if(!route?.api_key) throw Error("No enabled official Gemini route");
+    route.transport=process.env.GEMINI_TRANSPORT==="compat" || route.compat===1 ? "compat" : "native";
     process.stdout.write(JSON.stringify(route));
   } finally { await pool.end(); }
 ' | docker run --rm -i --network "container:$db" \
@@ -30,7 +31,7 @@ docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.prod exe
       let route;
       try { route=JSON.parse(readFileSync(0,"utf8")); }
       catch { throw Error("Gemini configuration unavailable"); }
-      Object.assign(process.env,{LLM_MODEL:route.model,LLM_API_KEY:route.api_key,
+      Object.assign(process.env,{GEMINI_TRANSPORT:route.transport,LLM_MODEL:route.model,LLM_API_KEY:route.api_key,
         LLM_BASE_URL:"https://generativelanguage.googleapis.com/v1beta/openai"});
       try { await import("./scripts/model-fixture.ts"); }
       finally {

@@ -1,3 +1,4 @@
+import {checkAdminMedia} from "./admin-media-check.ts";
 import {checkNative} from "./gemini-native-check.ts";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
@@ -96,6 +97,7 @@ try{
   const probe=()=>decide("planner","fixture",{},async()=>true,v=>(v as {valid:boolean}).valid || undefined);
   await pool.query("UPDATE llm_routes SET base_url=$1,model='gemini-4-hydrogen'",[GEMINI_OPENAI_BASE]);
   await checkNative();
+  await checkAdminMedia(api,headers);
   await ask();
   await probe();
   await pool.query("UPDATE llm_routes SET model='gemini-fixture'");

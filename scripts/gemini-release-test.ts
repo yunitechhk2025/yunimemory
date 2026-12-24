@@ -31,8 +31,8 @@ test("host evaluation passes only the selected route through stdin and stops on 
       export const pool={
         async query(sql,params){
           assert.match(sql,/WHERE enabled/);
-          assert.deepEqual(params,["/","https://generativelanguage.googleapis.com/v1beta/openai","gemini-%"]);
-          return {rows:process.env.MODE==="absent"?[]:[{model:"gemini-fixture",api_key:"PRIVATE_CANARY"}]};
+          assert.deepEqual(params,["/","https://generativelanguage.googleapis.com/v1beta/openai","gemini-%","gemini_compat"]);
+          return {rows:process.env.MODE==="absent"?[]:[{model:"gemini-fixture",compat:process.env.MODE==="compat"?1:0,api_key:"PRIVATE_CANARY"}]};
         },
         async end(){}
       };`);
@@ -40,6 +40,7 @@ test("host evaluation passes only the selected route through stdin and stops on 
       import assert from "node:assert/strict";
       const env=process.env;
       assert.equal(env.LLM_MODEL,"gemini-fixture");
+      assert.equal(env.GEMINI_TRANSPORT,env.MODE==="compat"?"compat":"native");
       assert.ok(env.LLM_API_KEY==="PRIVATE_CANARY");
       assert.equal(env.LLM_BASE_URL,"https://generativelanguage.googleapis.com/v1beta/openai");
       if(env.MODE==="failed")process.exitCode=1;
@@ -58,13 +59,13 @@ case "$1" in
   *) exit 2 ;;
 esac
 `,{mode:0o700});
-    for(const mode of ["success","absent","failed"]){
+    for(const mode of ["success","compat","absent","failed"]){
       const run=spawnSync("bash",[join(process.cwd(),"deploy/evaluate-gemini.sh"),work],{
         cwd:work,encoding:"utf8",env:{PATH:work+":"+process.env.PATH,MODE:mode}});
       assert.doesNotMatch(run.stdout+run.stderr,/PRIVATE_CANARY/);
       assert.equal(readFileSync(join(work,"cleaned"),"utf8").trim(),mode);
       assert.equal(run.stdout.includes("evaluated"),mode!=="absent");
-      assert.equal(run.status===0,mode==="success");
+      assert.equal(run.status===0,mode==="success" || mode==="compat");
     }
   }finally{rmSync(work,{recursive:true,force:true})}
 });

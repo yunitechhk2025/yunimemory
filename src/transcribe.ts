@@ -45,17 +45,18 @@ export async function transcriptionEnabled(): Promise<boolean> {
  * Gemini call fails and a separate speech-to-text key is configured.
  */
 export async function transcribeAudio(input: {
+  source?: "admin-chat";
   data: Buffer;
   mime: string | null;
   filename: string;
 }): Promise<{ text: string; model: string; language: string | null; usage: ModelUsage }> {
-  const [whisper,gemini]=await Promise.all([activeTranscribe(),enabledGeminiModel()]);
+  const [whisper,gemini]=await Promise.all([activeTranscribe(),enabledGeminiModel(input.source)]);
   if (!gemini && !whisper) throw new StageError("unavailable","Transcription is not configured");
 
   let geminiError: string | null = null;
   if (gemini) {
     try {
-      const result = await transcribeWithGemini(input.data,baseMime(input.mime),()=>audioForGemini(input.data,input.mime));
+      const result = await transcribeWithGemini(input.data,baseMime(input.mime),()=>audioForGemini(input.data,input.mime),input.source);
       return { text: redactSensitive(result.text), model: result.model, language: null, usage: result.usage };
     } catch (err) {
       geminiError = (err instanceof Error ? err.message : String(err)).slice(0, 300);
