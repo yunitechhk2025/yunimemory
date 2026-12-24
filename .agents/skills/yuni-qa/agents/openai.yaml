@@ -1,0 +1,3 @@
+interface:
+  display_name: "Yuni Qa"
+  short_description: "Generate and compare fictional Yuni QA cases"

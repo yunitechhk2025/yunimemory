@@ -1,0 +1,3 @@
+interface:
+  display_name: "Yuni Verify"
+  short_description: "Verify Yuni locally across both interfaces"

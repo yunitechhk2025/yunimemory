@@ -1,0 +1,3 @@
+interface:
+  display_name: "Yuni Eval"
+  short_description: "Evaluate Yuni with the configured model"

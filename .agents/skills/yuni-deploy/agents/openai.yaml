@@ -1,0 +1,3 @@
+interface:
+  display_name: "Yuni Deploy"
+  short_description: "Check the Yuni release and verify deployment"

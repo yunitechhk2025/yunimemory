@@ -1,0 +1,3 @@
+interface:
+  display_name: "Yuni Formal Verify"
+  short_description: "Exhaustively check bounded Yuni focus isolation"

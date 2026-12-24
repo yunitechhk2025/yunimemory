@@ -1,0 +1,3 @@
+interface:
+  display_name: "Yuni Debug"
+  short_description: "Trace a Yuni reply from input to delivery"
