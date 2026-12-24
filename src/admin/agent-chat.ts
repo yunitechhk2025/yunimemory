@@ -1,3 +1,4 @@
+import { failure,safeTimings,timings,type Timing } from "../diagnostics.ts";
 import { orchestrate } from "../intelligence/orchestrator.ts";
 import { startFocus,takeFocus } from "../conversation/follow-up.ts";
 import { executivePrompt } from "../executive.ts";
@@ -56,13 +57,26 @@ agentChat.post("/", (req,res,next) => {
     res.status(400).json({error:"Check the chat history or shorten your message. The limit is 4,096 characters."});
     return;
   }
+  const stages:Timing[]=[];
   try {
     const original=String(prompt.at(-1)!.content);
-    const response=await orchestrate(original,{focus:takeFocus(req.body.focus),history:prompt.slice(1,-1)});
+    const response=await timings.run(stages,()=>orchestrate(original,{focus:takeFocus(req.body.focus),history:prompt.slice(1,-1)}));
     const focus=response.evidence?.scope;
     res.json({text:original,private:response.private,focus:focus ? startFocus(focus):undefined,reply:response.text});
-  } catch {
-    res.status(503).json({error:"Yuni couldn’t reply. Check Settings → AI models or try again."});
+  } catch (err) {
+    const last=safeTimings(stages).at(-1);
+    const reason=last?.reason??failure(err);
+    const stage=last?.reason ? last.stage : reason==="invalid_reply" ? "format" : undefined;
+    const error=reason==="missing_model" ? "No enabled chat model. Check Settings → AI models." :
+      reason==="access" ? "Access changed. Check your permissions and try again." :
+      reason==="timeout" ? "The request timed out. Please retry." :
+      reason==="provider" && last?.http===429 ? "The model is busy. Please retry shortly." :
+      reason==="truncated" ? "The response was cut short. Please retry." :
+      reason==="incomplete" ? "The model returned an incomplete response. Please retry." :
+      reason==="rejected" ? "Yuni couldn’t verify the answer. Please retry." :
+      "The request failed. Please retry.";
+    console.warn("Admin chat failed", {stage,reason,http:last?.http,attempt:last?.attempt});
+    res.status(503).json({error,stage,reason});
   }
 });
 

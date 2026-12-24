@@ -62,5 +62,27 @@ await Promise.all([
     await check("how many custom do i have","9 distinct contacts",s=>/\b(9|nine)\b/iu.test(s));
   })()
 ]);
+const phone="85290001109";
+const jid=phone+"@s.whatsapp.net";
+await pool.query("INSERT INTO linked_chats(session_id,jid,phone_digits,saved_name,is_group) VALUES ($1,$2,$3,$4,false)",
+  [numberASession,jid,phone,"River Lau"]);
+const exchange=[
+  [false,"Can you quote 500 seats with training by noon today?"],
+  [true,"The original quote is for 500 seats on the annual plan. Please confirm."],
+  [false,"Correction, only 320 seats. Can we include training for operations?"],
+  [false,"需要更新报价，培训补助能用吗？"],
+  [true,"我明天核对。会选择线上还是现场培训？"],
+  [false,"Onsite if you can cover video production. What dates work?"],
+  [false,"Are travel expenses included?"],
+  [true,"Training could be HKD 4900 per group remotely or HKD 6500 onsite plus travel. Please confirm a format. We still need to check grant eligibility and dates. We are preparing the revised 320-seat quote."],
+] as const;
+for(const [i,[out,body]] of exchange.entries()){
+  await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
+    VALUES($1,$2,$3,'text',$4,$5,$6)`,[numberASession,jid,randomUUID(),yesterday+" 10:0"+i+"+08",body,out]);
+}
+await Promise.all(["what about river","River 最近怎么样？"].map((question,i)=>
+  check(question,"River Lau • 320 seats after correction • "+(i?"Chinese":"English"),(text,scope)=>
+    !!scope && "phone" in scope && scope.phone===phone && text.includes("River Lau") &&
+    /\b320\b/u.test(text) && (i ? /[\u4e00-\u9fff]/u : /seat|training|quote/iu).test(text))));
 await mkdir("data/qa",{recursive:true});
 await writeFile("data/qa/customer-qa.model.json",JSON.stringify(results,null,2));

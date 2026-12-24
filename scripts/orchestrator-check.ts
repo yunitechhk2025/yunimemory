@@ -28,6 +28,7 @@ let current:Record<string,unknown>={};
 let facts:any,fail=false,revoke=false,wrong=false,approved=true;
 let wrote=0,reviewed=0;
 let fault="";
+const limits:number[]=[];
 let prior:any;
 let cancelSales=false,unknownCandidate=false;
 const batches:string[][]=[];
@@ -43,12 +44,18 @@ const probes=[
 const handlers:string[]=[];
 globalThis.fetch=async(url,init)=>{
   if(String(url)==="https://planner.invalid/chat/completions"){
-    const {messages,tools}=JSON.parse(String(init?.body));
+    const {messages,tools,max_tokens}=JSON.parse(String(init?.body));
     assert.equal(tools,undefined);
     const task=messages[0].content.split(" ")[2].split(".")[0];
     const input=JSON.parse(messages[1].content);
     handlers.push(task);
+    if(task==="writer" && fault==="cutoff"){
+      limits.push(max_tokens);
+      if(max_tokens<=2048 || limits.length%2===1)
+        return Response.json({choices:[{message:{content:'{"answer":"PRIVATE_CANARY"}'},finish_reason:"length"}]});
+    }
     if(fault.startsWith(task+"/")){
+      if(fault.endsWith("truncated")) return Response.json({choices:[{message:{content:null},finish_reason:"length"}]});
       if(fault.endsWith("timeout")) throw new DOMException("PRIVATE_CANARY","TimeoutError");
       if(fault.endsWith("provider")) return new Response("PRIVATE_CANARY",{status:429});
       const content=fault.endsWith("invalid_json")?"PRIVATE_CANARY":
@@ -171,7 +178,30 @@ try{
     assert.equal(sent,res.reply,text);
     return res;
   };
+  const recovery=[];
+  for(const question of ["what about avery","那 Avery 呢？","Avery 最近点呀？"]){
+    current={action:"contact",target:"Avery",topic:"summary"};
+    fault="cutoff";
+    limits.length=0;
+    const before=reviewed;
+    const turn=await both(question);
+    assert.ok(turn.private && turn.focus);
+    assert.match(turn.reply,/Avery/);
+    assert.doesNotMatch(turn.reply,/PRIVATE_CANARY/);
+    assert.equal(reviewed-before,2);
+    assert.equal(limits.length,4);
+    assert.deepEqual(limits,[4096,6144,4096,6144]);
+    recovery.push({question,expected:"Avery after truncation, independently verified on both channels",limits:[...limits],answer:turn.reply});
+  }
+  fault="";
+  const historyLimit=config.agent.humanHistoryLimit;
+  try{
+    config.agent.humanHistoryLimit=0;
+    assert.match((await both("what about avery")).reply,/DENIED/);
+    assert.equal(facts.customerSearchAllowed,false);
+  }finally{config.agent.humanHistoryLimit=historyLimit}
   current={action:"customers",report:"volume",period:"yesterday"};
+
   await both("昨天跟哪个客户聊得最多？");
   assert.equal(facts.totalContacts,2);
   assert.equal(facts.teamAndCustomer,0);
@@ -374,6 +404,25 @@ try{
     assert.doesNotMatch(JSON.stringify(row.stages),/PRIVATE_CANARY|Avery|8529000|fixture|简体/);
     return row;
   };
+  for(const [stage,reason,question] of [...probes,["writer","truncated","what about avery"]]){
+    fault=stage+"/"+reason;
+    const response=await fetch(api,{method:"POST",headers,body:JSON.stringify({text:question})});
+    assert.equal(response.status,503);
+    assert.equal(response.headers.get("cache-control"),"no-store");
+    const failure=await response.json();
+    assert.doesNotMatch(JSON.stringify(failure),/PRIVATE_CANARY|Avery|8529000|fixture|Settings|AI models/i);
+    assert.equal(failure.stage,stage);
+    assert.equal(failure.reason,reason);
+    recovery.push({question,expected:{stage,reason},failure});
+  }
+  await pool.query("UPDATE llm_routes SET enabled=false");
+  const missing=await fetch(api,{method:"POST",headers,body:JSON.stringify({text:"hello"})});
+  assert.equal(missing.status,503);
+  const absent=await missing.json();
+  assert.equal(absent.reason,"missing_model");
+  assert.match(absent.error,/Settings/);
+  recovery.push({question:"hello",expected:{stage:"planner",reason:"missing_model"},failure:absent});
+  await pool.query("UPDATE llm_routes SET enabled=true");
   const checked=[];
   for(const [stage,reason,question] of probes){
     fault=stage+"/"+reason;
@@ -402,6 +451,7 @@ try{
   assert.equal((await pool.query("SELECT 1 FROM agent_runs WHERE status='running'")).rowCount,0);
   assert.ok(handlers.includes("sales") && reviewed>0 && wrote>reviewed);
   await exportQA(data);
+  await writeFile("data/qa/customer-qa.recovery.json",JSON.stringify(recovery,null,2));
   await writeFile("data/qa/customer-qa.followups.json",JSON.stringify(followups,null,2));
   await writeFile("data/qa/customer-qa.diagnostics.json",JSON.stringify(checked,null,2));
   console.log(checked.length,"stage failures, safe diagnostics, retry recovery and access checks passed");

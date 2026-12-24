@@ -551,6 +551,10 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
   const begin=performance.now();
   const routes=await enabledRoutes();
   if(!routes.length) mark(stage,begin,"missing_model",attempt);
+  const writerLimit=attempt===1 ? 4096 : 6144;
+  const outputBudget=stage==="writer"
+    ? Math.max(2048,Math.min(writerLimit,config.agent.contextWindowTokens-estimatePromptTokens(messages)))
+    : 2048;
   const deadline=performance.now()+15000;
   for(const [index,route] of routes.entries()){
     const start=performance.now();
@@ -562,9 +566,10 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
       return;
     }
     try {
-      const {message,finishReason}=await request(route,messages,undefined,undefined,signal,2048);
+      const {message,finishReason}=await request(route,messages,undefined,undefined,signal,outputBudget);
       if(message.tool_calls?.length || (finishReason && finishReason!=="stop")){
-        mark(stage,start,"incomplete",attempt);
+        const truncated=finishReason==="length" || finishReason==="max_tokens";
+        mark(stage,start,truncated?"truncated":"incomplete",attempt);
         continue;
       }
       const content=messageText(message.content).trim();

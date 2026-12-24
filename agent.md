@@ -8,6 +8,12 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 
 ## Current agent structure
 
+**24 December 2026 · local console and WhatsApp checks based on deployed `e519146`**
+
+A fictional multi-message customer query exhausted both writer attempts. A separate provider probe returned HTTP 200 with a length stop and no visible content at 2,048 tokens. The earlier console discarded error stages, so the original production failure cannot be attributed to a specific stage. The writer now requests up to 4,096 output tokens and 6,144 on retry, with increases bounded by estimated context headroom. Truncated drafts are discarded. Customer replies still require verification, current authorization and a final 4,096-character limit. The authenticated console reports the failed stage and category and logs only sanitized operational metadata. Only an absent model route directs the user to AI settings.
+
+Ordinary browser history sends text and reply only. A private answer clears that history. Disabled archive access returns no customer evidence. The offline suite generates `customer-qa.recovery.json` for interrupted answers and console error categories. The model release gate now includes two fresh customer questions in English and Chinese with a corrected quantity, for six database conversations, 17 planning samples and two writer checks.
+
 **24 December 2026 · local changes based on `8c53698`**
 
 The shared planner receives the previous report, cohort, intersection and dates or the previous individual topic, date range and source restriction. It receives no focus identity fields. For a continuing request the decoder fills omitted fields from that scope. Explicit report, period and filter changes override defaults. The owner and grant checks and the 15-minute in-memory lifetime still apply. Admin focus tokens remain single-use. A restart clears this short-lived state.

@@ -6,7 +6,7 @@ const stages = ["download", "transcription", "conversion", "speech", "authorize"
   "memory preview", "brief language"] as const;
 export type Stage = typeof stages[number];
 const reasons = ["access", "timeout", "network", "provider", "invalid_json", "invalid_schema",
-  "incomplete", "missing_facts", "rejected", "missing_model", "storage", "unavailable", "invalid_reply",
+  "incomplete", "truncated", "missing_facts", "rejected", "missing_model", "storage", "unavailable", "invalid_reply",
   "not_confirmed", "window", "failed"] as const;
 export type Reason = typeof reasons[number];
 export type Timing = {stage:Stage;ms:number;reason?:Reason;http?:number;attempt?:number};

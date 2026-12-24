@@ -14,6 +14,7 @@ export function allowed(scope:Scope):Authorize {
   return async()=>{
     const args:unknown[]=scope===consoleReader?[config.archiveId]:[];
     const cond=permission(scope,args);
+    if(cond==="FALSE") return false;
     return (await pool.query("SELECT 1 WHERE "+cond,args)).rowCount===1;
   };
 }
