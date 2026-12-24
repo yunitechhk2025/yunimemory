@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
+import {runInNewContext} from "node:vm";
 
 test("console chat is gated, text only and cannot select identities, roles or tools", async () => {
   process.env.DATABASE_URL = "postgresql://fixture@127.0.0.1/unused";
@@ -32,6 +33,22 @@ test("console chat is gated, text only and cannot select identities, roles or to
     assert.match(html,/data-page="agent" aria-label="WhatsApp chats"/);
     assert.match(html,/id="askInput"[^>]+maxlength="4096"/);
     assert.match(html,/post\("agent-chat",/);
+    const sent:{history:unknown[]}[]=[];
+    const input={value:"",style:{},focus(){}};
+    const form:{onsubmit?:(event:unknown)=>Promise<void>}={};
+    const page=html.slice(html.indexOf("const askHistory ="),html.indexOf('byId("askNew").onclick'));
+    runInNewContext(page,{
+      askInput:input,askStatus:{},askLog:{append(){}},state:{view:"ask"},byId:(id:string)=>id==="askForm"?form:{},
+      el:()=>({querySelector:()=>({})}),post:async (_:string,request:{text:string})=>{
+        sent.push(JSON.parse(JSON.stringify(request)));
+        return {text:request.text,reply:"ok",private:sent.length===2};
+      }
+    });
+    for(const value of ["hello","what about avery","thanks"]){
+      input.value=value;
+      await form.onsubmit!({preventDefault(){}});
+    }
+    assert.deepEqual(sent.map(r=>r.history),[[],[{text:"hello",reply:"ok"}],[]]);
   } finally {
     app.close();
   }
