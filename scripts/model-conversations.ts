@@ -31,13 +31,15 @@ for(const [i,name] of ["Avery","Robin","Max","June","Ira","Juneau","Ellis","Sam"
 }
 
 const results:{question:string;expected:string;passed:boolean;ms:number;stages:Timing[]}[]=[];
-async function check(question:string,expected:string,valid:(text:string)=>boolean,focus?:CustomerFocus){
+async function check(question:string,expected:string,valid:(text:string,scope?:CustomerFocus)=>boolean,focus?:CustomerFocus){
   const start=Date.now();
   let passed=false;
   const stages:Timing[]=[];
   try{
     const result=await timings.run(stages,()=>orchestrate(question,{history:[],focus}));
-    passed=valid(result.text) && !/Number [AB]|哪一位客户|完整姓名|Google Drive|\{C\d+\}|private lookup/iu.test(result.text);
+    const scope=result.evidence?.scope;
+    if(scope && "kind" in scope)console.log("Synthetic scope",scope.report,scope.filter,scope.period,scope.total);
+    passed=valid(result.text,scope) && !/Number [AB]|哪一位客户|完整姓名|Google Drive|\{C\d+\}|private lookup/iu.test(result.text);
     return result.evidence?.scope;
   }catch{return undefined}
   finally{
@@ -46,11 +48,14 @@ async function check(question:string,expected:string,valid:(text:string)=>boolea
     if(!passed){console.log(stages);process.exitCode=1;}
   }
 }
-const nameCount=(name:string,n:number)=>(text:string)=>text.includes(name) && text.includes(String(n)) && /[\u4e00-\u9fff]/u.test(text);
+const nameCount=(name:string,n:number,day:string)=>(text:string,scope?:CustomerFocus)=>
+  !!scope && "kind" in scope && scope.report==="volume" && scope.filter==="all" &&
+  scope.period?.start===day && scope.period.end===day &&
+  text.includes(name) && text.split(/[^0-9]+/u).includes(String(n)) && /[\u4e00-\u9fff]/u.test(text);
 await Promise.all([
   (async()=>{
-    const scope=await check("昨天跟哪个客户聊得最多？","Avery • 5",nameCount("Avery",5));
-    await check("那前天呢？","Robin • 3",nameCount("Robin",3),scope);
+    const scope=await check("昨天跟哪个客户聊得最多？","Avery • 5",nameCount("Avery",5,yesterday));
+    await check("那前天呢？","Robin • 3",nameCount("Robin",3,earlier),scope);
   })(),
   (async()=>{
     await check("分析最近一个月我应该优先跟进哪位客户？请选出最重要的一位。","Chris • urgent quote",s=>s.includes("Chris") && /报价|報價|合约|合同|席位|500/u.test(s));

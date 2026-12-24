@@ -171,6 +171,17 @@ try{
     assert.equal(sent,res.reply,text);
     return res;
   };
+  current={action:"customers",report:"volume",period:"yesterday"};
+  await both("昨天跟哪个客户聊得最多？");
+  assert.equal(facts.totalContacts,2);
+  assert.equal(facts.teamAndCustomer,0);
+  current={...current,filter:"both"};
+  await both("只统计双方都发过消息的客户，昨天跟谁聊得最多？");
+  assert.equal(facts.totalContacts,0);
+  current={...current,period:"today"};
+  const mutual=await both("今天双方都发过消息的有谁？");
+  assert.equal(facts.totalContacts,1);
+  assert.match(mutual.reply,/Avery/);
   const followups=[];
   for(const [report,first] of [
     ["volume","这周跟谁聊得最多？"],["importance","这周哪位客户最重要？"],
