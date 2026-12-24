@@ -13,7 +13,7 @@ import {systemKnowledge} from "../conversation/system-knowledge.ts";
 import { executivePrompt } from "../executive.ts";
 import { consoleReader,type CustomerAccess } from "../customer/access.ts";
 import type { CustomerFocus } from "../conversation/follow-up.ts";
-import { trace,planTurn,writeAnswer,decide,record,type Plan,type Authorize } from "./model.ts";
+import { trace,planTurn,writeAnswer,bindFacts,decide,record,type Plan,type Authorize } from "./model.ts";
 import { groupEvidence,groupGoal,allowed,individual,type Evidence } from "./evidence.ts";
 import { checkOwner,personal,preferences,lastFocus,type Owner } from "./owner.ts";
 import { redactSensitive } from "../sensitive.ts";
@@ -64,10 +64,10 @@ async function exchange(consent:boolean,p:Plan,text:string,authorize:Authorize) 
   return {evidence:receipts,summary:result.text,executionError:result.executionError,writeAuthorized:consent};
 }
 
-export async function renderEvidence(question:string,language:Plan["language"],e:Evidence,check:Authorize,preferences:string[]=[]) {
+export async function renderEvidence(question:string,language:Plan["language"],e:Evidence,check:Authorize,preferences:string[]=[],parts?:Plan["draft"]) {
   const authorize=async()=>await check() && await e.authorize();
   const draft=await writeAnswer({question,language,preferences,purpose:"Answer from permitted business records",facts:e.facts},
-    authorize,true,e.required);
+    authorize,true,e.required,bindFacts(parts,e.values));
   if(!await authorize()) throw new StageError("access","Read expired");
   const body=draft.replaceAll(/\{C[0-9]+\}/gu,key=>{
     const name=e.names.get(key);
@@ -132,7 +132,7 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
       evidence={facts:{readSucceeded:false,source:"customer records",changes:0},authorize:allowed(scope),names:new Map(),required:[]};
     }
     const subject=action==="repeat"?"Recover the prior customer request. Answer the verified report or individual topic directly in the selected language. Current feedback: "+question:question;
-    const text=await renderEvidence(subject,language,evidence,authorize,prefs);
+    const text=await renderEvidence(subject,language,evidence,authorize,prefs,p.draft);
     return {text,evidence,private:true,route:action};
   }
   if(ruleActions.includes(action)){

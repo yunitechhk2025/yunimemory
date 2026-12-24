@@ -500,6 +500,7 @@ async function request(
   toolChoice?: "none",
   signal?: AbortSignal,
   maxTokens?: number,
+  quickPlan = false,
 ): Promise<{ message: ChatMessage; usage: ModelUsage; finishReason?: string }> {
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
     method: "POST",
@@ -507,6 +508,7 @@ async function request(
     headers: { Authorization: `Bearer ${route.apiKey}`, "content-type": "application/json" },
     body: JSON.stringify({
       model: route.model,
+      ...(quickPlan && route.baseUrl===GEMINI_OPENAI_BASE && route.model==="gemini-4-hydrogen" ? {reasoning_effort:"low"}:{}),
       messages: messages.map((message) => ({
         ...message,
         content: Array.isArray(message.content)
@@ -589,7 +591,7 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
       throw new StageError("access","Access changed");
     }
     try {
-      const {message,finishReason}=await request(route,messages,undefined,undefined,signal,outputBudget);
+      const {message,finishReason}=await request(route,messages,undefined,undefined,signal,outputBudget,stage==="planner" && attempt===1);
       if(message.tool_calls?.length || (finishReason && finishReason!=="stop")){
         const truncated=finishReason==="length" || finishReason==="max_tokens";
         mark(stage,start,truncated?"truncated":"incomplete",attempt);

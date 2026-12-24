@@ -39,7 +39,7 @@ async function check(question:string,expected:string,valid:(text:string,scope?:C
     const result=await timings.run(stages,()=>orchestrate(question,{history:[],focus}));
     const scope=result.evidence?.scope;
     if(scope && "kind" in scope)console.log("Synthetic scope",scope.report,scope.filter,scope.period,scope.total);
-    passed=valid(result.text,scope) && !/Number [AB]|哪一位客户|完整姓名|Google Drive|\{C\d+\}|private lookup/iu.test(result.text);
+    passed=valid(result.text,scope) && stages.some(s=>s.stage==="verifier") && !/Number [AB]|哪一位客户|完整姓名|Google Drive|\{C\d+\}|private lookup/iu.test(result.text);
     return result.evidence?.scope;
   }catch{return undefined}
   finally{
@@ -59,12 +59,17 @@ await Promise.all([
   })(),
   (async()=>{
     await check("分析最近一个月我应该优先跟进哪位客户？请选出最重要的一位。","Chris • urgent quote",s=>s.includes("Chris") && /报价|報價|合约|合同|席位|500/u.test(s));
-    await check("how many custom do i have","9 distinct contacts",s=>/\b(9|nine)\b/iu.test(s));
+    await check("how many custom do i have","9 distinct contacts",(s,scope)=>
+      !!scope && "kind" in scope && scope.report==="count" && scope.total===9 && /\b(9|nine)\b/iu.test(s));
   })()
 ]);
 await check("帮我总结我的客户都有哪些。","Chinese contact list • first 8 of 9",(text,scope)=>
   !!scope && "kind" in scope && scope.report==="list" && scope.total===9 && /[\u4e00-\u9fff]/u.test(text) &&
-  ["Avery","Max","June","Ira","Juneau","Ellis","Sam","Robin"].every(name=>text.includes(name)));
+  !text.includes("Chris") && /9|九/u.test(text) &&
+  ["Avery","Max","June","Ira","Juneau","Ellis","Sam","Robin"].every(name=>text.includes(name+" …")));
+const direct=results.filter(r=>r.passed && !r.stages.some(s=>s.stage==="writer"));
+console.log("Verified without separate writer",direct.length);
+if(!direct.length) process.exitCode=1;
 const phone="85290001109";
 const jid=phone+"@s.whatsapp.net";
 await pool.query("INSERT INTO linked_chats(session_id,jid,phone_digits,saved_name,is_group) VALUES ($1,$2,$3,$4,false)",

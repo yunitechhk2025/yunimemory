@@ -7,7 +7,7 @@ import { customerEvidence,resolveCustomer } from "../conversation/customer-chats
 import type { CustomerFocus } from "../conversation/follow-up.ts";
 import type { Activity } from "../conversation/activity.ts";
 import { redactSensitive } from "../sensitive.ts";
-import { decide,record,type Authorize,type Plan,type Report,type Filter } from "./model.ts";
+import { decide,record,type Values,type Authorize,type Plan,type Report,type Filter } from "./model.ts";
 
 type Scope = CustomerAccess|ReportAccess;
 export function allowed(scope:Scope):Authorize {
@@ -20,7 +20,7 @@ export function allowed(scope:Scope):Authorize {
 }
 
 export type Evidence = {
-  facts:unknown; required:string[]; names:Map<string,string>; scope?:CustomerFocus;
+  facts:unknown; values?:Values; required:string[]; names:Map<string,string>; scope?:CustomerFocus;
   analysis?:Awaited<ReturnType<typeof customerEvidence>>; authorize:Authorize;
 };
 const safe=(v:string)=>redactSensitive(maskLoginPair(v)).split("\n").join(" ").slice(0,300);
@@ -130,13 +130,9 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     const coverage={reviewed:people.length,total:row.total,offset,complete:offset===0 && people.length===row.total,
       more:offset+people.length<row.total,excerptsPerContact:4};
     const finalists:typeof people=[];
-    for(let i=0;i<people.length;i+=8){
-      const batch=people.slice(i,i+8);
-      if(batch.length<=2){
-        finalists.push(...batch);
-        continue;
-      }
-      const selected=await decide("sales",specialists.importance+
+    const select=async(batch:typeof people)=>{
+      if(batch.length<=2) return batch;
+      return decide("sales",specialists.importance+
         ' Compare the current batch. Prefer concrete requests, deadlines, pending quotes and commitments. '+
         'Return exactly one JSON object with a single key "selected", an array of one or two distinct strings. '+
         'Choose only from '+JSON.stringify(batch.map(item=>item.ref))+'. Retain braces. No explanations. '+
@@ -147,7 +143,15 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
           const picked=batch.filter(item=>refs.has(item.ref));
           if(picked.length===v.selected.length) return picked;
         });
-      finalists.push(...selected);
+    };
+    for(let i=0;i<people.length;i+=16){
+      if(!await authorize()) throw Error("Read expired");
+      const results=await Promise.allSettled([select(people.slice(i,i+8)),select(people.slice(i+8,i+16))]);
+      if(!await authorize()) throw Error("Read expired");
+      for(const result of results){
+        if(result.status==="rejected") throw result.reason;
+        finalists.push(...result.value);
+      }
     }
     const labels=new Map(finalists.map(person=>[person.ref,names.get(person.ref)!]));
     return {facts:{...facts,coverage,people:finalists,
@@ -160,7 +164,15 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     {question,facts},authorize,v=>record(v)&&typeof v.analysis==="string"&&v.analysis.length<1800?v.analysis:undefined):undefined;
   const required=report==="volume" && people.length?[people[0].ref,String(people[0].messages)]:
     goal.count?[String(row.total)]:report==="list"?people.map((p:{ref:string})=>p.ref):[];
-  return {facts:{...facts,review},names,required,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit}};
+  let values:Values|undefined;
+  if(row.total>0 && !goal.offset && !goal.within?.length){
+    const total=String(row.total);
+    if(report==="count") values={total};
+    if(report==="list" && people.length) values={total,shown:String(people.length),
+      people:people.map(person=>person.ref).join(goal.language==="english"?", ":"、")};
+    if(report==="volume" && people.length && row.tied===1) values={leader:people[0].ref,messages:String(people[0].messages)};
+  }
+  return {facts:{...facts,review},names,values,required,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit}};
 }
 
 export async function individual(scope:CustomerAccess,plan:Plan,text:string,focus?:CustomerFocus):Promise<Evidence>{

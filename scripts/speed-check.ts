@@ -5,7 +5,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {config} from "../src/config.ts";
 import {applySchema,pool} from "../src/db.ts";
 import {replyToAgentConversations} from "../src/conversation/agent.ts";
-import {checkAllRoutes,listRoutes,testRoute,enabledGeminiModel} from "../src/llm.ts";
+import {GEMINI_OPENAI_BASE,checkAllRoutes,listRoutes,testRoute,enabledGeminiModel} from "../src/llm.ts";
 import {activeTranscribe} from "../src/transcribe.ts";
 import {decide} from "../src/intelligence/model.ts";
 import {createApp} from "../src/app.ts";
@@ -31,6 +31,7 @@ const addTask="Add a task to review the quote";
 const revokedTask="Add a task to check the schedule";
 const exchanges:string[]=[];
 let mode="normal";
+const efforts:unknown[]=[];
 const original=globalThis.fetch;
 globalThis.fetch=async(url,init)=>{
   if(new URL(String(url)).hostname==="127.0.0.1")return original(url,init);
@@ -40,6 +41,10 @@ globalThis.fetch=async(url,init)=>{
     return Response.json({messages:[{id:randomUUID()}]});
   }
   calls.push(body.model);
+  if(mode==="effort"){
+    efforts.push(body.reasoning_effort);
+    return Response.json({choices:[{message:{content:JSON.stringify({valid:efforts.length!==2})}}]});
+  }
   if(String(url)!=="https://planner.invalid/chat/completions") return new Response("",{status:403});
   if(mode==="slow" || mode==="long") await delay(mode==="long"?16000:8000,undefined,{signal:init?.signal??undefined});
   if(mode==="timeout")throw new DOMException("fixture","TimeoutError");
@@ -79,6 +84,19 @@ try{
   await pool.query("INSERT INTO llm_routes(provider,model,base_url,api_key,priority) VALUES ('gemini','gemini-fixture','https://planner.invalid','fixture',0)");
   Object.assign(config.agent,{model:"Qwen4-Max",baseUrl:"https://blocked.invalid",apiKey:"fixture"});
   const ask=()=>decide("writer","fixture",{question:"帮我总结我的客户都有哪些。"},async()=>true,v=>(v as {valid:boolean}).valid);
+  mode="effort";
+  const probe=()=>decide("planner","fixture",{},async()=>true,v=>(v as {valid:boolean}).valid || undefined);
+  await pool.query("UPDATE llm_routes SET base_url=$1,model='gemini-4-hydrogen'",[GEMINI_OPENAI_BASE]);
+  await ask();
+  await probe();
+  await pool.query("UPDATE llm_routes SET model='gemini-fixture'");
+  await probe();
+  await pool.query("UPDATE llm_routes SET model='gemini-4-hydrogen',base_url='https://planner.invalid'");
+  await probe();
+  assert.deepEqual(efforts,[undefined,"low",undefined,undefined,undefined]);
+  results.push({scenario:"writer, planner, retry, different model, custom endpoint",expected:"only first official Hydrogen plan uses low effort",efforts});
+  await pool.query("UPDATE llm_routes SET model='gemini-fixture'");
+  calls.length=0;
   mode="slow";
   const start=performance.now();
   const success=await ask().catch(()=>false);

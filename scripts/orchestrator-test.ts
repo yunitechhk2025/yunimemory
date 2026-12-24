@@ -3,7 +3,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync,readdirSync} from "node:fs";
 process.env.DATABASE_URL="postgresql://127.0.0.1:1/test";
-const {decode,includesFacts,dates}=await import("../src/intelligence/model.ts");
+const {decode,includesFacts,dates,bindFacts}=await import("../src/intelligence/model.ts");
+
+test("a count draft must use a single authorized field and cannot ride along on writes or follow-ups",()=>{
+  const draft=["符合条件的客户有 ",{field:"total"}," 位。"];
+  const parse=(overrides:object)=>decode({action:"customers",language:"simplified",report:"count",draft,...overrides},
+    "客户有几位","2024-03-12")?.draft;
+  const values={total:"12"};
+  assert.equal(bindFacts(parse({}),values),"符合条件的客户有 12 位。");
+  const page=decode({action:"customers",language:"simplified",report:"list",draft:["共",{field:"total"},{field:"shown"},{field:"people"}]},
+    "有哪些","2024-03-12");
+  assert.equal(bindFacts(page?.draft,{total:"9",shown:"8",people:"{C1}"}),undefined);
+  for(const change of [{draft:["截至 2024-03-12"]},{draft:["１２",{field:"total"}]},{draft:["截至上周"]},{draft:[...draft,{field:"total"}]},
+    {draft:["{C1}",...draft]},{draft:["总共",{field:"shown"}]},{draft:["总共",{field:"total",value:"12"}]},
+    {previous:true},{narrow:true},{more:true},{write:true},{action:"remember"},{action:"schedule"},{action:"contact"}]){
+    assert.equal(bindFacts(parse(change),values),undefined);
+  }
+});
 
 test("only the shared planner can route natural-language boss and admin turns",()=>{
   for(const path of ["admin/agent-chat.ts","conversation/agent.ts",...readdirSync("src/intelligence").map(p=>"intelligence/"+p)]){

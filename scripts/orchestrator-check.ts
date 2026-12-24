@@ -30,7 +30,9 @@ let wrote=0,reviewed=0;
 let fault="";
 const limits:number[]=[];
 let prior:any;
-let cancelSales=false,unknownCandidate=false;
+let cancelSales=false,unknownCandidate=false,revokeReview=false;
+let parallel=false,inFlight=0,peak=0;
+const phase3:object[]=[];
 const batches:string[][]=[];
 const probes=[
   ["planner","timeout","昨天我和哪些客户聊过？"],
@@ -95,6 +97,10 @@ globalThis.fetch=async(url,init)=>{
         facts.rules?.map((r:{rule:string})=>r.rule).join(" "),facts.changed,facts.askToConfirm].filter(x=>x!==undefined).join(" ")};
     } else if(task==="verifier"){
       reviewed++;
+      if(revokeReview){
+        revokeReview=false;
+        await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
+      }
       if(input.purpose==="capability") assert.match(messages[0].content,/never a contact/);
       output={valid:!wrong,issue:"wrong answer"};
       wrong=false;
@@ -104,6 +110,12 @@ globalThis.fetch=async(url,init)=>{
       assert.doesNotMatch(JSON.stringify(candidates),/FORBIDDEN|HIDDEN_GROUP|8529000/);
       if(input.facts.report==="importance"){
         batches.push(refs);
+        if(parallel){
+          inFlight++;
+          peak=Math.max(peak,inFlight);
+          await new Promise(resolve=>setTimeout(resolve,refs[0]==="{C1}"?60:20));
+          inFlight--;
+        }
         if(cancelSales) await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
         const best=candidates.find((item:any)=>JSON.stringify(item).includes("Urgent quote"))??candidates[0];
         output={selected:[unknownCandidate?"{C9999}":best.ref]};
@@ -178,6 +190,43 @@ try{
     assert.equal(sent,res.reply,text);
     return res;
   };
+  const countParts=["MODEL 同步记录中有 ",{field:"total"}," 位客户。"];
+  const volumeParts=["MODEL 消息最多的是 ",{field:"leader"},"，共 ",{field:"messages"}," 条。"];
+  const listParts=["MODEL 共 ",{field:"total"}," 位客户，先列出 ",{field:"shown"}," 位：",{field:"people"}];
+  const verifyPath=async(question:string,plan:object,fast:boolean,expect:RegExp)=>{
+    current={action:"customers",...plan};
+    const start=handlers.length;
+    const {reply}=await both(question);
+    const stages=fast?["planner","verifier"]:["planner","writer","verifier"];
+    const calls=handlers.slice(start);
+    assert.deepEqual(calls,[...stages,...stages],question);
+    assert.match(reply,expect);
+    phase3.push({question,expected:expect.source,stagesPerInterface:stages,calls,reply});
+    return reply;
+  };
+  const list=await verifyPath("帮我总结我的客户都有哪些。",{report:"list",draft:listParts},true,/共 9 位客户，先列出 8 位/);
+  for(const name of people) assert.equal(list.includes(name),name!=="Chris",name);
+  assert.doesNotMatch(list,/HIDDEN_GROUP|[{]C/);
+  await verifyPath("我有多少客户？",{report:"count",draft:countParts},true,/有 9 位客户/);
+  await verifyPath("过去一个月和谁聊得最多？",{report:"volume",draft:volumeParts},true,/Avery.*3 条/);
+  await verifyPath("昨天跟谁聊得最多？",{report:"volume",period:"yesterday",draft:volumeParts},false,/volume/);
+  await verifyPath("昨天双方都有发消息的客户有几个？",{report:"count",period:"yesterday",filter:"both",draft:countParts},false,/0 位/);
+  for(const draft of [["MODEL 2024-03-09"],["MODEL nine"],[...countParts,{field:"total"}],["MODEL ",{field:"phone"}],["MODEL {C1}",{field:"total"}]]){
+    await verifyPath("how many custom do i have",{report:"count",draft},false,/共有 9 位/);
+  }
+  current={action:"customers",report:"count",draft:countParts};
+  const checkStart=handlers.length;
+  wrong=true;
+  assert.match((await ask("客户总数？")).reply,/共有 9 位/);
+  assert.deepEqual(handlers.slice(checkStart),["planner","verifier","writer","verifier"]);
+  phase3.push({question:"客户总数？",expected:"rewrite rejected draft and verify again",calls:handlers.slice(checkStart)});
+  assert.match(await voice("客户总数？",other)??"",/DENIED/);
+  revokeReview=true;
+  assert.equal(await voice("客户总数？"),null);
+  assert.equal(revokeReview,false);
+  await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+  phase3.push({question:"客户总数？",expected:"denied for other, no delivery after revocation",passed:true});
+  const reviewedBeforeStandardCases=reviewed,writtenBeforeStandardCases=wrote;
   const recovery=[];
   for(const question of ["what about avery","那 Avery 呢？","Avery 最近点呀？"]){
     current={action:"contact",target:"Avery",topic:"summary"};
@@ -319,6 +368,28 @@ try{
     named++;
   }
   console.log(named,"named questions passed on preview and simulated WhatsApp");
+  for(let i=0;i<6;i++) await add("Speed "+i,String(85290005000+i),[["","2024-03-06 13:00",false]],"Sample");
+  config.agent.humanHistoryLimit=19;
+  parallel=true;
+  batches.length=0;
+  current={action:"customers",report:"importance"};
+  const priorityQuestion="哪些客户最需要我优先跟进？";
+  await both(priorityQuestion);
+  assert.equal(peak,2);
+  assert.equal(inFlight,0);
+  assert.deepEqual(batches.map(b=>b.length),[8,8,3,8,8,3]);
+  assert.equal(facts.coverage.reviewed,19);
+  assert.deepEqual(facts.people.map((p:any)=>p.ref),["{C1}","{C9}","{C19}"]);
+  phase3.push({question:priorityQuestion,expected:"19 contacts in 3 ordered batches per interface, two in flight",peak,batches:batches.map(b=>b.length)});
+  batches.length=0;
+  cancelSales=true;
+  assert.equal(await voice(priorityQuestion),null);
+  assert.equal(batches.length,2);
+  assert.equal(inFlight,0);
+  phase3.push({question:priorityQuestion,expected:"revocation stops third batch and delivery",batches:batches.length});
+  parallel=cancelSales=false;
+  config.agent.humanHistoryLimit=normalLimit;
+  await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
   current={action:"contact",target:"Robin"};
   assert.match((await both("my customer Robin")).reply,/CLARIFY/);
   current={action:"customers",report:"count"};
@@ -449,8 +520,9 @@ try{
   fail=true;
   assert.equal(await voice("rank"),null);
   assert.equal((await pool.query("SELECT 1 FROM agent_runs WHERE status='running'")).rowCount,0);
-  assert.ok(handlers.includes("sales") && reviewed>0 && wrote>reviewed);
+  assert.ok(handlers.includes("sales") && reviewed>reviewedBeforeStandardCases && wrote-writtenBeforeStandardCases>reviewed-reviewedBeforeStandardCases);
   await exportQA(data);
+  await writeFile("data/qa/customer-qa.phase3.json",JSON.stringify(phase3,null,2));
   await writeFile("data/qa/customer-qa.recovery.json",JSON.stringify(recovery,null,2));
   await writeFile("data/qa/customer-qa.followups.json",JSON.stringify(followups,null,2));
   await writeFile("data/qa/customer-qa.diagnostics.json",JSON.stringify(checked,null,2));

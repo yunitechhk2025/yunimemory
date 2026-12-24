@@ -8,6 +8,14 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 
 ## Current agent structure
 
+**25 December 2026 · phase 3, local work based on `ff6df38`**
+
+The shared planner can compose the wording for a fresh customer count, first page of names or single message-volume leader. The server binds each requested field once from authorized archive results. A separate model call verifies the complete reply before the final permission check and local substitution of display names. Missing or invalid fields, empty results, ties at the top, follow-ups and scheduled reports use the writer. A rejected proposal gets a fresh writer response and another verification. Only the first planning attempt on the official Gemini 4 Hydrogen endpoint requests low reasoning effort. Other stages retain their normal reasoning settings.
+
+Customer priority analysis reviews batches of eight with at most two concurrent batches per report. It waits for both results, rechecks access and preserves the original order before comparing candidates. A failed batch cannot produce a partial ranking. The offline suite exports `data/qa/customer-qa.phase3.json` with fictional preview and voice cases, including a partial page, revoked access, rejected proposals and a 19-contact comparison. The model release check requires independent verification on all database conversations and at least one verified reply without a separate writing call.
+
+On 25 December the local Gemini 4 Hydrogen evaluation used seven fictional database conversations. The phase 2 baseline median was 16.2 seconds. Two phase 3 runs measured 11.9 and 12.4 seconds. In the second run the Chinese first-page list took 6.2 seconds, the English count 5.7 seconds and the Chinese top contact 6.0 seconds. All three used planning and independent verification. The Chinese named summary took 19.7 seconds versus 16.9 seconds at baseline, and the date follow-up took 12.4 versus 11.1 seconds. These small samples exclude transcription and WhatsApp transit. The two-batch overlap was verified with simulated model calls. The real model fixture has nine contacts and needs only one comparison call.
+
 **25 December 2026 · reply latency, local changes based on `e541cd7`**
 
 The model policy blocks Qwen and DashScope on environment and saved routes, including speech, model checks and feedback. Blocked rows remain removable. Historical usage stays available. For each structured decision the first usable route gets up to 15 seconds for planning or verification and up to 20 seconds for writing. Recoverable errors such as a truncated answer can lead to one more attempt within the same 20-second decision budget if at least five seconds remain. A timeout stops the decision. Rate limits and permanent HTTP client errors suppress repetition of the route list. A separate reviewer can still reject an answer and ask for a corrected draft. These limits apply per decision, not to the entire interaction.
