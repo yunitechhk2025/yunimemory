@@ -4,7 +4,6 @@ export type Activity = {
   kind:"activity";
   afterMessage?:string;
   report?:import("../intelligence/model.ts").Report;
-  metric?:"importance"|"risk"|"opportunity"|"volume"|"trend"|"promises";
   filter:"all"|"inbound"|"outbound"|"waiting"|"new"|"both";
   period?:Period;
   count:boolean;

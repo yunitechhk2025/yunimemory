@@ -28,6 +28,9 @@ let current:Record<string,unknown>={};
 let facts:any,fail=false,revoke=false,wrong=false,approved=true;
 let wrote=0,reviewed=0;
 let fault="";
+let prior:any;
+let cancelSales=false,unknownCandidate=false;
+const batches:string[][]=[];
 const probes=[
   ["planner","timeout","昨天我和哪些客户聊过？"],
   ["planner","invalid_json","Who messaged me yesterday?"],
@@ -55,6 +58,7 @@ globalThis.fetch=async(url,init)=>{
     let output;
     if(task==="planner") {
       assert.doesNotMatch(JSON.stringify(input),/FORBIDDEN|HIDDEN_GROUP/);
+      prior=input.previous;
       output={language:"simplified",...current};
     } else if(task==="scope"){
       output={action:"customers",report:"importance",language:"simplified"};
@@ -75,7 +79,7 @@ globalThis.fetch=async(url,init)=>{
       const sample=facts.report==="count" ? "在这段时间的 WhatsApp 记录里，共有 "+facts.totalContacts+" 位符合条件的客户。" :
         facts.report==="list" ? "共 "+facts.totalContacts+" 位客户。"+(people?"本页包括 "+people+"。":"") :
         facts.report==="volume" && facts.people.length ? "volume · 消息最多的是 "+facts.people[0].ref+" "+facts.people[0].messages+" 条。" :
-        facts.report==="importance" ? "importance · 本页有 "+facts.people.length+" 位客户可供评估。请先核对未回复的请求，消息量不能直接说明客户价值。" :
+        facts.report==="importance" ? "importance · "+people+" 已查看 "+facts.coverage.reviewed+" 位，共 "+facts.coverage.total+" 位客户。请先核对未回复的请求，消息量不能直接说明客户价值。" :
         facts.report==="risk" ? "risk · 有 "+facts.totalContacts+" 位客户的消息量较上期下降。" :
         facts.contact ? facts.contact+"，本次核对了该客户的 WhatsApp 记录。" :
         input.purpose==="capability" ? "capability · 这是公司用于客户沟通的 WhatsApp 业务账号。" : undefined;
@@ -87,7 +91,17 @@ globalThis.fetch=async(url,init)=>{
       if(input.purpose==="capability") assert.match(messages[0].content,/never a contact/);
       output={valid:!wrong,issue:"wrong answer"};
       wrong=false;
-    } else if(task==="sales") output={analysis:"Review evidence for {C1}"};
+    } else if(task==="sales"){
+      const candidates=input.facts.people;
+      const refs=candidates.map((item:any)=>item.ref);
+      assert.doesNotMatch(JSON.stringify(candidates),/FORBIDDEN|HIDDEN_GROUP|8529000/);
+      if(input.facts.report==="importance"){
+        batches.push(refs);
+        if(cancelSales) await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
+        const best=candidates.find((item:any)=>JSON.stringify(item).includes("Urgent quote"))??candidates[0];
+        output={selected:[unknownCandidate?"{C9999}":best.ref]};
+      }else output={analysis:"Review evidence for {C1}"};
+    }
     else if(task==="memory") output={rule:"用简体中文回答"};
     else if(task==="mutation") output={approved:input.proposed.name==="todo_add"};
     else if(task==="consent") output={approved};
@@ -128,7 +142,7 @@ try{
     for(const [,date,out] of records) await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
       VALUES($1,$2,$3,'text',$4,$5,$6)`,[numberASession,jid,randomUUID(),date+"+08",body,out]);
   };
-  for(const [index,name] of people.entries())await add(name,String(85290001998+index),fixture.filter(r=>r[0]===name),"Sample task");
+  for(const [index,name] of people.entries())await add(name,String(85290001998+index),fixture.filter(r=>r[0]===name),name==="Chris"?"Urgent quote":"Sample task");
   await add("HIDDEN_GROUP","85290001000",[["","2024-03-06 18:00",false]],"FORBIDDEN");
   const ids=new Map<string,string>();
   for(const who of [boss,other]){
@@ -157,6 +171,55 @@ try{
     assert.equal(sent,res.reply,text);
     return res;
   };
+  const followups=[];
+  for(const [report,first] of [
+    ["volume","这周跟谁聊得最多？"],["importance","这周哪位客户最重要？"],
+    ["risk","这周谁有流失风险？"],["count","这周有多少位客户？"]
+  ]){
+    current={action:"customers",report,period:"week"};
+    const begin=await both(first);
+    current={action:"customers",previous:true,period:"lastWeek"};
+    const question="那上周呢？";
+    const next=await ask(question,begin.focus);
+    assert.equal(prior.report,report);
+    assert.equal(facts.report,report);
+    assert.deepEqual(facts.period,{start:"2024-02-26",end:"2024-03-03"});
+    assert.equal(await voice(question),next.reply);
+    assert.equal(prior.report,report);
+    assert.equal(facts.report,report);
+    followups.push({first,question,expected:report,actual:facts.report,reply:next.reply});
+  }
+  current={action:"customers",report:"importance"};
+  batches.length=0;
+  const urgent=await both("哪个客户最需要优先处理？");
+  assert.match(urgent.reply,/Chris/);
+  assert.equal(facts.coverage.reviewed,9);
+  assert.equal(facts.coverage.complete,true);
+  assert.deepEqual(batches.map(b=>b.length),[8,8]);
+  assert.equal(new Set([...batches[0],...facts.people.map((p:any)=>p.ref)]).size,9);
+  assert.equal(batches.length,2);
+  unknownCandidate=true;
+  const invalid=await both("优先跟进哪位客户？");
+  assert.equal(facts.readSucceeded,false);
+  assert.doesNotMatch(invalid.reply,/Chris|Avery|C9999/);
+  unknownCandidate=false;
+  const normalLimit=config.agent.humanHistoryLimit;
+  config.agent.humanHistoryLimit=5;
+  const partial=await both("请分析最重要的客户");
+  assert.deepEqual(facts.coverage,{reviewed:5,total:9,offset:0,complete:false,more:true,excerptsPerContact:4});
+  current={action:"customers",more:true};
+  const last=await ask("继续",partial.focus);
+  assert.equal(await voice("继续"),last.reply);
+  assert.deepEqual(facts.coverage,{reviewed:4,total:9,offset:5,complete:false,more:false,excerptsPerContact:4});
+  config.agent.humanHistoryLimit=normalLimit;
+  current={action:"customers",report:"importance"};
+  batches.length=0;
+  cancelSales=true;
+  assert.equal(await voice("哪个客户最重要？"),null);
+  assert.equal(batches.length,1);
+  cancelSales=false;
+  await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+  console.log("Verified period changes, priority beyond first batch, and revocation on both paths");
   const dates:Record<string,string>={"this week":"week","last week":"lastWeek","this month":"month","last month":"lastMonth"};
   for(const {text,filter,date,count} of [...activityScenarios(),...planScenarios()]){
     current={action:"customers",report:count?"count":"list",filter,period:dates[date]??date};
@@ -328,6 +391,7 @@ try{
   assert.equal((await pool.query("SELECT 1 FROM agent_runs WHERE status='running'")).rowCount,0);
   assert.ok(handlers.includes("sales") && reviewed>0 && wrote>reviewed);
   await exportQA(data);
+  await writeFile("data/qa/customer-qa.followups.json",JSON.stringify(followups,null,2));
   await writeFile("data/qa/customer-qa.diagnostics.json",JSON.stringify(checked,null,2));
   console.log(checked.length,"stage failures, safe diagnostics, retry recovery and access checks passed");
   console.log(data.length,"new QA rows, source isolation, retries, confirmation, private monitoring, revocation and terminal model failure passed");

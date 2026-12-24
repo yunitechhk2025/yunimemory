@@ -73,12 +73,15 @@ export function dates(v:unknown,today:string):Period|undefined|false {
   return {start,end};
 }
 
-export function decode(v:unknown,text:string,today:string):Plan|undefined {
+export function decode(v:unknown,text:string,today:string,focus?:CustomerFocus):Plan|undefined {
   if(!record(v) || !member(v.action,actions) || !member(v.language,languages)) return;
   const fields=["action","language","report","filter","topic","target","period","previous","narrow","more","whatsappOnly","quote","id","minute","weekday","event","write"];
   if(Object.keys(v).some(key=>!fields.includes(key))) return;
   const {action,language}=v;
-  const {report="list",filter="all",topic="question",target,quote,id,minute,weekday}=v;
+  const continuing=action==="repeat" || v.previous===true || v.more===true || v.narrow===true;
+  const group=continuing && focus && "kind" in focus ? focus:undefined;
+  const individual=continuing && focus && !("kind" in focus) ? focus:undefined;
+  const {report=group?.report??"list",filter=group?.filter??"all",topic=individual?.requested??"question",target,quote,id,minute,weekday}=v;
   if(!member(report,reports) || !member(filter,filters) || !member(topic,topics)) return;
   for(const key of ["previous","narrow","more","whatsappOnly","write","event"]) if(v[key]!==undefined && typeof v[key]!=="boolean") return;
   if(target!==undefined && (typeof target!=="string" || !target.trim() || target.length>100 ||
@@ -91,7 +94,7 @@ export function decode(v:unknown,text:string,today:string):Plan|undefined {
   if(period===false || (target && v.previous) || (action==="schedule" && record(v.period))) return;
   const when=typeof v.period==="string" || typeof v.period==="number" ? v.period:undefined;
   return {action,language,report,filter,topic,target,quote,id,minute,weekday,period,when,previous:v.previous===true,
-    narrow:v.narrow===true,more:v.more===true,whatsappOnly:v.whatsappOnly===true,write:v.write===true,event:v.event===true};
+    narrow:v.narrow===true,more:v.more===true,whatsappOnly:v.whatsappOnly===true || Boolean(individual?.whatsAppOnly),write:v.write===true,event:v.event===true};
 }
 
 const planInstructions = [
@@ -101,7 +104,7 @@ const planInstructions = [
   "chat for ordinary conversation, planning, writing, greetings. clarify only when genuinely necessary. capability for what you can do, how business lines work and their corrections. Number A is a business archive, never a person. explain only for actual questions about your previous wording or error.",
   "customers for cross-contact WhatsApp or business activity, counts (including spoken typos), analysis or comparisons. A question asking which ONE customer ranks highest is cross-contact even with conversational prefixes. No contact name required.",
   "report: "+reports.join("|")+". volume ranks message frequency. importance is evidence-based priority. response measures time until team replies. followup prioritizes unresolved inbound. filter: "+filters.join("|")+". waiting means customer awaits team, not vice versa. Count distinct contacts. A generic reference to a database means the available customer records. For most important customer, use report importance with the default period and state the evidence basis. Clarify only a specifically requested unavailable data source or unavailable revenue measure.",
-  "period: all, today, yesterday, week, lastWeek, month, lastMonth, integer trailing days, or {start,end} ISO dates in HKT. Within one month means 30 days. Use month for this calendar month. No dates defaults to all for counts/lists, 30 days for analysis. Use previous:true to reuse last subject or period, narrow:true to intersect prior cohort, more:true to paginate.",
+  "period: all, today, yesterday, week, lastWeek, month, lastMonth, integer trailing days, or {start,end} ISO dates in HKT. Within one month means 30 days. Use month for this calendar month. No dates defaults to all for counts/lists, 30 days for analysis. For a change of date alone keep the prior action (customers or contact), set previous:true and change only period. Omit unchanged report, filter and topic. Use explicit list or all only when requested. Use narrow:true to intersect a prior cohort, more:true to paginate. A fresh subject starts a new query.",
   "contact for a single person. target must be exact name or complete phone copied from this question, including a bare name or corrected name. Use previous:true for a pronoun, never infer identities. topic: "+topics.join("|")+". Named status checks linked sources unless whatsappOnly:true. documents only for explicit document requests.",
   "When previous context exists a complaint about not understanding, being stupid or giving the wrong answer requires action repeat. Reserve correction for feedback without a previous query. When a user corrects a query with new details, instead plan the corrected query. workspace only for requested Gmail, Calendar, Drive, task or briefing work. write:true only with an explicit request to change records now, never for a review, greeting or a draft in chat.",
   "wiki searches published company knowledge. note creates an explicitly requested company draft. preferences lists personal rules. history reviews recent changes. remember, edit, forget or undo only for explicit durable preferences or corrections requested as lasting. Copy exact rule text into quote, no paraphrase, and supply an existing id as a string for edit/forget.",
@@ -111,11 +114,11 @@ const planInstructions = [
 
 export async function planTurn(text:string,focus:CustomerFocus|undefined,context:Json,authorize:Authorize) {
   const now=hongKongNow();
-  const previous=focus && ("kind" in focus ? {group:focus.filter,period:focus.period,metric:focus.metric} :
-    "pending" in focus ? {unresolved:focus.pending} : {individual:true});
+  const previous=focus && ("kind" in focus ? {group:focus.filter,period:focus.period,report:focus.report,within:focus.within} :
+    {individual:true,unresolved:"pending" in focus?focus.pending:undefined,topic:focus.requested,period:focus.range,whatsappOnly:focus.whatsAppOnly});
   const input={now,previous,...context,question:text};
   const first=await decide("planner",planInstructions,input,authorize,v=>{
-    const plan=decode(v,text,now.date);
+    const plan=decode(v,text,now.date,focus);
     if(plan?.action==="correction" && focus) return {...plan,action:"repeat" as const};
     return plan;
   });
@@ -123,7 +126,7 @@ export async function planTurn(text:string,focus:CustomerFocus|undefined,context
   const review=await decide("scope review",planInstructions+
     " Before asking for missing details, check independently whether this is answerable from synced business records. For comparison, engagement, customer priority, importance, counts and lists use customers, even when one winner is requested. Use the correct report. A business account is a capability question. Return clarify when an actual individual lacks identification. Only customers, contact, capability or clarify are allowed. No actions or changes.",
     input,authorize,v=>{
-      const candidate=decode(v,text,now.date);
+      const candidate=decode(v,text,now.date,focus);
       if(candidate && !candidate.write && ["customers","contact","capability","clarify"].includes(candidate.action)) return candidate;
     });
   return review.action==="clarify"?first:review;

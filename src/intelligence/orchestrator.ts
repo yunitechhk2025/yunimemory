@@ -102,7 +102,9 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
   });
   if(action==="customers" || action==="contact" || action==="repeat") {
     if(!reader || !canRead) return response({customerSearchAllowed:false,preview:!owner});
-    if((action==="repeat" || p.more || p.narrow || p.previous && !p.target) && !focus)
+    const continuing=action==="repeat" || p.more || p.narrow || p.previous && !p.target;
+    if(continuing && (!focus || action==="customers" && !("kind" in focus) ||
+      action==="contact" && "kind" in focus || (p.more || p.narrow) && !("kind" in focus)))
       return response({outcome:"previous subject expired",requestOnlyMissingDetail:true});
     const scope:CustomerAccess=reader;
     let evidence:Evidence;
@@ -110,9 +112,9 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
       if(action==="customers" || action==="repeat" && focus && "kind" in focus){
         evidence=await measure("evidence",()=>groupEvidence(scope,groupGoal(p,focus),question));
       }else{
-        const resume=focus && !("kind" in focus) && (action==="repeat" || "pending" in focus && p.target);
-        const lookup=resume ? {...p,previous:action==="repeat",topic:focus.requested??p.topic,
-          period:focus.range??p.period,whatsappOnly:p.whatsappOnly||!!focus.whatsAppOnly}:p;
+        const resume=focus && !("kind" in focus) && (action==="repeat" || p.previous || "pending" in focus && p.target);
+        const lookup=resume ? {...p,previous:p.previous||action==="repeat",topic:"pending" in focus ? focus.requested??p.topic:p.topic,
+          period:p.when==="all"?undefined:p.period??focus.range,whatsappOnly:p.whatsappOnly||!!focus.whatsAppOnly}:p;
         evidence=await measure("evidence",()=>individual(scope,lookup,question,focus));
       }
     }catch{
