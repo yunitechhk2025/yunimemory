@@ -94,7 +94,8 @@ try{
   Object.assign(config.agent,{model:"Qwen4-Max",baseUrl:"https://blocked.invalid",apiKey:"fixture"});
   const ask=()=>decide("writer","fixture",{question:"帮我总结我的客户都有哪些。"},async()=>true,v=>(v as {valid:boolean}).valid);
   mode="effort";
-  const probe=()=>decide("planner","fixture",{},async()=>true,v=>(v as {valid:boolean}).valid || undefined);
+  const probe=()=>decide("planner","fixture",{},async()=>true,v=>(v as {valid:boolean}).valid || undefined,
+    2,{type:"object",properties:{valid:{type:"boolean"}},required:["valid"]});
   await pool.query("UPDATE llm_routes SET base_url=$1,model='gemini-4-hydrogen'",[GEMINI_OPENAI_BASE]);
   await checkNative();
   await checkAdminMedia(api,headers);

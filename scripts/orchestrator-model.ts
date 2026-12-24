@@ -1,3 +1,4 @@
+import {hongKongNow,addDays} from "../src/hk-time.ts";
 import {planTurn,writeAnswer} from "../src/intelligence/model.ts";
 import assert from "node:assert/strict";
 import {systemKnowledge} from "../src/conversation/system-knowledge.ts";
@@ -13,22 +14,24 @@ const cases=[
   ["呃，这一个月内看看我跟哪个客户聊得最多吧。","customers","volume","all"],
   ["how many custom do i have","customers","count"],
   ["我想让你通过 database 分析哪个客户最重要。","customers","importance"],
-  ["昨天我跟谁对话过通过 WhatsApp Business？","customers","list","all"],
+  ["昨天我跟谁对话过通过 WhatsApp Business？","customers","list","all","yesterday"],
   ["我都跟哪些客户交流过？","customers","list","all"],
   ["太笨了，听不明白我说话吗？","repeat"],
   ["每天早上八点发给我未回复的客户","schedule"],
   ["my customer Avery","contact"],
   ["hi","chat"],
-  ["尋日有幾多位客人主動搵過我哋呀？","customers","count","inbound"],
-  ["只统计双方都发过消息的客户，昨天跟谁聊得最多？","customers","volume","both"]
+  ["尋日有幾多位客人主動搵過我哋呀？","customers","count","inbound","yesterday"],
+  ["只统计双方都发过消息的客户，昨天跟谁聊得最多？","customers","volume","both","yesterday"]
 ];
 try{
   for(let i=0;i<cases.length;i+=3){
-    await Promise.all(cases.slice(i,i+3).map(async([question,goal,report,filter],j)=>{
+    await Promise.all(cases.slice(i,i+3).map(async([question,goal,report,filter,day],j)=>{
       try{
         const focus=goal==="repeat"?{kind:"activity" as const,filter:"all" as const,report:"volume" as const,language:"simplified" as const,chinese:true,count:false}:undefined;
+        const yesterday=addDays(hongKongNow().date,-1);
         const p=await planTurn(question,focus,{preview:false,customerAccess:true,preferences:[]},authorized);
         const ok=p.action===goal && (!report || p.report===report) && (!filter || p.filter===filter) &&
+          (day!=="yesterday" || p.period?.start===yesterday && p.period.end===yesterday) &&
           (goal!=="schedule" || p.write && p.minute===480 && p.filter==="waiting") &&
           (goal!=="contact" || p.target==="Avery");
         console.log(i+j,ok,p.action,p.report,p.language,p.filter,p.minute);

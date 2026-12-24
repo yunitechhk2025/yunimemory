@@ -75,12 +75,12 @@ function shape(properties:Json,required=Object.keys(properties)){
 const planSchema=(followUp:boolean)=>shape({
   ...(followUp && {periodOnly:{type:"boolean",description:"True when the only change is a new date or date range for the previous question. Keep the previous subject and metric."}}),
   action:choices(actions),language:choices(languages),previous:boolean,
-  period:{anyOf:[choices(["all","today","yesterday","dayBeforeYesterday","week","lastWeek","month","lastMonth",...(followUp?["unchanged"]:[])]),
+  period:{anyOf:[choices(["all","today","yesterday","dayBeforeYesterday","week","lastWeek","month","lastMonth",followUp?"unchanged":"unspecified"]),
     integer,shape({start:string,end:string})]},
   report:choices(reports),filter:choices(filters),topic:choices(topics),target:string,narrow:boolean,more:boolean,whatsappOnly:boolean,quote:string,id:string,
   minute:integer,weekday:integer,event:boolean,write:boolean,
   draft:{type:"array",items:{anyOf:[string,shape({field:choices(draftFields)})]}}
-},followUp?["periodOnly","action","language","period"]:["action","language"]);
+},followUp?["periodOnly","action","language","period"]:["action","language","period"]);
 const approval=shape({approved:boolean});
 const rule={anyOf:[string,{type:"null"}]};
 const schemas:Partial<Record<Stage,object>>={
@@ -164,7 +164,7 @@ export function decode(v:unknown,text:string,today:string,focus?:CustomerFocus):
   if(id!==undefined && (typeof id!=="string" || id.length>18 || !Number.isSafeInteger(Number(id)) || String(Number(id))!==id || Number(id)<1)) return;
   if(minute!==undefined && (typeof minute!=="number" || !Number.isInteger(minute) || minute<0 || minute>1439)) return;
   if(weekday!==undefined && (typeof weekday!=="number" || !Number.isInteger(weekday) || weekday<0 || weekday>6)) return;
-  const selector=focus && v.period==="unchanged"?undefined:v.period;
+  const selector=v.period===(focus?"unchanged":"unspecified")?undefined:v.period;
   const period=dates(selector,today);
   if(period===false || (target && v.previous) || (action==="schedule" && record(v.period))) return;
   const when=typeof selector==="string" || typeof selector==="number" ? selector:undefined;
@@ -176,7 +176,8 @@ export function decode(v:unknown,text:string,today:string,focus?:CustomerFocus):
 
 const planInstructions = [
   "Plan the full objective, including mixed English, Mandarin and Cantonese voice transcripts.",
-  'Schema {"action":"...","language":"simplified|traditional|cantonese|mandarin|english"} plus relevant optional fields only. Omit unused keys and default values. No nulls or explanation.',
+  'Schema {"action":"...","language":"simplified|traditional|cantonese|mandarin|english","period":"..."} plus relevant optional fields only. Always supply period. Omit unused optional keys. No nulls or explanation.',
+  "Extract the requested time range before selecting a report. Use yesterday for the previous Hong Kong calendar day (昨天、尋日、yesterday), including rankings, counts and lists. Never convert it to a trailing window. Use dayBeforeYesterday for two days ago (前天、前日).",
   "Choose output language by explicit one-turn instruction then active preferences then user's language. Default Mandarin to simplified.",
   "chat for ordinary conversation, planning, writing, greetings. clarify only when genuinely necessary. capability for what you can do, how business lines work and their corrections. Number A is a business archive, never a person. explain only for actual questions about your previous wording or error.",
   "customers for cross-contact WhatsApp or business activity, counts (including spoken typos), analysis or comparisons. A question asking which ONE customer ranks highest is cross-contact even with conversational prefixes. No contact name required.",
@@ -184,7 +185,7 @@ const planInstructions = [
   "Default filter all includes one-sided messages for lists, counts and rankings (聊天、聊得最多、对话、交流、沟通、傾過, chat with). Use both ONLY for explicit two-way messages (双方都发过消息、有来有回), inbound for people contacting us, outbound for people we messaged.",
   'For a fresh simple customers query also compose draft, an array mixing original prose strings in the selected language and objects {"field":"key"}. Mention synced WhatsApp and requested period in words. Use each required field exactly once: count needs total; list needs total, shown (number displayed on this page), people (names joined); volume asking for one winner needs leader and messages. Separate fields with prose. No literal digits, braces, names, internal labels or invented facts in prose. Omit draft for follow-ups, complex questions or actions.',
   discreetReplies,
-  "period: all, today, yesterday, dayBeforeYesterday (two days before today), week, lastWeek, month, lastMonth, integer trailing days, or {start,end} ISO dates in HKT. Within one month means 30 days. Use month for this calendar month. No dates defaults to all for counts/lists, 30 days for analysis. For a change of date alone keep the prior action (customers or contact), set previous:true and change only period. Omit unchanged report, filter and topic. Use explicit list or all only when requested. Use narrow:true to intersect a prior cohort, more:true to paginate. A fresh subject starts a new query.",
+  "period: all, today, yesterday, dayBeforeYesterday (two days before today), week, lastWeek, month, lastMonth, integer trailing days, or {start,end} ISO dates in HKT. Within one month means 30 days. Use month for this calendar month. For a change of date alone keep the prior action (customers or contact), set previous:true and change only period. Omit unchanged report, filter and topic. Use explicit list or all only when requested. Use narrow:true to intersect a prior cohort, more:true to paginate. A fresh subject starts a new query.",
   "contact for a single person. target must be exact name or complete phone copied from this question, including a bare name or corrected name. An opening 'what about [name]?' asks for a fresh customer summary. Never combine an explicit target with previous:true. Use previous:true for a pronoun, never infer identities. topic: "+topics.join("|")+". Named status checks linked sources unless whatsappOnly:true. documents only for explicit document requests.",
   "When previous context exists a complaint about not understanding, being stupid or giving the wrong answer requires action repeat. Reserve correction for feedback without a previous query. When a user corrects a query with new details, instead plan the corrected query. workspace only for requested Gmail, Calendar, Drive, task or briefing work. write:true only with an explicit request to change records now, never for a review, greeting or a draft in chat.",
   "wiki searches published company knowledge. note creates an explicitly requested company draft. preferences lists personal rules. history reviews recent changes. remember, edit, forget or undo only for explicit durable preferences or corrections requested as lasting. Copy exact rule text into quote, no paraphrase, and supply an existing id as a string for edit/forget.",
@@ -198,7 +199,8 @@ export async function planTurn(text:string,focus:CustomerFocus|undefined,context
     {individual:true,unresolved:"pending" in focus?focus.pending:undefined,topic:focus.requested,period:focus.range,whatsappOnly:focus.whatsAppOnly});
   const input={now:{...now,yesterday:addDays(now.date,-1),dayBeforeYesterday:addDays(now.date,-2)},previous,...context,question:text};
   const instructions=focus ? planInstructions+
-    " Decide periodOnly first. For a new date alone use periodOnly:true with the previous action and the new period. Use false for a changed task, metric, filter or person. Always specify period. Resolve dates against now in Hong Kong. Use dayBeforeYesterday for two days before today (前天、前日). Use unchanged only when no period is requested. Never use weekday for a date change." : planInstructions;
+    " Decide periodOnly first. For a new date alone use periodOnly:true with the previous action and the new period. Use false for a changed task, metric, filter or person. Always specify period. Resolve dates against now in Hong Kong. Use dayBeforeYesterday for two days before today (前天、前日). Use unchanged only when no period is requested. Never use weekday for a date change." : planInstructions+
+    " Use period unspecified only when no time range is requested. The server applies report defaults. Use all only for an explicit all-time request.";
   const schema=planSchema(Boolean(focus));
   const first=await decide("planner",instructions,input,authorize,v=>{
     const plan=decode(v,text,now.date,focus);

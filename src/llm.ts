@@ -650,7 +650,10 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
       if(!await authorized()){
         throw new StageError("access","Access changed");
       }
-      if(accept && !accept(plan,route.model,routeKey(route))){
+      const missingPeriod=directGemini(route) && schema && "required" in schema &&
+        Array.isArray(schema.required) && schema.required.includes("period") &&
+        (!plan || typeof plan!=="object" || !("period" in plan) || plan.period==null);
+      if(missingPeriod || (accept && !accept(plan,route.model,routeKey(route)))){
         mark(stage,start,"invalid_schema",attempt);
         continue;
       }

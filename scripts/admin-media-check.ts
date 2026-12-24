@@ -57,7 +57,7 @@ export async function checkAdminMedia(api:string,headers:Record<string,string>) 
       assert.ok(raw.includes("会议议程"));
       assert.ok(raw.includes("[CARD DETAIL REMOVED]"));
     }
-    const text=stage==="speech"?speech:stage==="planner"?JSON.stringify({action:"chat",language:"simplified"}):
+    const text=stage==="speech"?speech:stage==="planner"?JSON.stringify({action:"chat",language:"simplified",period:"unspecified"}):
       stage==="writer"?JSON.stringify({answer:"建议先确认议题。"}):stage==="picture"?"图中有样品。 CVV is 123":"OK";
     return Response.json(native?{candidates:[{content:{role:"model",parts:[{text}]},finishReason:"STOP"}]}:
       {choices:[{message:{content:text},finish_reason:"stop"}]});

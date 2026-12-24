@@ -2,6 +2,7 @@ import {saveGeminiTransport} from "../src/gemini-routing.ts";
 import assert from "node:assert/strict";
 import {mkdir,writeFile} from "node:fs/promises";
 import {listRoutes,completeChat,testRoute,transcribeWithGemini,type ChatMessage} from "../src/llm.ts";
+import {groupGoal} from "../src/intelligence/evidence.ts";
 import {planTurn,decide} from "../src/intelligence/model.ts";
 import {transcribeAudio} from "../src/transcribe.ts";
 import {readModelUsage,usageReport} from "../src/usage.ts";
@@ -107,14 +108,29 @@ export async function checkNative(){
     const start=requests.length;
     await assert.rejects(planTurn(question,undefined,{},async()=>false));
     report("Denied before planning",0,requests.length-start);
-    queue.push(respond('{"action":"contact","language":"simplified","target":"Invented"}'),
+    queue.push(respond('{"action":"contact","language":"simplified","target":"Invented","period":"yesterday"}'),
       respond('{"action":"customers","language":"simplified","report":"volume","period":"yesterday"}'));
     const plan=await planTurn(question,undefined,{},approve);
     const [first,retry]=requests.slice(start);
     assert.equal(first.generationConfig.responseMimeType,"application/json");
-    assert.deepEqual(first.generationConfig.responseJsonSchema.required,["action","language"]);
+    assert.deepEqual(first.generationConfig.responseJsonSchema.required,["action","language","period"]);
     report(question,["customers","volume","yesterday","LOW",null],
       [plan.action,plan.report,plan.when,first.generationConfig.thinkingConfig.thinkingLevel,retry.generationConfig.thinkingConfig??null]);
+    const dated="昨天跟哪个客户聊得最多？";
+    for(const incomplete of [{},{period:null}]){
+      const before=requests.length;
+      const base={action:"customers",language:"simplified",report:"volume"};
+      queue.push(respond(JSON.stringify({...base,...incomplete})),respond(JSON.stringify({...base,period:"yesterday"})));
+      const result=await planTurn(dated,undefined,{},approve);
+      const {now}=JSON.parse(requests[before].contents[0].parts[0].text);
+      report(dated+" · "+JSON.stringify(incomplete),[2,{start:now.yesterday,end:now.yesterday}],
+        [requests.length-before,groupGoal(result).period]);
+    }
+    for(const [query,metric,days] of [["Who did I chat with most?","volume",30],["List my customers","list",0],["How many customers?","count",0]] as const){
+      queue.push(respond(JSON.stringify({action:"customers",language:"english",report:metric,period:"unspecified"})));
+      const goal=groupGoal(await planTurn(query,undefined,{},approve));
+      report(query,days,goal.period?1+(Date.parse(goal.period.end)-Date.parse(goal.period.start))/86400000:0);
+    }
     const prior={kind:"activity" as const,report:"volume" as const,filter:"all" as const,language:"simplified" as const,
       count:false,chinese:true,period:{start:"2024-03-01",end:"2024-03-01"}};
     for(const [query,period] of [["那前天呢？","dayBeforeYesterday"],["Same period, please","unchanged"]]){
@@ -122,6 +138,27 @@ export async function checkNative(){
       const next=await planTurn(query,prior,{},approve);
       assert.deepEqual(requests.at(-1)!.generationConfig.responseJsonSchema.required,["periodOnly","action","language","period"]);
       report(query,["volume",period==="unchanged"?null:period],[next.report,next.when??null]);
+    }
+    const nativeFetch=globalThis.fetch;
+    const compatibleReplies=[
+      {action:"customers",language:"simplified",report:"volume"},
+      {action:"customers",language:"simplified",report:"volume",period:"yesterday"},
+      {action:"repeat",language:"simplified",period:"unchanged"}
+    ];
+    await saveGeminiTransport("compat");
+    try{
+      globalThis.fetch=async url=>{
+        assert.equal(String(url),"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+        const next=compatibleReplies.shift();
+        assert.ok(next);
+        return Response.json({choices:[{message:{content:JSON.stringify(next)},finish_reason:"stop"}]});
+      };
+      report("Compatible planner retries missing period","yesterday",(await planTurn(dated,undefined,{},approve)).when);
+      const repeat=await planTurn("听不明白我说话吗？",prior,{},approve);
+      report("Compatible repeat without date-only flag",prior,groupGoal(repeat,prior));
+    }finally{
+      globalThis.fetch=nativeFetch;
+      await saveGeminiTransport("native");
     }
     queue.push(respond('{"valid":false}'));
     const verdict=await decide("verifier","Check the draft.",{},approve,v=>(v as {valid:boolean}).valid);

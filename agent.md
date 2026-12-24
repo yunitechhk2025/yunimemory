@@ -8,6 +8,10 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 
 ## Current agent structure
 
+**25 December 2026 · First-turn date selection, based on `b126d9e`**
+
+Deployment 96 stopped before switching revisions when a synthetic question about yesterday's most active customer used 30 days. Both official Gemini transports now require an explicit period on the first plan and on scope review. A missing or null period fails validation before retrieval and can be retried within the existing budget. The model uses `unspecified` for undated first turns. The server retains its report defaults, including the 30-day ranking and all-time customer list. Follow-ups use `unchanged` when appropriate. The new offline checks caught the old optional schema. Six local Gemini probes across admin preview and authorized boss contexts selected yesterday in Hong Kong for Mandarin, Cantonese and English. The release suite also checks the dates on three existing planner cases.
+
 **25 December 2026 · Google GenAI SDK, local revision based on `fc4c401`**
 
 The shared chat and speech clients select [the native adapter](src/gemini-native.ts) for permitted `gemini-*` routes on the exact official compatibility base URL. Existing saved routes, keys and priorities stay in place. Settings → AI models shows the effective connection on each model row. Select OpenAI-compatible and save to switch without restarting. Setting `GEMINI_TRANSPORT=compat` on the server locks compatibility mode until the override is removed and the process restarts. Custom endpoints keep the compatible request format. The independent video integration is unchanged. The native client pins the Google origin and method, blocks redirects and disables automatic tool execution and continuation. There is no race or automatic dual submission between transports.
