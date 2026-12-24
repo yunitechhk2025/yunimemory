@@ -217,6 +217,9 @@ try {
   assert.equal(followUp.data.actions[0].status, "closed");
   await wa(boss, "wamid.demo.source", "Verified fixture source");
   await poll(() => llmInputs.some(text => text.includes("Verified fixture source")), "archived WhatsApp source");
+  await poll(async () => (await pool.query(
+    "SELECT 1 FROM agent_runs r JOIN messages m ON m.id=r.trigger_message_id WHERE m.wa_message_id=$1 AND r.status='replied' AND r.delivery_state='sent'",
+    ["wamid.demo.source"])).rowCount===1, "confirmed source turn");
   await wa(boss, "wamid.demo.attach", "/demo add " + engineering.id, "wamid.demo.source");
   await poll(() => sends.some(item => item.to === boss && item.text?.body.startsWith("Saved source")), "quoted WhatsApp attachment");
   const attached = await caseView(engineering.id, { role: "boss", waId: boss });
