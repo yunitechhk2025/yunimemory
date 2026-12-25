@@ -96,6 +96,17 @@ try {
       delivery_recipient=$3,delivery_phone='learning-test' WHERE id=$1`,[run.id,notes.versions,a]);
     return {run,notes};
   };
+  const published = await prepare();
+  const body = "Alpha · first line\n第二行 <b>text</b>";
+  await deliverPrepared(published.run.id,async (_,to,text)=>{
+    assert.equal(to,a);
+    assert.equal(text,body);
+    return {waMessageId:randomUUID(),request:{}};
+  },{runId:published.run.id,versions:published.notes.versions,text:body});
+  const thread=admin+"/api/conversations/"+published.run.conversation_id+"/messages?limit=1";
+  const [answer]=await (await fetch(thread,{headers})).json();
+  assert.equal(answer.source,"wiki-api");
+  assert.equal(answer.content,body);
   const restarted = await prepare();
   const neverSend = async () => assert.fail("A private reply must not survive a restart or grant replacement");
   await deliverPrepared(restarted.run.id,neverSend);

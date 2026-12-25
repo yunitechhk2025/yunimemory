@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_conversation_idx ON messages (conversation_id, sent_at);
 CREATE INDEX IF NOT EXISTS messages_conversation_history_idx ON messages (conversation_id, id);
 
+CREATE TABLE IF NOT EXISTS admin_agent_replies (
+  message_id bigint PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  body       text NOT NULL
+);
+
 -- 5) Files attached to messages (voice notes, images, documents).
 CREATE TABLE IF NOT EXISTS media (
   id                  bigserial PRIMARY KEY,

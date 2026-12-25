@@ -738,11 +738,12 @@ function customerDetails(row) {
 }
 const contactName = (row) => row.profile_name || (row.wa_id ? "+" + row.wa_id : "Unknown");
 
-function displayedMessage(content,direction,question="") {
+function displayedMessage(content,direction,question) {
   if(direction!=="outbound" || !["[Number A private lookup]","[Private rule reply]","[Private wiki answer]"].includes(content)) return content;
-  if(/[誰戶話邊過幾]/u.test(question)) return "🔒 私密回覆 · 請在 WhatsApp 查看";
-  if(/\p{Script=Han}/u.test(question)) return "🔒 私密回复 · 请在 WhatsApp 查看";
-  return "🔒 View in WhatsApp · Reply hidden from chat history";
+  if(question===undefined) return "AI agent reply";
+  if(/[誰戶話邊過幾]/u.test(question)) return "未儲存回覆內容 · 請在 WhatsApp 查看";
+  if(/\p{Script=Han}/u.test(question)) return "未保存回复内容 · 请在 WhatsApp 查看";
+  return "Reply text was not saved · View in WhatsApp";
 }
 function chatPreview(c) {
   const label = {image:"📷 Photo",audio:"🎙 Voice message",video:"Video",document:"Document",sticker:"Sticker"}[c.last_type];

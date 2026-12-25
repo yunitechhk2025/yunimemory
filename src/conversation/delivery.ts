@@ -63,6 +63,9 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
       `WITH saved AS (
          INSERT INTO messages (wa_message_id, conversation_id, direction, type, text_body, sent_at, raw, sender_type, source)
          VALUES ($2, $3, 'outbound', 'text', $4, now(), $5, 'agent', $6) RETURNING id
+       ), admin_reply AS (
+         INSERT INTO admin_agent_replies (message_id, body)
+         SELECT id, $8::text FROM saved WHERE $8::text IS NOT NULL
        ), touched AS (
          UPDATE conversations SET last_message_at = now() WHERE id = $3
        )
@@ -72,7 +75,8 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
          latency_ms = (extract(epoch FROM now() - created_at) * 1000)::int
        FROM saved WHERE agent_runs.id = $1`,
       [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(privateReply ? {} : sent.request), memory ? "memory-api" : wiki ? "wiki-api" : archive ? "archive-api" : run.delivery_source,
-        JSON.stringify({stage:"delivery",ms:elapsed(start)})],
+        JSON.stringify({stage:"delivery",ms:elapsed(start)}),
+        privateReply?.text ?? null],
     );
     const focus=archive?.customer ?? archive?.clarification ?? archive?.activity;
     if (archive && focus) rememberDelivered(run.conversation_id,run.delivery_recipient,archive.grant,run.trigger_message_id,sent.waMessageId,focus);

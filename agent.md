@@ -120,7 +120,11 @@ flowchart TD
 | 5. Monitoring | [Confirmed jobs](src/intelligence/monitor.ts) handle recurring customer reports and new unanswered customer messages. [Briefs](src/briefs.ts) render for each eligible recipient. | Schedule and cancel require a matching confirmation within 15 minutes. A job is bound to the owner, grant and conversation. Each slot has a single claim. Delivery is restricted to the owner within the 24-hour window. Unknown delivery is never retried blindly. |
 | 6. Specialized work | The planner, sales analyst, workspace tools, memory review, reply writer and verifier run under one coordinator. | Roles share configured model routes. Only the coordinator can select authorized tools. These are scoped calls within one service, with no independent credentials or background autonomy. |
 
-The agent never forwards the console's private-history marker. The delivery layer keeps the private reply in memory and persists a marker for the console. Private follow-ups use short-lived subject state. Media processing for a boss is restricted to the current batch. Named status queries can use verified linked records, subject to access and source restrictions.
+**25 December 2026 · Admin conversation history.** Once WhatsApp returns a message ID, [delivery](src/conversation/delivery.ts) and [scheduled reports](src/intelligence/monitor.ts) save the final screened private reply in `admin_agent_replies` in the same transaction as its outbound message. Anyone with the shared admin password can read these replies, including personal and Workspace answers, in the [matching conversation](src/admin/conversations.ts) on the configured agent phone. Deleting the message also deletes its copy.
+
+**Local verification on 25 December 2026.** A fictional lookup returned only a marker in the original thread. The revised thread matched the simulated WhatsApp text for lookups, personal replies, wiki answers and scheduled reports. Checks covered the wrong phone, an unrelated conversation, anonymous access, unconfirmed delivery and isolation from search and diagnostics. Chrome displayed a multiline example at 390 and 1280 pixels.
+
+Earlier placeholders have no saved answer. The conversation list shows a generic label. Search, model history, raw JSON and run diagnostics do not read the admin copy. Private follow-ups use short-lived subject state. Media processing for a boss is restricted to the current batch. Named status queries can use verified linked records, subject to access and source restrictions.
 
 ### Verification
 

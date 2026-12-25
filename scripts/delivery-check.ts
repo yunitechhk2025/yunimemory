@@ -114,6 +114,14 @@ try {
     assert.equal(sends.length,3);
     assert.equal((await pool.query("SELECT delivery_state FROM agent_runs WHERE id=$1",[id])).rows[0].delivery_state,"skipped");
   }
+  const noCopies = async () => assert.equal((await pool.query("SELECT 1 FROM admin_agent_replies")).rowCount,0);
+  await noCopies();
+  const unconfirmed = await prepare(a,boss,"[Number A private lookup]","boss-api");
+  const grant = await token();
+  await pool.query("UPDATE agent_runs SET archive_grant=$2 WHERE id=$1",[unconfirmed,grant]);
+  await deliverPrepared(unconfirmed,send,{runId:unconfirmed,phone:"archive-test",grant,text:"timeout"});
+  assert.equal(sends.at(-1),boss+"/timeout");
+  await noCopies();
   console.log("Delivery recovery, isolation, concurrency and uncertain sends passed.");
 } finally {
   await pool.end();

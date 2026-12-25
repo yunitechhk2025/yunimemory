@@ -76,9 +76,13 @@ export async function runReports(now=new Date(),send=sendText) {
         attempted=true;
         const sent=await send(channel,job.owner,text);
         if(!sent.waMessageId) throw Error("Unknown delivery");
-        await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,sender_type,source)
+        await pool.query(`WITH saved AS (
+          INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,sender_type,source)
           VALUES($1,$2,'outbound','text','[Number A private lookup]',now(),'{}','agent','archive-api')
-          ON CONFLICT DO NOTHING`,[sent.waMessageId,job.conversation_id]);
+          ON CONFLICT DO NOTHING RETURNING id
+        )
+        INSERT INTO admin_agent_replies(message_id,body) SELECT id,$3 FROM saved`,
+          [sent.waMessageId,job.conversation_id,text]);
         return true;
       };
       const sent=await reportWorkflow(authorize,collect,compose,deliver);

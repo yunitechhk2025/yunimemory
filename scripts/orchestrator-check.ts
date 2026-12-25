@@ -212,7 +212,39 @@ try{
     phase3.push({question,expected:expect.source,stagesPerInterface:stages,calls,reply});
     return reply;
   };
+  const thread=(who:string)=>api.replace("agent-chat","conversations/"+ids.get(who)+"/messages");
+  const checkReply=async(body:string,source:string)=>{
+    const res=await fetch(thread(boss)+"?limit=1",{headers});
+    assert.equal(res.status,200);
+    assert.equal(res.headers.get("cache-control"),"no-store");
+    const [row]=await res.json();
+    assert.equal(row.source,source);
+    assert.equal(row.content,body);
+    assert.equal(row.direction,"outbound");
+    const raw=await fetch(api.replace("agent-chat","messages/"+row.message_id+"/raw"),{headers});
+    assert.deepEqual(await raw.json(),{});
+    const history=await pool.query("SELECT content FROM ai_messages WHERE message_id=$1",[row.message_id]);
+    assert.notEqual(history.rows[0].content,body);
+    return row.message_id;
+  };
   const list=await verifyPath("帮我总结我的客户都有哪些。",{report:"list",draft:listParts},true,/共 9 位客户，先列出 8 位/);
+  assert.equal((await fetch(thread(boss))).status,401);
+  assert.equal((await fetch(thread(boss),{headers:{Authorization:"Basic "+Buffer.from("admin:wrong").toString("base64")}})).status,401);
+  const replyId=await checkReply(list,"archive-api");
+  for(const path of [thread(other),api.replace("agent-chat","conversations"),api.replace("agent-chat","agent-runs?limit=1")]){
+    const res=await fetch(path,{headers});
+    assert.equal(res.status,200);
+    assert.ok(!(await res.text()).includes(list));
+  }
+  const matches=await fetch(api.replace("agent-chat","conversations?q="+encodeURIComponent(list)),{headers});
+  assert.deepEqual(await matches.json(),[]);
+  const originalPhone=config.channels.agent!.phoneNumberId;
+  try{
+    config.channels.agent!.phoneNumberId="different-phone";
+    const [row]=await (await fetch(thread(boss)+"?limit=1",{headers})).json();
+    assert.equal(row.message_id,replyId);
+    assert.notEqual(row.content,list);
+  }finally{config.channels.agent!.phoneNumberId=originalPhone;}
   for(const name of people) assert.equal(list.includes(name),name!=="Chris",name);
   assert.doesNotMatch(list,/HIDDEN_GROUP|[{]C/);
   await verifyPath("我有多少客户？",{report:"count",draft:countParts},true,/有 9 位客户/);
@@ -430,7 +462,10 @@ try{
   const due=new Date((await pool.query("SELECT now()+interval '2 minutes' t")).rows[0].t);
   current={action:"schedule",write:true,quote:"daily",report:"list",filter:"waiting",minute:hongKongNow(due).minutes};
   current={...current,target:"EXTRA_FIELD"};
-  assert.match(await voice("daily EXTRA_FIELD")??"",/true/);
+  const confirmation=await voice("daily EXTRA_FIELD");
+  assert.ok(confirmation);
+  assert.match(confirmation,/true/);
+  await checkReply(confirmation,"memory-api");
   const proposal=await pending();
   assert.equal(proposal.plan.action,"schedule");
   assert.equal(proposal.plan.target,undefined);
@@ -443,7 +478,9 @@ try{
   await Promise.all([runReports(due),runReports(due)]);
   await runReports(due);
   assert.equal(deliveries.length,1);
-  assert.equal(deliveries.pop()?.to,boss);
+  const scheduled=deliveries.pop()!;
+  assert.equal(scheduled.to,boss);
+  await checkReply(scheduled.body,"archive-api");
   const job=(await pool.query("SELECT id FROM yuni_reports")).rows[0].id;
   current={action:"cancel",id:job,quote:"cancel",write:true};
   await voice("cancel 9"+job);

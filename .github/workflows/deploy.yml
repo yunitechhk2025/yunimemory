@@ -277,6 +277,18 @@ jobs:
                 }
                 await live.body.cancel();
                 console.log("Admin chat update stream verified.");
+                const adminRead = {headers:{Authorization:`Basic ${credentials}`},redirect:"error"};
+                const thread = new URL("/admin/api/conversations/0/messages?limit=1",evaluation);
+                const blocked = await fetch(thread,{redirect:"error"});
+                await blocked.body?.cancel();
+                if (blocked.status !== 401) throw Error("Expected a protected conversation");
+                const empty = await fetch(thread,adminRead);
+                if (!empty.ok || empty.headers.get("cache-control") !== "no-store" || !Array.isArray(await empty.json())) {
+                  throw Error("Admin conversation read failed");
+                }
+                const page = await fetch(new URL("/admin/?view=agent",evaluation),adminRead);
+                if (!page.ok || !(await page.text()).includes("Reply text was not saved")) throw Error("Expected the updated conversation viewer");
+                console.log("Agent conversation viewer, message query and anonymous denial verified.");
                 const learning = await fetch(`http://127.0.0.1:${config.port}/admin/api/learning`, {
                   headers: { Authorization: `Basic ${credentials}` },
                 });
