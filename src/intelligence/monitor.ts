@@ -1,3 +1,4 @@
+import {reportWorkflow} from "./workflow.ts";
 import { pool } from "../db.ts";
 import { config } from "../config.ts";
 import { addDays,hongKongNow } from "../hk-time.ts";
@@ -6,7 +7,7 @@ import { sendText } from "../integrations/whatsapp.ts";
 import { redactSensitive } from "../sensitive.ts";
 import { type ReportAccess } from "../customer/access.ts";
 import { dates,filters,member,reports } from "./model.ts";
-import { groupEvidence,allowed } from "./evidence.ts";
+import { groupEvidence,allowed,type Evidence } from "./evidence.ts";
 import { renderEvidence } from "./orchestrator.ts";
 import { numberADigits,numberASession } from "../number-a.ts";
 
@@ -50,23 +51,38 @@ export async function runReports(now=new Date(),send=sendText) {
     const finish=async(state:string)=>pool.query("UPDATE yuni_report_runs SET state=$3 WHERE report_id=$1 AND slot=$2",[job.id,slot,state]);
     let attempted=false;
     try{
-      if(job.event) await pool.query("UPDATE yuni_reports SET last_observed=$2 WHERE id=$1 AND last_observed<$2",[job.id,job.last]);
-      if(!await authorize()){await finish("skipped");continue}
       const report=job.report;
-      const period=dates(job.period_selector,hk.date);
-      if(period===false){await finish("skipped");continue}
-      const e=await groupEvidence(scope,{kind:"activity",report,filter:job.audience,language:job.language,
-        count:report==="count",chinese:job.language!=="english",period,afterMessage:job.event?String(job.last_observed):undefined},"Review the requested customer report and recommend next steps.");
-      if(job.event && (!e.scope || !("kind" in e.scope) || !e.scope.waiting)){await finish("skipped");continue}
-      const text=redactSensitive(await renderEvidence("Scheduled review of "+report,job.language,e,authorize));
-      if(!await authorize()){await finish("skipped");continue}
-      attempted=true;
-      const sent=await send(channel,job.owner,text);
-      if(!sent.waMessageId) throw Error("Unknown delivery");
-      await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,sender_type,source)
-        VALUES($1,$2,'outbound','text','[Number A private lookup]',now(),'{}','agent','archive-api')
-        ON CONFLICT DO NOTHING`,[sent.waMessageId,job.conversation_id]);
-      await finish("sent");
+      let evidence:Evidence;
+      let text:string;
+      const collect=async()=>{
+        const period=dates(job.period_selector,hk.date);
+        if(period===false) return false;
+        if(job.event){
+          const advanced=await pool.query(`UPDATE yuni_reports SET last_observed=$2 WHERE id=$1 AND last_observed=$3
+            AND enabled AND owner=$4 AND owner_since=$5 AND grant_id=$6 AND conversation_id=$7`,
+            [job.id,job.last,job.last_observed,job.owner,job.epoch,job.grant_id,job.conversation_id]);
+          if(!advanced.rowCount) return false;
+        }
+        evidence=await groupEvidence(scope,{kind:"activity",report,filter:job.audience,language:job.language,
+          count:report==="count",chinese:job.language!=="english",period,afterMessage:job.event?String(job.last_observed):undefined},
+          "Review the requested customer report and recommend next steps.");
+        return !job.event || Boolean(evidence.scope && "kind" in evidence.scope && evidence.scope.waiting);
+      };
+      const compose=async()=>{
+        text=redactSensitive(await renderEvidence("Scheduled review of "+report,job.language,evidence,authorize));
+      };
+      const deliver=async()=>{
+        if(attempted || !await authorize()) return false;
+        attempted=true;
+        const sent=await send(channel,job.owner,text);
+        if(!sent.waMessageId) throw Error("Unknown delivery");
+        await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,sender_type,source)
+          VALUES($1,$2,'outbound','text','[Number A private lookup]',now(),'{}','agent','archive-api')
+          ON CONFLICT DO NOTHING`,[sent.waMessageId,job.conversation_id]);
+        return true;
+      };
+      const sent=await reportWorkflow(authorize,collect,compose,deliver);
+      await finish(sent?"sent":"skipped");
     }catch{await finish(attempted?"unknown":"failed")}
   }
 }

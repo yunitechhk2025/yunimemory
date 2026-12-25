@@ -261,6 +261,14 @@ jobs:
               }
               if (config.adminPassword) {
                 const credentials = Buffer.from(`verification:${config.adminPassword}`).toString("base64");
+                const evaluation = `http://127.0.0.1:${config.port}/admin/api/benchmark`;
+                const deniedBenchmark = await fetch(evaluation,{redirect:"error"});
+                await deniedBenchmark.body?.cancel();
+                if (deniedBenchmark.status !== 401) throw Error("Expected private benchmark");
+                const result = await fetch(evaluation,{headers:{Authorization:`Basic ${credentials}`},redirect:"error"});
+                const snapshot = result.ok ? await result.json() : null;
+                if (snapshot?.executionMode !== "hybrid" || snapshot.rows?.length !== 500) throw Error("Hybrid runtime unavailable");
+                console.log("Hybrid runtime verified. Benchmark protected, 500 fictional cases.");
                 const live = await fetch(`http://127.0.0.1:${config.port}/admin/api/chat-updates`, {
                   headers: { Authorization: `Basic ${credentials}` }, signal: AbortSignal.timeout(5000),
                 });

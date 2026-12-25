@@ -1,3 +1,4 @@
+import {scheduleWorkflow} from "./workflow.ts";
 import { pool } from "../db.ts";
 import { config } from "../config.ts";
 import { previousFocus } from "../conversation/follow-up.ts";
@@ -13,13 +14,15 @@ const ownerFrom=`FROM agent_runs r JOIN messages m ON m.id=r.trigger_message_id 
   WHERE r.id=$1 AND r.status='running' AND cv.business_phone_number_id=$2 AND cv.channel='agent'
     AND c.wa_id=$3 AND m.source='webhook' AND m.direction='inbound' AND m.type IN ('text','audio') AND m.created_at>=b.created_at`;
 
+const recentProposal=(parameter:number)=>`(SELECT prev.rule_pending FROM agent_runs prev JOIN messages out ON out.id=prev.reply_message_id AND out.conversation_id=cv.id
+      WHERE prev.conversation_id=cv.id AND prev.trigger_message_id=$${parameter} AND prev.status='replied' AND prev.rule_owner_since=b.created_at
+        AND prev.finished_at>clock_timestamp()-interval '15 minutes' AND (m.reply_to_wa_message_id IS NULL OR m.reply_to_wa_message_id=out.wa_message_id)
+        AND out.id=(SELECT max(id) FROM messages WHERE conversation_id=cv.id AND id<m.id))`;
+
 export async function identify(id:string,run:Turn):Promise<Owner|undefined> {
   const {rows:[o]}=await pool.query(`SELECT b.created_at::text AS epoch,b.archive_grant AS grant,m.reply_to_wa_message_id AS quote,
     (SELECT wa_message_id FROM messages WHERE conversation_id=cv.id AND id<m.id ORDER BY id DESC LIMIT 1) AS preceding,
-    (SELECT prev.rule_pending FROM agent_runs prev JOIN messages out ON out.id=prev.reply_message_id
-      WHERE prev.conversation_id=cv.id AND prev.trigger_message_id=$4 AND prev.status='replied' AND prev.rule_owner_since=b.created_at
-        AND prev.finished_at>now()-interval '15 minutes' AND (m.reply_to_wa_message_id IS NULL OR m.reply_to_wa_message_id=out.wa_message_id)
-        AND out.id=(SELECT max(id) FROM messages WHERE conversation_id=cv.id AND id<m.id)) AS pending,
+    ${recentProposal(4)} AS pending,
     (m.raw #>> '{context,forwarded}' IS DISTINCT FROM 'true' AND
      NOT EXISTS(SELECT 1 FROM messages x WHERE x.conversation_id=cv.id AND x.id>$4 AND x.id<m.id AND x.direction='inbound')) AS mutable
     ${ownerFrom} AND r.conversation_id=$5 AND m.id=$6`,
@@ -80,24 +83,32 @@ export async function personal(o:Owner,p:Plan,text:string) {
   if(action==="schedule" || action==="cancel"){
     if(!o.grant || !config.archiveId || config.agent.humanHistoryLimit<1 || (action==="schedule" && minute===undefined) || (action==="cancel" && !id))
       return {changed:false,outcome:"missing schedule time, permission or job identifier"};
-    if(!confirmation) {
-      if(action==="cancel" && (!id || !text.includes(id) || !(await pool.query(
+    const args=[o.id,config.channels.agent?.phoneNumberId,o.waId,o.epoch,o.grant,o.conversationId,o.triggerMessageId];
+    const active=ownerFrom+" AND b.created_at=$4 AND b.archive_grant=$5 AND cv.id=$6 AND m.id=$7";
+    const valid=active+" AND "+recentProposal(8)+"=$9::jsonb";
+    const permitted=async()=>Boolean((await pool.query("SELECT 1 "+active,args)).rowCount);
+    const propose=async()=>{
+      if(action==="cancel" && (!id || !text.split(/[^0-9]+/u).includes(id) || !(await pool.query(
         "SELECT 1 FROM yuni_reports WHERE id=$1 AND owner=$2 AND owner_since=$3 AND grant_id=$4 AND conversation_id=$5 AND enabled",
         [id,o.waId,o.epoch,o.grant,o.conversationId])).rowCount)) return {changed:false,askForJobId:true};
-      const pending={...mutation,quote:undefined,period:undefined,when:mutation.when??(mutation.filter==="waiting" || report==="followup"?"all":30)};
-      const {rowCount}=await pool.query(`UPDATE agent_runs SET rule_pending=$2 WHERE id=$1 AND status='running'`,[o.id,{plan:pending,grant:o.grant}]);
+      const pending=action==="cancel"?{action,id,write:true}:{action,write:true,minute,weekday,event,report,filter,language,
+        when:mutation.when??(filter==="waiting" || report==="followup"?"all":30)};
+      const {rowCount}=await pool.query(`UPDATE agent_runs SET rule_pending=$8 WHERE id=$1 AND status='running'
+        AND EXISTS(SELECT 1 ${active})`,[...args,{plan:pending,grant:o.grant}]);
       if(!rowCount) throw Error("Confirmation unavailable");
       return {changed:false,askToConfirm:true,proposal:pending,timezone:"Asia/Hong_Kong",delivery:"self only during open service window"};
-    }
-    if(o.pendingGrant!==o.grant) return {changed:false};
-    const args=[o.id,config.channels.agent?.phoneNumberId,o.waId,o.epoch,o.grant];
-    const valid=ownerFrom+" AND b.created_at=$4 AND b.archive_grant=$5";
-    const result=action==="cancel" ? await pool.query(`UPDATE yuni_reports SET enabled=false
-      WHERE owner=$3 AND owner_since=$4 AND grant_id=$5 AND id=$6 AND enabled AND conversation_id=$7 AND EXISTS(SELECT 1 ${valid}) RETURNING id`,[...args,id,o.conversationId]):
-      await pool.query(`INSERT INTO yuni_reports(owner,owner_since,grant_id,conversation_id,source_id,minute,weekday,event,report,audience,language,period_selector,last_observed)
-        SELECT b.wa_id,b.created_at,b.archive_grant,cv.id,m.id,$6,$7,$8,$9,$10,$11,$12,coalesce((SELECT max(id) FROM linked_messages WHERE session_id=$13),0) ${valid} ON CONFLICT DO NOTHING RETURNING id`,
-        [...args,minute,weekday,event??false,report,filter,language,JSON.stringify(mutation.when??"all"),config.archiveId]);
-    return {action,changed:result.rowCount===1,job:result.rows[0]?.id,minute,weekday,event};
+    };
+    const apply=async()=>{
+      if(o.pendingGrant!==o.grant) return {changed:false};
+      const resume=[...args,o.afterId,{plan:mutation,grant:o.grant}];
+      const result=action==="cancel" ? await pool.query(`UPDATE yuni_reports SET enabled=false
+        WHERE owner=$3 AND owner_since=$4 AND grant_id=$5 AND id=$10 AND enabled AND conversation_id=$6 AND EXISTS(SELECT 1 ${valid}) RETURNING id`,[...resume,id]):
+        await pool.query(`INSERT INTO yuni_reports(owner,owner_since,grant_id,conversation_id,source_id,minute,weekday,event,report,audience,language,period_selector,last_observed)
+          SELECT b.wa_id,b.created_at,b.archive_grant,cv.id,m.id,$10,$11,$12,$13,$14,$15,$16,coalesce((SELECT max(id) FROM linked_messages WHERE session_id=$17),0) ${valid} ON CONFLICT DO NOTHING RETURNING id`,
+          [...resume,minute,weekday,event??false,report,filter,language,JSON.stringify(mutation.when??"all"),config.archiveId]);
+      return {action,changed:result.rowCount===1,job:result.rows[0]?.id,minute,weekday,event};
+    };
+    return await scheduleWorkflow<Record<string,unknown>>(confirmation,permitted,propose,apply)??{changed:false};
   }
   if(confirmation || !quote || !text.includes(quote)) return {changed:false};
   if(action==="note") return {draftCreated:await createNote(o.id,o.waId,text,quote),published:false};

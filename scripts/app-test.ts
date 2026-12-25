@@ -36,6 +36,7 @@ test("HTTP routes can run without a worker or database and protect admin assets"
         assert.match(await response.text(),/export function showBenchmark/);
       }else{
         const report=await response.json();
+        assert.equal(report.executionMode,"hybrid");
         assert.equal(report.rows.length,500);
         assert.equal(report.rows.filter((r:{paths:{disabled?:string}})=>r.paths.disabled==="Access denied").length,50);
         assert.doesNotMatch(JSON.stringify(report),/PRIVATE_CANARY|8529000|fixture-admin|api_key|access_token|password|authorization/i);

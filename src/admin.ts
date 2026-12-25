@@ -1,3 +1,4 @@
+import {executionMode} from "./intelligence/workflow.ts";
 import {safeTimings} from "./diagnostics.ts";
 import {memory} from "./admin/memory.ts";
 import { agentChat } from "./admin/agent-chat.ts";
@@ -69,7 +70,7 @@ export function createAdminRouter(wakeWorker: () => void, chat=agentChat) {
   admin.get("/assets/benchmark.js",(_req,res)=>res.type("text/javascript").send(benchmarkScript));
   admin.get("/api/benchmark",async(_req,res)=>{
     const report=await readFile(new URL("./admin/intelligence.json",import.meta.url),"utf8");
-    res.type("application/json").send(report);
+    res.json({...JSON.parse(report),executionMode});
   });
 
   admin.get("/assets/cases.js", (_req, res) => {

@@ -54,7 +54,7 @@ export function showBenchmark(host,data){
     a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
   };
   const date=str=>new Date(str).toLocaleString("en-GB",{timeZone:"Asia/Hong_Kong",dateStyle:"medium",timeStyle:"short"})+" HKT";
-  box.append(block("header",block("",el("div","YUNI  /  EVALUATION",{class:"kicker"}),el("h1","Intelligence benchmark")),download),
+  box.append(block("header",block("",el("div","YUNI  /  EVALUATION"+(data.executionMode?"  /  "+data.executionMode.toUpperCase()+" ACTIVE":""),{class:"kicker"}),el("h1","Intelligence benchmark")),download),
     el("p",rows.length+" fictional cases · "+data.version+" · Offline checks "+date(data.checked)));
   const metric=(name,value,note)=>block("card",el("small",name),el("strong",value),el("small",note));
   const denied=rows.filter(r=>r.category==="Permissions");
