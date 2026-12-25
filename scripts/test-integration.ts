@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 
 const id = randomBytes(6).toString("hex");
-const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`, `yuni_learning_test_${id}`, `yuni_brief_test_${id}`, `yuni_activity_test_${id}`, `yuni_ai_test_${id}`, `yuni_simulate_test_live_${id}`, `yuni_speed_test_${id}`] as const;
+const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`, `yuni_learning_test_${id}`, `yuni_brief_test_${id}`, `yuni_activity_test_${id}`, `yuni_ai_test_${id}`, `yuni_simulate_test_live_${id}`, `yuni_speed_test_${id}`, `yuni_workflow_test_${id}`] as const;
 const databases: string[] = [];
 const work = await mkdtemp(join(tmpdir(), "yuni-integration-"));
 const localDatabase = process.env.YUNI_TEST_DATABASE_URL;
@@ -66,6 +66,7 @@ try {
   }
   const urlFor = (name: string) => new URL("/" + name, database).toString();
 
+  await run("scripts/intelligence/workflow.ts",{DATABASE_URL:urlFor(databaseNames[8])});
   const learning = { DATABASE_URL:urlFor(databaseNames[2]), WA_AGENT_PHONE_NUMBER_ID:"learning-test",
     WA_AGENT_VERIFY_TOKEN:"fixture", WA_AGENT_APP_SECRET:"fixture" };
   await run("scripts/speed-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[7]),WA_AGENT_ACCESS_TOKEN:"fixture",ADMIN_PASSWORD:"fixture-admin"});

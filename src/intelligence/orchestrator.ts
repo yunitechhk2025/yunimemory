@@ -124,7 +124,7 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
         evidence=await measure("evidence",()=>groupEvidence(scope,groupGoal(p,focus),question));
       }else{
         const resume=focus && !("kind" in focus) && (action==="repeat" || p.previous || "pending" in focus && p.target);
-        const lookup=resume ? {...p,previous:p.previous||action==="repeat",topic:"pending" in focus ? focus.requested??p.topic:p.topic,
+        const lookup=resume ? {...p,previous:p.previous||action==="repeat",topic:"pending" in focus && p.topic==="question" ? focus.requested??p.topic:p.topic,
           period:p.when==="all"?undefined:p.period??focus.range,whatsappOnly:p.whatsappOnly||!!focus.whatsAppOnly}:p;
         evidence=await measure("evidence",()=>individual(scope,lookup,question,focus));
       }

@@ -293,6 +293,7 @@
   <button data-page="agent" aria-label="WhatsApp chats">WhatsApp<span> chats</span></button>
   <button data-page="memory">Memory</button>
   <button data-page="learning">Learning</button>
+  <button data-page="benchmark">Benchmark</button>
   <button data-page="usage">Usage</button>
   <button data-page="briefs" aria-label="Scheduled briefs"><span>Scheduled </span>Briefs</button>
 </nav>
@@ -608,6 +609,10 @@
       <p class="sub">Estimated from follow-up messages. Unrated messages are excluded from the positive share. Differences between groups do not prove a change caused an improvement.</p>
       <div id="learningBody">Loading…</div>
     </div>
+  </section>
+
+  <section class="view" id="benchmark">
+    <div class="tablewrap"><div id="benchmarkReport">Loading evaluation…</div></div>
   </section>
 
   <section class="view" id="usage">
@@ -1710,7 +1715,7 @@ async function switchView(page, run) {
     directory.replaceChildren();
     wikiFind.value = "";
   }
-  if (state.view === "wiki" || wikiPage || state.view === "ask" || page === "ask") {
+  if (state.view === "wiki" || wikiPage || state.view === "ask" || page === "ask" || state.view === "benchmark" || page === "benchmark") {
     const url = new URL(location.href);
     url.searchParams.set("view",page);
     history.replaceState(null,"",url);
@@ -1762,6 +1767,15 @@ async function refresh() {
     if (state.view === "runs") await loadRuns();
     if (state.view === "memory") await loadMemory();
     if (state.view === "learning") await loadLearning();
+    if (state.view === "benchmark") {
+      const host=byId("benchmarkReport");
+      try {
+        const [{showBenchmark},report]=await Promise.all([import("/admin/assets/benchmark.js"),api("benchmark")]);
+        showBenchmark(host,report);
+      } catch {
+        host.textContent="Could not load the benchmark. Reopen the tab to retry.";
+      }
+    }
     if (state.view === "usage") await loadUsage();
     if (state.view === "models") await loadModels();
     if (state.view === "speech") await loadTranscribe();

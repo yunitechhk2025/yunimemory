@@ -27,6 +27,20 @@ test("HTTP routes can run without a worker or database and protect admin assets"
     assert.equal((await fetch(origin + "/admin/")).status, 401);
     assert.equal((await fetch(origin + scriptPath)).status, 401);
     assert.equal((await fetch(origin + "/admin/api/models", { method: "POST", headers: auth })).status, 403);
+    for(const path of ["/admin/api/benchmark","/admin/assets/benchmark.js"]){
+      assert.equal((await fetch(origin+path)).status,401);
+      const response=await fetch(origin+path,{headers:auth});
+      assert.equal(response.status,200);
+      assert.equal(response.headers.get("cache-control"),"no-store");
+      if(path.endsWith(".js")){
+        assert.match(await response.text(),/export function showBenchmark/);
+      }else{
+        const report=await response.json();
+        assert.equal(report.rows.length,500);
+        assert.equal(report.rows.filter((r:{paths:{disabled?:string}})=>r.paths.disabled==="Access denied").length,50);
+        assert.doesNotMatch(JSON.stringify(report),/PRIVATE_CANARY|8529000|fixture-admin|api_key|access_token|password|authorization/i);
+      }
+    }
     const replyPath = origin + "/admin/api/conversations/1/reply";
     assert.equal((await fetch(replyPath, { method: "POST" })).status, 401);
     assert.equal((await fetch(replyPath, {

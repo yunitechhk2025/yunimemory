@@ -1,0 +1,369 @@
+{
+  "version": "b126d9e",
+  "started": "2026-12-24T23:58:16.422Z",
+  "model": "gemini-4-hydrogen",
+  "results": [
+    {
+      "id": "Y001",
+      "ms": 4913,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y012",
+      "ms": 2311,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y023",
+      "ms": 2178,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y034",
+      "ms": 2139,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y045",
+      "ms": 1969,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y056",
+      "ms": 2126,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y067",
+      "ms": 2330,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y078",
+      "ms": 1866,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y089",
+      "ms": 1654,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y100",
+      "ms": 1858,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y101",
+      "ms": 2048,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y112",
+      "ms": 2437,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y123",
+      "ms": 1928,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y134",
+      "ms": 2049,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y145",
+      "ms": 3347,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y156",
+      "ms": 2355,
+      "errors": [
+        "period=missing"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y167",
+      "ms": 6174,
+      "errors": [
+        "period=missing"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y178",
+      "ms": 2430,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y189",
+      "ms": 2136,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y200",
+      "ms": 2435,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y201",
+      "ms": 3344,
+      "errors": [
+        "period=missing"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y212",
+      "ms": 2940,
+      "errors": [
+        "period=missing"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y223",
+      "ms": 2731,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y234",
+      "ms": 2970,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y245",
+      "ms": 2308,
+      "errors": [
+        "period=missing"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y256",
+      "ms": 2304,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y267",
+      "ms": 2726,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y278",
+      "ms": 2693,
+      "errors": [
+        "period=missing"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y289",
+      "ms": 3276,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y300",
+      "ms": 2255,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y301",
+      "ms": 2195,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y312",
+      "ms": 2680,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y323",
+      "ms": 2041,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y334",
+      "ms": 2775,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y345",
+      "ms": 6462,
+      "errors": [
+        "invalid_schema"
+      ],
+      "failed": true
+    },
+    {
+      "id": "Y356",
+      "ms": 2140,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y367",
+      "ms": 2308,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y378",
+      "ms": 2988,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y389",
+      "ms": 2233,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y400",
+      "ms": 2259,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y401",
+      "ms": 2134,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y412",
+      "ms": 2855,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y423",
+      "ms": 1927,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y434",
+      "ms": 1997,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y445",
+      "ms": 2515,
+      "errors": [
+        "topic=question"
+      ],
+      "failed": false
+    },
+    {
+      "id": "Y456",
+      "ms": 1901,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y467",
+      "ms": 2343,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y478",
+      "ms": 6287,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y489",
+      "ms": 2075,
+      "errors": [],
+      "failed": false
+    },
+    {
+      "id": "Y500",
+      "ms": 2075,
+      "errors": [],
+      "failed": false
+    }
+  ],
+  "failedHandlers": [
+    "Y141",
+    "Y154",
+    "Y157",
+    "Y170",
+    "Y189",
+    "Y202",
+    "Y205",
+    "Y218",
+    "Y221",
+    "Y234",
+    "Y237",
+    "Y250",
+    "Y321",
+    "Y341",
+    "Y361",
+    "Y381",
+    "Y401",
+    "Y421",
+    "Y441",
+    "Y461"
+  ]
+}

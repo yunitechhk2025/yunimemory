@@ -24,6 +24,7 @@ const page = (await readFile(new URL("./admin.html", import.meta.url), "utf8"))
     ? "Cloud API configured" : "Cloud API setup incomplete")
   .replace("{{bossWikiConfigured}}", String(Boolean(config.channels.agent?.phoneNumberId)))
   .replace("{{source}}", config.linked ? "linked" : "cloud");
+const benchmarkScript=await readFile(new URL("./admin/benchmark.js",import.meta.url),"utf8");
 const caseScript = await readFile(new URL("./admin/cases.js", import.meta.url), "utf8");
 
 function digest(value: string): Buffer {
@@ -63,6 +64,12 @@ export function createAdminRouter(wakeWorker: () => void, chat=agentChat) {
       "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:",
     );
     res.type("html").send(page);
+  });
+
+  admin.get("/assets/benchmark.js",(_req,res)=>res.type("text/javascript").send(benchmarkScript));
+  admin.get("/api/benchmark",async(_req,res)=>{
+    const report=await readFile(new URL("./admin/intelligence.json",import.meta.url),"utf8");
+    res.type("application/json").send(report);
   });
 
   admin.get("/assets/cases.js", (_req, res) => {

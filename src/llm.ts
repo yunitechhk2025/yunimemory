@@ -653,7 +653,10 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
       const missingPeriod=directGemini(route) && schema && "required" in schema &&
         Array.isArray(schema.required) && schema.required.includes("period") &&
         (!plan || typeof plan!=="object" || !("period" in plan) || plan.period==null);
-      if(missingPeriod || (accept && !accept(plan,route.model,routeKey(route)))){
+      const missingTopic=directGemini(route) && (stage==="planner" || stage==="scope review") &&
+        plan && typeof plan==="object" && "action" in plan && plan.action==="contact" && "target" in plan &&
+        !("topic" in plan);
+      if(missingPeriod || missingTopic || (accept && !accept(plan,route.model,routeKey(route)))){
         mark(stage,start,"invalid_schema",attempt);
         continue;
       }

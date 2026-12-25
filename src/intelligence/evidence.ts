@@ -162,7 +162,8 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
   const review=expert && people.length ? await decide("sales",expert+
     ' Use only the evidence. Return {"analysis":"brief evidence with dates and exact {C1} style references, no names"}. State uncertainty and sample scope.',
     {question,facts},authorize,v=>record(v)&&typeof v.analysis==="string"&&v.analysis.length<1800?v.analysis:undefined):undefined;
-  const required=report==="volume" && people.length?[people[0].ref,String(people[0].messages)]:
+  const required=report==="volume" && people.length?[
+    ...people.filter(person=>person.messages===people[0].messages).map(person=>person.ref),String(people[0].messages)]:
     goal.count?[String(row.total)]:report==="list"?people.map((p:{ref:string})=>p.ref):[];
   let values:Values|undefined;
   if(row.total>0 && !goal.offset && !goal.within?.length){

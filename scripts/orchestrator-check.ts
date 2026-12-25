@@ -1,3 +1,4 @@
+import {handlerBenchmark} from "./intelligence/handlers.ts";
 import {writeFile} from "node:fs/promises";
 import assert from "node:assert/strict";
 import {mock} from "node:test";
@@ -87,7 +88,7 @@ globalThis.fetch=async(url,init)=>{
       const people=(facts.people??[]).map((person:{ref:string})=>person.ref).join("、");
       const sample=facts.report==="count" ? "在这段时间的 WhatsApp 记录里，共有 "+facts.totalContacts+" 位符合条件的客户。" :
         facts.report==="list" ? "共 "+facts.totalContacts+" 位客户。"+(people?"本页包括 "+people+"。":"") :
-        facts.report==="volume" && facts.people.length ? "volume · 消息最多的是 "+facts.people[0].ref+" "+facts.people[0].messages+" 条。" :
+        facts.report==="volume" && facts.people.length ? "volume · 消息最多的是 "+facts.people[0].ref+" "+facts.people[0].messages+" 条。"+input.required.slice(1,-1).join("、") :
         facts.report==="importance" ? "importance · "+people+" 已查看 "+facts.coverage.reviewed+" 位，共 "+facts.coverage.total+" 位客户。请先核对未回复的请求，消息量不能直接说明客户价值。" :
         facts.report==="risk" ? "risk · 有 "+facts.totalContacts+" 位客户的消息量较上期下降。" :
         facts.contact ? facts.contact+"，本次核对了该客户的 WhatsApp 记录。" :
@@ -190,6 +191,13 @@ try{
     assert.equal(sent,res.reply,text);
     return res;
   };
+  await handlerBenchmark(async(path,text,plan,token)=>{
+    current=plan;
+    facts=undefined;
+    const result=path==="admin"?await ask(text,token):{reply:await voice(text,path==="disabled"?other:boss)};
+    assert.ok(result.reply && facts);
+    return {...result,facts};
+  });
   const countParts=["MODEL 同步记录中有 ",{field:"total"}," 位客户。"];
   const volumeParts=["MODEL 消息最多的是 ",{field:"leader"},"，共 ",{field:"messages"}," 条。"];
   const listParts=["MODEL 共 ",{field:"total"}," 位客户，先列出 ",{field:"shown"}," 位：",{field:"people"}];

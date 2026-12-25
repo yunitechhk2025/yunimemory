@@ -113,9 +113,24 @@ export async function checkNative(){
     const plan=await planTurn(question,undefined,{},approve);
     const [first,retry]=requests.slice(start);
     assert.equal(first.generationConfig.responseMimeType,"application/json");
-    assert.deepEqual(first.generationConfig.responseJsonSchema.required,["action","language","period"]);
+    assert.deepEqual(first.generationConfig.responseJsonSchema.required,["action","language","period","topic","report"]);
     report(question,["customers","volume","yesterday","LOW",null],
       [plan.action,plan.report,plan.when,first.generationConfig.thinkingConfig.thinkingLevel,retry.generationConfig.thinkingConfig??null]);
+    const latest="What was the last message from customer Avery?";
+    const person={action:"contact",language:"english",period:"unspecified",target:"Avery"};
+    const beforeTopic=requests.length;
+    queue.push(respond(JSON.stringify(person)),respond(JSON.stringify({...person,topic:"latest"})));
+    const chosen=await planTurn(latest,undefined,{},approve);
+    report(latest,[2,"latest"],[requests.length-beforeTopic,chosen.topic]);
+    const instruction="Every day at 8:00 HKT send me a list of customers waiting for our reply.";
+    const incompleteSchedule={action:"schedule",language:"english",period:"unspecified",write:true};
+    queue.push(respond(JSON.stringify(incompleteSchedule)),respond(JSON.stringify({...incompleteSchedule,
+      quote:instruction,minute:480,filter:"waiting",report:"list"})));
+    const job=await planTurn(instruction,undefined,{},approve);
+    report(instruction,[480,"waiting",instruction],[job.minute,job.filter,job.quote]);
+    queue.push(respond(JSON.stringify(incompleteSchedule)),respond(JSON.stringify({action:"clarify",language:"english",period:"unspecified"})));
+    const uncertain=await planTurn("What if I set up a report?",undefined,{},approve);
+    report("Unclear instruction never confirms a job",["clarify",false],[uncertain.action,uncertain.write]);
     const dated="昨天跟哪个客户聊得最多？";
     for(const incomplete of [{},{period:null}]){
       const before=requests.length;
