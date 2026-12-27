@@ -1,3 +1,4 @@
+import {expireThreads} from "./intelligence/turn-memory.ts";
 import {failure,mark,measure,timings} from "./diagnostics.ts";
 import {tickReports} from "./intelligence/monitor.ts";
 import { scheduleCustomerSync } from "./customer/store.ts";
@@ -252,6 +253,7 @@ export async function runWorker(respond=replyToAgentConversations): Promise<neve
       await respond(kick);
       scheduleFeedback();
       tickReports();
+      expireThreads();
       if(!briefing){
         briefing=true;
         void sendDueBriefs().catch(()=>console.error("Brief check failed")).finally(()=>{briefing=false});

@@ -1,3 +1,4 @@
+import {checkTurnScenarios} from "./turn-scenarios.ts";
 import {handlerBenchmark} from "./intelligence/handlers.ts";
 import {decode} from "../src/intelligence/model.ts";
 import {writeFile} from "node:fs/promises";
@@ -31,7 +32,7 @@ let facts:any,fail=false,revoke=false,wrong=false,approved=true;
 let wrote=0,reviewed=0;
 let fault="";
 const limits:number[]=[];
-let prior:any;
+let prior:any,plannerInput:any,writerInput:any;
 let cancelSales=false,unknownCandidate=false,revokeReview=false;
 let parallel=false,inFlight=0,peak=0;
 const phase3:object[]=[];
@@ -70,12 +71,14 @@ globalThis.fetch=async(url,init)=>{
     if(task==="planner") {
       assert.doesNotMatch(JSON.stringify(input),/FORBIDDEN|HIDDEN_GROUP/);
       prior=input.previous;
+      plannerInput=input;
       output={language:"simplified",selection:"standard",...current};
     } else if(task==="scope"){
       output={action:"customers",report:"importance",language:"simplified"};
     } else if(task==="writer"){
       wrote++;
       facts=input.facts;
+      writerInput=input;
       if(input.purpose==="capability"){
         assert.match(input.facts.businessLine,/Number A is the company's read-only WhatsApp Business customer archive/);
         assert.match(messages[0].content,/never a contact/);
@@ -192,6 +195,151 @@ try{
     assert.equal(sent,res.reply,text);
     return res;
   };
+  {
+    const historyChecks:object[]=[];
+    const recordCheck=(scenario:string,expected:unknown,actual:unknown)=>{
+      assert.deepEqual(actual,expected,scenario);
+      historyChecks.push({scenario,expected,actual});
+    };
+    const plain=async(text:string,forwarded=false)=>{
+      await pool.query(`INSERT INTO messages(wa_message_id,conversation_id,direction,type,text_body,sent_at,raw,source)
+        VALUES ($1,$2,'inbound','text',$3,now(),$4,'webhook')`,
+        [randomUUID(),ids.get(boss),text,JSON.stringify({context:{forwarded}})]);
+    };
+    current={action:"chat"};
+    const safeAnswer=await voice("Plan a short team meeting");
+    await voice("Make it shorter");
+    recordCheck("rewrite an ordinary answer",safeAnswer,plannerInput.recent.at(-1).content);
+    await plain("Avery");
+    current={action:"contact",target:"Avery",topic:"question"};
+    const privateAnswer=await voice("确认交期了吗？");
+    current={action:"chat"};
+    await plain("我刚才问了什么？");
+    await replyToAgentConversations();
+    assert.equal(deliveries.splice(0).length,1);
+    recordCheck("text plus voice as one question","Avery\n确认交期了吗？",plannerInput.recent.at(-1).content);
+    assert.ok(privateAnswer && !JSON.stringify(plannerInput).includes(privateAnswer));
+    assert.doesNotMatch(JSON.stringify(plannerInput),/private lookup|Private rule reply/);
+    await plain("FORWARDED_SENTINEL",true);
+    await voice("Other text");
+    await voice("What did I just ask?");
+    assert.doesNotMatch(JSON.stringify(plannerInput),/FORWARDED_SENTINEL|Other text/);
+    fault="planner/timeout";
+    const failedPreview=await fetch(api,{method:"POST",headers,body:JSON.stringify({text:"Avery confirmed the deposit?"})});
+    assert.equal(failedPreview.status,503);
+    const retryToken=(await failedPreview.json()).focus;
+    assert.ok(retryToken);
+    assert.equal(await voice("Did Avery confirm the deposit?"),null);
+    fault="";
+    await ask("What was the last question?",retryToken);
+    recordCheck("failed preview question remains available",{role:"user",content:"Avery confirmed the deposit?",status:"failed"},plannerInput.recent.at(-1));
+    await voice("What was the last question?");
+    recordCheck("a failed attempt is not a delivered answer",
+      {role:"user",content:"Did Avery confirm the deposit?",status:"failed"},plannerInput.recent.at(-1));
+    assert.equal(plannerInput.previous,undefined);
+    await voice("What did I ask?",other);
+    assert.equal(plannerInput.recent.length,0);
+    current={action:"customers",report:"list",listSize:3};
+    const listed=await both("List my last three contacts");
+    assert.match(listed.reply,/Jo .*Alex .*Lou /s);
+    const {execFileSync}=await import("node:child_process");
+    execFileSync(process.execPath,["--input-type=module","-e",`
+      import {pool} from "./src/db.ts";
+      import {loadThread} from "./src/intelligence/turn-memory.ts";
+      import {previewTurn} from "./src/admin/preview-memory.ts";
+      import assert from "node:assert/strict";
+      const {rows:[owner]}=await pool.query(\`SELECT r.conversation_id AS "conversationId",b.wa_id AS "waId",
+        b.archive_grant AS grant,b.created_at::text AS epoch,r.trigger_message_id AS "afterId",
+        (r.trigger_message_id+10)::text AS "triggerMessageId",m.wa_message_id AS preceding
+        FROM agent_runs r JOIN messages m ON m.id=r.reply_message_id JOIN boss_numbers b ON b.wa_id=r.delivery_recipient
+        ORDER BY r.id DESC LIMIT 1\`);
+      const thread=await loadThread(owner);
+      assert.ok(thread.tasks[0].active);
+      assert.equal(thread.tasks[0].positions.length,3);
+      await assert.rejects(previewTurn(process.env.TEST_PREVIEW,"test",async preview=>{
+        assert.deepEqual(preview.tasks[0].positions,thread.tasks[0].positions);
+        throw new Error("planned failure");
+      }),/planned failure/);
+      await pool.end();
+    `],{env:{...process.env,TEST_PREVIEW:listed.focus}});
+    await pool.query(`UPDATE linked_messages SET sent_at=sent_at+interval '1 day' WHERE chat_jid='85290001998@s.whatsapp.net'`);
+    current={action:"contact",position:2,topic:"latest"};
+    const second=await ask("第二位说了什么？",listed.focus);
+    assert.match(second.reply,/Alex …2003/);
+    recordCheck("restart, failed preview retry, changed order, second item",second.reply,await voice("第二位说了什么？"));
+    await pool.query(`UPDATE linked_messages SET sent_at=sent_at-interval '1 day' WHERE chat_jid='85290001998@s.whatsapp.net'`);
+    current={action:"chat"};
+    const paused=await ask("Draft a meeting agenda",second.focus);
+    await voice("Draft a meeting agenda");
+    current={action:"customers",task:2,report:"list",more:true};
+    const resumed=await ask("Back to the list. Next three.",paused.focus);
+    assert.equal(facts.offset,3);
+    recordCheck("resume earlier page after switching tasks",resumed.reply,await voice("Back to the list. Next three."));
+    assert.equal(facts.offset,3);
+    current={action:"contact",position:4,topic:"latest"};
+    assert.doesNotMatch((await ask("第四位呢？",resumed.focus)).reply,/…/);
+    assert.doesNotMatch(await voice("第四位呢？")??"",/…/);
+    current={action:"chat"};
+    await ask("Recall my last request",listed.focus);
+    assert.equal(plannerInput.recent.length,0);
+    const {previewTurn}=await import("../src/admin/preview-memory.ts");
+    const result={private:true,text:"PRIVATE_SENTINEL"};
+    const old=await previewTurn(undefined,"first",async()=>result);
+    await assert.rejects(previewTurn(old.focus,"stale",async thread=>{
+      assert.ok(thread && !JSON.stringify(thread).includes(result.text));
+      await pool.query("UPDATE preview_turn_memory SET leased_until=now()-interval '1 second' WHERE lease IS NOT NULL");
+      const fresh=await previewTurn(old.focus,"fresh",async next=>{
+        assert.equal(next?.turns.at(-1)?.question,"first");
+        return result;
+      });
+      assert.ok(fresh.focus);
+      return result;
+    }),/expired/);
+    const expiring=await previewTurn(undefined,"A new private question",async()=>result);
+    await pool.query("UPDATE preview_turn_memory SET expires_at=now()");
+    await ask("Which was second?",expiring.focus);
+    assert.deepEqual(plannerInput.recent,[]);
+    await voice("BEFORE_EPOCH_CHANGE");
+    await pool.query("UPDATE boss_numbers SET created_at=clock_timestamp() WHERE wa_id=$1",[boss]);
+    await voice("Recall my last question");
+    assert.deepEqual(plannerInput.recent,[]);
+    await voice("BEFORE_GRANT_CHANGE");
+    await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+    await voice("What did I ask?");
+    assert.deepEqual(plannerInput.recent,[]);
+    assert.deepEqual(plannerInput.resumableTasks,[]);
+    await pool.query("UPDATE agent_turn_memory SET expires_at=now()");
+    await voice("Any previous questions?");
+    assert.deepEqual(plannerInput.recent,[]);
+    console.log("Turn history, restart, task switch, positions, lease race and expiry passed");
+    for(const path of ["boss","preview"]){
+      for(const originalQuestion of ["Avery 确认订金了吗？","Avery 确认交期了吗？"]){
+        let token:string|undefined;
+        const send=async(text:string,plan:Record<string,unknown>)=>{
+          current=plan;
+          if(path==="boss") assert.ok(await voice(text));
+          else token=(await ask(text,token)).focus;
+        };
+        await send(originalQuestion,{action:"contact",target:"Avery",topic:"question"});
+        await send("再查一次",{action:"repeat"});
+        recordCheck(path+" remembers the actual customer question",originalQuestion,plannerInput.recent.at(-1)?.content);
+        assert.ok(JSON.stringify(writerInput).includes(originalQuestion));
+        await send("我刚才问了什么？",{action:"chat"});
+        assert.equal(plannerInput.recent.at(-1)?.content,"再查一次");
+        assert.ok(JSON.stringify(writerInput).includes(originalQuestion));
+      }
+    }
+    await writeFile("data/qa/customer-qa.turn-integration.json",JSON.stringify(historyChecks,null,2));
+  }
+  await checkTurnScenarios(async(path,first,initial,next,follow)=>{
+    current=initial;
+    const token=path==="admin"?(await ask(first)).focus:await voice(first);
+    assert.ok(token);
+    current=follow;
+    const reply=path==="admin"?(await ask(next,token)).reply:await voice(next);
+    assert.ok(reply);
+    return {recent:plannerInput.recent,writer:JSON.stringify(writerInput),reply};
+  });
   await handlerBenchmark(async(path,text,plan,token)=>{
     current=plan;
     facts=undefined;
@@ -806,7 +954,7 @@ try{
     assert.doesNotMatch(JSON.stringify(failure),/PRIVATE_CANARY|Avery|8529000|fixture|Settings|AI models/i);
     assert.equal(failure.stage,stage);
     assert.equal(failure.reason,reason);
-    recovery.push({question,expected:{stage,reason},failure});
+    recovery.push({question,expected:{stage,reason},failure:{...failure,focus:undefined}});
   }
   await pool.query("UPDATE llm_routes SET enabled=false");
   const missing=await fetch(api,{method:"POST",headers,body:JSON.stringify({text:"hello"})});
@@ -814,7 +962,7 @@ try{
   const absent=await missing.json();
   assert.equal(absent.reason,"missing_model");
   assert.match(absent.error,/Settings/);
-  recovery.push({question:"hello",expected:{stage:"planner",reason:"missing_model"},failure:absent});
+  recovery.push({question:"hello",expected:{stage:"planner",reason:"missing_model"},failure:{...absent,focus:undefined}});
   await pool.query("UPDATE llm_routes SET enabled=true");
   const checked=[];
   for(const [stage,reason,question] of probes){

@@ -704,7 +704,12 @@ async function post(path, body, extraHeaders = {}) {
     headers: { ...extraHeaders, "X-Requested-With": "yunimemory", ...(body && !form ? { "content-type": "application/json" } : {}) },
     body: form ? body : body ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || path + ": HTTP " + res.status);
+  if (!res.ok) {
+    const failure = await res.json().catch(() => ({}));
+    const error = new Error(failure.error || path + ": HTTP " + res.status);
+    if (failure.focus) error.focus = failure.focus;
+    throw error;
+  }
   return res.json();
 }
 
@@ -1652,6 +1657,7 @@ byId("askForm").onsubmit = async event => {
     askStatus.textContent = "";
     showTurn(false,turn.reply);
   } catch (err) {
+    if (err.focus) askFocus = err.focus;
     pending.remove();
     byId("askStart").hidden = !!askLog.childElementCount;
     askInput.value = text;

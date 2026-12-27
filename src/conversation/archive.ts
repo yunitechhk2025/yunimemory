@@ -3,7 +3,7 @@ import type {CustomerRef,Clarification} from "./follow-up.ts";
 import type {customerEvidence} from "./customer-chats.ts";
 import {pool} from "../db.ts";
 
-export type ArchiveResult = { runId: string; grant: string; phone: string; text: string; activity?:Activity; customer?:CustomerRef; clarification?:Clarification; analysis?:Awaited<ReturnType<typeof customerEvidence>> };
+export type ArchiveResult = { task?:import("./follow-up.ts").SubjectState; runId: string; grant: string; phone: string; text: string; activity?:Activity; customer?:CustomerRef; clarification?:Clarification; analysis?:Awaited<ReturnType<typeof customerEvidence>> };
 
 type Turn = {conversationId:string; triggerMessageId:string; waId:string; afterId:string};
 

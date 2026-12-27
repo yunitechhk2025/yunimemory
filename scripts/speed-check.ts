@@ -76,6 +76,11 @@ globalThis.fetch=async(url,init)=>{
       stage==="writer."?{answer:"Task created"}:stage==="verifier."?{valid:true}:{approved:true};
     return Response.json({choices:[{message:{content:JSON.stringify(result)}}]});
   }
+  if(stage==="planner." && input.question===follow){
+    assert.deepEqual(input.recent,[{role:"user",content:slow,status:"pending"}]);
+    assert.equal(input.previous,undefined);
+    assert.deepEqual(input.resumableTasks,[]);
+  }
   if(stage==="writer." && input.question===slow){started.resolve();await hold.promise}
   const output=mode!=="normal"?{valid:true}:stage==="planner."?{language:"simplified",action:"customers",selection:"standard",report:"count"}:
     stage==="writer."?{answer:[input.question,input.facts.customerSearchAllowed===false?"denied":"allowed",...(input.required??[])].join(" ")}:{valid:true,requested:"standard"};

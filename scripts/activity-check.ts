@@ -7,7 +7,7 @@ import {config} from "../src/config.ts";
 import {pool,applySchema} from "../src/db.ts";
 import {numberASession,numberADigits} from "../src/number-a.ts";
 import {archiveCommand} from "./reference/conversation/archive.ts";
-import {deliverPrepared} from "../src/conversation/delivery.ts";
+import {deliverPrepared} from "./reference/conversation/delivery.ts";
 import {activityReport} from "./reference/conversation/activity-report.ts";
 import {replyToAgentConversations} from "./reference/agent.ts";
 import {planScenarios} from "./plan-scenarios.ts";

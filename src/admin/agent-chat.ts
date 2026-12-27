@@ -1,7 +1,7 @@
 import {adminVideoStatus,parseUpload,readVisual,readVoice,UploadError,uploadLimit} from "./chat-media.ts";
 import { failure,safeTimings,timings,type Timing } from "../diagnostics.ts";
 import { orchestrate } from "../intelligence/orchestrator.ts";
-import { startFocus,takeFocus } from "../conversation/follow-up.ts";
+import {previewTurn} from "./preview-memory.ts";
 import { executivePrompt } from "../executive.ts";
 import express from "express";
 import { config } from "../config.ts";
@@ -65,6 +65,7 @@ const guard:express.RequestHandler = (req,res,next) => {
 };
 const handle:express.RequestHandler = async (req,res) => {
   const stages:Timing[]=[];
+  let retryFocus:string|undefined;
   try {
     const upload = req.route.path === "/media" ? await parseUpload(req.body,req.get("content-type")??"") : undefined;
     const body:unknown=upload ? upload.turn : req.body;
@@ -82,9 +83,12 @@ const handle:express.RequestHandler = async (req,res) => {
     const prompt=buildPrompt({...body,text});
     if (!prompt) throw new UploadError("Use a shorter message or recording. Text and transcript together must fit 4,096 characters.");
     const original=String(prompt.at(-1)!.content);
-    const response=await timings.run(stages,()=>orchestrate(original,{focus:takeFocus(body.focus),history:prompt.slice(1,-1)}));
-    const focus=response.evidence?.scope;
-    res.json({text:original,private:response.private,focus:focus ? startFocus(focus):undefined,reply:response.text});
+    const history=prompt.slice(1,-1);
+    const baseline=history.flatMap((message,i)=>message.role==="user"?
+      [{question:String(message.content),answer:String(history[i+1].content),private:false,status:"answered" as const}]:[]);
+    const {result,focus}=await timings.run(stages,()=>previewTurn(body.focus,original,
+      thread=>orchestrate(original,{thread,history}),baseline,token=>{retryFocus=token}));
+    res.json({text:original,private:result.private,focus,reply:result.text});
   } catch (err) {
     if (err instanceof UploadError) {
       res.status(err.status).json({error:err.message});
@@ -103,7 +107,7 @@ const handle:express.RequestHandler = async (req,res) => {
       reason==="rejected" ? "Yuni couldn’t verify the answer. Please retry." :
       "The request failed. Please retry.";
     console.warn("Admin chat failed", {stage,reason,http:last?.http,attempt:last?.attempt});
-    res.status(503).json({error,stage,reason});
+    res.status(503).json({error,stage,reason,focus:retryFocus});
   }
 };
 

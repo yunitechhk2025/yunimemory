@@ -21,7 +21,7 @@ export function allowed(scope:Scope):Authorize {
 }
 
 export type Evidence = {
-  facts:unknown; values?:Values; required:string[]; names:Map<string,string>; scope?:CustomerFocus;
+  facts:unknown; positions?:string[]; candidates?:string[]; values?:Values; required:string[]; names:Map<string,string>; scope?:CustomerFocus;
   analysis?:Awaited<ReturnType<typeof customerEvidence>>; authorize:Authorize;
 };
 const safe=(v:string)=>redactSensitive(maskLoginPair(v)).split("\n").join(" ").slice(0,300);
@@ -194,7 +194,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
       {total,shown:String(shown),people:contactBlock}:undefined;
     return {facts:{source:"Synced team WhatsApp, Hong Kong dates",report,period,criteria,selection,
       ...page,remaining,limitedBy,totalContacts:row.total,messages:row.messages,contactBlock,compact,introLimit},
-      required,names,values,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,
+      positions:entries.slice(0,shown).map(e=>e.id),required,names,values,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,
         pageSize:limit,shown,compact,listThrough:goal.listThrough??row.through??"0"}};
   }
   const people=entries.map((e,i)=>{
@@ -242,7 +242,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     const labels=new Map(finalists.map(person=>[person.ref,names.get(person.ref)!]));
     return {facts:{...facts,coverage,people:finalists,
       comparison:"Lead with the best supported candidate using a supplied reference. If evidence is insufficient, say so. Use at most four short sentences unless detail was requested. Give a dated reason, scope and next step. No verified revenue. With incomplete coverage state reviewed and total, limit the conclusion to this subset and offer continuation only when more is true."},
-      names:labels,required:coverage.complete?[]:[String(coverage.reviewed),String(coverage.total)],authorize,
+      candidates:entries.map(e=>e.id),names:labels,required:coverage.complete?[]:[String(coverage.reviewed),String(coverage.total)],authorize,
       scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit}};
   }
   const review=expert && people.length ? await decide("sales",expert+
@@ -257,7 +257,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     if(report==="count") values={total};
     if(report==="volume" && people.length && row.tied===1) values={leader:people[0].ref,messages:String(people[0].messages)};
   }
-  return {facts:{...facts,review},names,values,required,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit}};
+  return {facts:{...facts,review},candidates:entries.map(e=>e.id),names,values,required,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit}};
 }
 
 export async function individual(scope:CustomerAccess,plan:Plan,text:string,focus?:CustomerFocus):Promise<Evidence>{

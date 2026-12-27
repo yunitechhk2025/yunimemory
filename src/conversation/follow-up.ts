@@ -1,5 +1,4 @@
 import type {Activity} from "./activity.ts";
-import { randomUUID } from "node:crypto";
 
 type Subject = {requested?:import("../intelligence/model.ts").Plan["topic"];range?:import("./activity.ts").Period;whatsAppOnly?:boolean};
 export type CustomerRef = Subject & { phone:string; label:string };
@@ -11,41 +10,20 @@ export type Clarification = Subject & {
   whatsAppOnly:boolean;
 };
 export type CustomerFocus = CustomerRef | Clarification | Activity;
-type Focus = { customer:CustomerFocus; expires:number };
-const lifetime=15*60_000;
-const tabs = new Map<string,Focus>();
-const conversations = new Map<string,Focus & {sender:string; grant:string; trigger:string; reply:string}>();
+export type SubjectState = {focus:CustomerFocus; origin?:string; positions?:string[]};
+export type Task = SubjectState & {request:string;active:boolean;expires?:number};
+export type Exchange = {question:string;answer?:string;status:"answered"|"failed"|"unconfirmed"|"pending";private:boolean};
+export type Thread = {turns:Exchange[];tasks:Task[]};
 
-function save<T extends Focus>(cache:Map<string,T>, key:string, entry:Omit<T,"expires">) {
-  cache.delete(key);
-  if (cache.size >= 1024) cache.delete(cache.keys().next().value!);
-  const item = {...entry,expires:Date.now()+lifetime} as T;
-  cache.set(key,item);
-  setTimeout(()=>{
-    if (cache.get(key)===item) cache.delete(key);
-  },lifetime).unref();
+export type Receipt={conversation:string;sender:string;grant:string;trigger:string;reply:string;expires:number};
+export function directReply(run:{conversationId:string;waId:string;afterId:string;quote:string|null;preceding:string;grant:string|null},
+  item:Receipt,now:number) {
+  return item.expires>now && item.conversation===run.conversationId && item.sender===run.waId &&
+    item.grant===run.grant && item.trigger===run.afterId && item.reply===run.preceding &&
+    (!run.quote || run.quote===item.reply);
 }
 
-export function startFocus(customer:CustomerFocus) {
-  const token=randomUUID();
-  save(tabs,token,{customer});
-  return token;
-}
-
-export function takeFocus(token?:string) {
-  if (!token) return;
-  const entry=tabs.get(token);
-  tabs.delete(token);
-  if (entry && entry.expires>Date.now()) return entry.customer;
-}
-
-export function rememberDelivered(conversation:string, sender:string, grant:string, trigger:string, reply:string, customer:CustomerFocus) {
-  save(conversations,conversation,{sender,grant,trigger,reply,customer});
-}
-
-export function previousFocus(run:{conversationId:string;waId:string;afterId:string}, grant:string, preceding:string, quote:string|null) {
-  const item=conversations.get(run.conversationId);
-  if (!item || item.expires<=Date.now() || item.sender!==run.waId || item.grant!==grant ||
-      item.trigger!==run.afterId || item.reply!==preceding || (quote && quote!==item.reply)) return;
-  return item.customer;
+export function checkpoint(task:SubjectState):SubjectState {
+  const focus=task.focus;
+  return {focus:"phone" in focus?{...focus,label:""}:focus,origin:task.origin,positions:task.positions};
 }

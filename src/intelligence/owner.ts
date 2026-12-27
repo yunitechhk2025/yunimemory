@@ -1,7 +1,6 @@
 import {scheduleWorkflow} from "./workflow.ts";
 import { pool } from "../db.ts";
 import { config } from "../config.ts";
-import { previousFocus } from "../conversation/follow-up.ts";
 import { createNote } from "../boss-wiki.ts";
 import { changeRule,recentRules } from "../rule-store.ts";
 import { decide,record,type Plan } from "./model.ts";
@@ -23,7 +22,7 @@ export async function identify(id:string,run:Turn):Promise<Owner|undefined> {
   const {rows:[o]}=await pool.query(`SELECT b.created_at::text AS epoch,b.archive_grant AS grant,m.reply_to_wa_message_id AS quote,
     (SELECT wa_message_id FROM messages WHERE conversation_id=cv.id AND id<m.id ORDER BY id DESC LIMIT 1) AS preceding,
     ${recentProposal(4)} AS pending,
-    (m.raw #>> '{context,forwarded}' IS DISTINCT FROM 'true' AND
+    (m.raw #>> '{context,forwarded}' IS DISTINCT FROM 'true' AND m.raw #>> '{context,frequently_forwarded}' IS DISTINCT FROM 'true' AND
      NOT EXISTS(SELECT 1 FROM messages x WHERE x.conversation_id=cv.id AND x.id>$4 AND x.id<m.id AND x.direction='inbound')) AS mutable
     ${ownerFrom} AND r.conversation_id=$5 AND m.id=$6`,
     [id,config.channels.agent?.phoneNumberId,run.waId,run.afterId,run.conversationId,run.triggerMessageId]);
@@ -31,11 +30,8 @@ export async function identify(id:string,run:Turn):Promise<Owner|undefined> {
 }
 
 export function checkOwner(o:Owner) {
-  return async()=> (await pool.query("SELECT 1 "+ownerFrom+" AND b.created_at=$4 AND r.conversation_id=$5 AND m.id=$6",
-    [o.id,config.channels.agent?.phoneNumberId,o.waId,o.epoch,o.conversationId,o.triggerMessageId])).rowCount===1;
-}
-export function lastFocus(o:Owner) {
-  return o.grant ? previousFocus(o,o.grant,o.preceding,o.quote):undefined;
+  return async()=> (await pool.query("SELECT 1 "+ownerFrom+" AND b.created_at=$4 AND r.conversation_id=$5 AND m.id=$6 AND b.archive_grant IS NOT DISTINCT FROM $7::uuid",
+    [o.id,config.channels.agent?.phoneNumberId,o.waId,o.epoch,o.conversationId,o.triggerMessageId,o.grant])).rowCount===1;
 }
 export async function preferences(o:Owner) {
   const {rows}=await pool.query<{id:string;rule:string}>(`SELECT p.id,p.rule FROM boss_rules p JOIN boss_numbers b ON p.boss_wa_id=b.wa_id
@@ -51,7 +47,7 @@ async function precedingRule(o:Owner,text:string) {
     WHERE r.conversation_id=$1 AND r.ai_owner_since=$2 AND r.trigger_message_id=$3 AND r.status='replied'
       AND r.ai_route IN ('chat','clarify') AND m.created_at>=$2 AND m.sent_at BETWEEN now()-interval '15 minutes' AND now()
       AND m.direction='inbound' AND m.source='webhook' AND m.type IN ('audio','text')
-      AND m.raw #>> '{context,forwarded}' IS DISTINCT FROM 'true'
+      AND m.raw #>> '{context,forwarded}' IS DISTINCT FROM 'true' AND m.raw #>> '{context,frequently_forwarded}' IS DISTINCT FROM 'true'
       AND out.wa_message_id=$5 AND ($6::text IS NULL OR out.wa_message_id=$6)`,
     [o.conversationId,o.epoch,o.afterId,o.waId,o.preceding,o.quote]);
   if(!source?.content || source.content!==redactSensitive(source.content)) return;

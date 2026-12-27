@@ -9,7 +9,7 @@ import { numberASession,numberADigits } from "../src/number-a.ts";
 import { syncNextCustomer } from "../src/customer/store.ts";
 import { archiveCommand, continueCustomer } from "./reference/conversation/archive.ts";
 import { answerCustomerQuestion } from "./reference/conversation/customer-chats.ts";
-import { deliverPrepared } from "../src/conversation/delivery.ts";
+import { deliverPrepared } from "./reference/conversation/delivery.ts";
 
 const db=new URL(config.databaseUrl);
 assert.equal(db.hostname,"127.0.0.1");

@@ -675,3 +675,22 @@ ALTER TABLE yuni_reports ADD COLUMN IF NOT EXISTS period_selector jsonb NOT NULL
 
 ALTER TABLE media ADD COLUMN IF NOT EXISTS stage_timings jsonb NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS stage_timings jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+CREATE TABLE IF NOT EXISTS agent_turn_memory (
+  run_id bigint PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE,
+  after_id bigint NOT NULL,
+  grant_id uuid,
+  archive_id text,
+  subject jsonb,
+  expires_at timestamptz NOT NULL DEFAULT clock_timestamp() + interval '15 minutes'
+);
+CREATE INDEX IF NOT EXISTS agent_turn_expiry ON agent_turn_memory(expires_at);
+
+CREATE TABLE IF NOT EXISTS preview_turn_memory (
+  token_hash text PRIMARY KEY,
+  sealed bytea NOT NULL,
+  lease uuid,
+  leased_until timestamptz,
+  expires_at timestamptz NOT NULL DEFAULT clock_timestamp() + interval '15 minutes'
+);
+CREATE INDEX IF NOT EXISTS preview_turn_expiry ON preview_turn_memory(expires_at);

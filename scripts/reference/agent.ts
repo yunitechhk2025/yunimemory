@@ -30,7 +30,7 @@ import { plainWhatsApp } from "../../src/plain-whatsapp.ts";
 import { redactSensitive } from "../../src/sensitive.ts";
 import { transcriptionEnabled } from "../../src/transcribe.ts";
 import { VIDEO_MODEL } from "../../src/integrations/gemini-video.ts";
-import { deliverPrepared, resumePrepared } from "../../src/conversation/delivery.ts";
+import { deliverPrepared, resumePrepared } from "./conversation/delivery.ts";
 import { beginTyping, endTyping, keepTyping } from "../../src/conversation/typing.ts";
 import { findVideoInput, replyToVideo, VIDEO_UNAVAILABLE } from "../../src/conversation/video.ts";
 

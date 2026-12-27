@@ -1,3 +1,4 @@
+import {beginTurn} from "../intelligence/turn-memory.ts";
 import {sharedAccess} from "../intelligence/shared-access.ts";
 import {failure,mark,measure,StageError,timings,type Stage} from "../diagnostics.ts";
 import { identify,checkOwner } from "../intelligence/owner.ts";
@@ -148,7 +149,8 @@ async function answer(run: {
         const body=await trace.run(metrics,()=>writeAnswer({question:text,language:"english",purpose:"Demo case receipt",facts:demo},checkOwner(owner),true));
         response={text:body,route:"demo",private:true};
       } else {
-        response=await trace.run(metrics,()=>orchestrate(text,{owner}));
+        const trusted=await beginTurn(owner);
+        response=await trace.run(metrics,()=>orchestrate(text,{owner,isolated:!trusted}));
       }
       if(!await checkOwner(owner)()) throw new StageError("access","Owner expired");
     } else {
@@ -179,7 +181,7 @@ async function answer(run: {
     if(!reply || reply.length>WHATSAPP_TEXT_LIMIT) throw new StageError("invalid_reply","Invalid message");
     const e=response.evidence, focus=e?.scope;
     const archive:ArchiveResult|undefined=e && owner?.grant && config.archiveId ?
-      {runId,grant:owner.grant,phone:config.archiveId,text:reply,analysis:e.analysis,
+      {runId,grant:owner.grant,phone:config.archiveId,text:reply,analysis:e.analysis,task:response.task,
         ...(focus && ("kind" in focus?{activity:focus}:"phone" in focus?{customer:focus}:{clarification:focus}))}:undefined;
     if(e && (!archive || !await e.authorize())) throw new StageError("access","Customer grant expired");
     const versions=response.versions;

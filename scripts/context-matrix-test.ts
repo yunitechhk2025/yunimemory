@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {mkdir,writeFile} from "node:fs/promises";
 import {periods} from "./fictional-archive.ts";
-import {previousFocus,rememberDelivered,startFocus,takeFocus} from "../src/conversation/follow-up.ts";
+import {checkpoint} from "../src/conversation/follow-up.ts";
 import type {Activity} from "../src/conversation/activity.ts";
 
 process.env.DATABASE_URL="postgresql://127.0.0.1:1/unused";
@@ -35,9 +35,8 @@ test("1,600 simulated period-only plans keep the right task and cohort in each f
       ["simplified","那"+zh+"呢？"],["simplified","呃，改成"+zh+"再看看。"],
       ["cantonese","咁"+hk+"呢？"],["english","What about "+en+"?"]
     ]){
-      rememberDelivered("thread","sender","grant","trigger","reply",prior);
-      const preview=takeFocus(startFocus(prior));
-      const boss=previousFocus({conversationId:"thread",waId:"sender",afterId:"trigger"},"grant","reply",null);
+      const preview=structuredClone(prior);
+      const boss=JSON.parse(JSON.stringify(checkpoint({focus:prior}))).focus;
       const actual=[preview,boss].map(focus=>{
         assert.ok(focus);
         const plan=decode({action:"customers",language,period,previous:true},question,"2024-03-06",focus);

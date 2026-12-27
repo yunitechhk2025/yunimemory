@@ -1,5 +1,5 @@
 import {elapsed,failure,StageError} from "../diagnostics.ts";
-import { rememberDelivered } from "./follow-up.ts";
+import { checkpoint } from "./follow-up.ts";
 import { activeRevision } from "../customer/store.ts";
 import { currentWikiVersions } from "../boss-wiki.ts";
 import type { ArchiveResult } from "./archive.ts";
@@ -66,6 +66,9 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
        ), admin_reply AS (
          INSERT INTO admin_agent_replies (message_id, body)
          SELECT id, $8::text FROM saved WHERE $8::text IS NOT NULL
+       ), remembered AS (
+         UPDATE agent_turn_memory SET subject=$9::jsonb,expires_at=clock_timestamp()+interval '15 minutes'
+         WHERE run_id=$1 AND grant_id=$10::uuid AND $9::jsonb IS NOT NULL
        ), touched AS (
          UPDATE conversations SET last_message_at = now() WHERE id = $3
        )
@@ -76,10 +79,8 @@ export async function deliverPrepared(id: string, send = sendText, privateReply?
        FROM saved WHERE agent_runs.id = $1`,
       [id, sent.waMessageId, run.conversation_id, run.output, JSON.stringify(privateReply ? {} : sent.request), memory ? "memory-api" : wiki ? "wiki-api" : archive ? "archive-api" : run.delivery_source,
         JSON.stringify({stage:"delivery",ms:elapsed(start)}),
-        privateReply?.text ?? null],
+        privateReply?.text ?? null,archive?.task?checkpoint(archive.task):null,archive?.grant],
     );
-    const focus=archive?.customer ?? archive?.clarification ?? archive?.activity;
-    if (archive && focus) rememberDelivered(run.conversation_id,run.delivery_recipient,archive.grant,run.trigger_message_id,sent.waMessageId,focus);
   } catch (err) {
     await pool.query(
       `UPDATE agent_runs SET status = 'failed', delivery_state = 'unknown', finished_at = now(),

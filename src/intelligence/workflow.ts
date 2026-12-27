@@ -42,3 +42,23 @@ export async function reportWorkflow(authorize:Gate,collect:Gate,compose:Step,de
     .compile();
   return (await graph.invoke({proceed:false},{callbacks:[],runName:"Yuni report"})).proceed;
 }
+
+export async function conversationWorkflow<T>(authorize:Gate,restore:()=>Promise<T>,respond:(state:T)=>Promise<void>){
+  let state:T;
+  const read=async()=>{
+    if(!await authorize()) return false;
+    state=await restore();
+    return authorize();
+  };
+  if(executionMode==="native"){
+    if(await read()) await respond(state!);
+    return;
+  }
+  const graph=new StateGraph(control)
+    .addNode("restore",async()=>({proceed:await read()}))
+    .addNode("respond",async()=>{await respond(state);return {proceed:false}})
+    .addEdge(START,"restore")
+    .addConditionalEdges("restore",s=>s.proceed?"respond":END)
+    .addEdge("respond",END).compile();
+  await graph.invoke({proceed:false},{callbacks:[],runName:"Yuni conversation"});
+}

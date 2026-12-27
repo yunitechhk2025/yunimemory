@@ -12,15 +12,17 @@ import { completeChat,type ChatMessage } from "../llm.ts";
 import {systemKnowledge} from "../conversation/system-knowledge.ts";
 import { executivePrompt } from "../executive.ts";
 import { consoleReader,type CustomerAccess } from "../customer/access.ts";
-import type { CustomerFocus } from "../conversation/follow-up.ts";
+import {loadThread,recentMessages,currentContact} from "./turn-memory.ts";
+import {conversationWorkflow} from "./workflow.ts";
+import type { CustomerFocus,Task,Thread } from "../conversation/follow-up.ts";
 import { trace,planTurn,writeAnswer,bindFacts,decide,record,type Plan,type Authorize } from "./model.ts";
 import { explainList,groupEvidence,groupGoal,allowed,individual,type Evidence } from "./evidence.ts";
-import { checkOwner,personal,preferences,lastFocus,type Owner } from "./owner.ts";
+import { checkOwner,personal,preferences,type Owner } from "./owner.ts";
 import { redactSensitive } from "../sensitive.ts";
 
-type Channel = {owner:Owner;focus?:never;history?:ChatMessage[]} | {owner?:never;focus?:CustomerFocus;history:ChatMessage[]};
+type Channel = {owner:Owner;isolated?:boolean;focus?:never;history?:never} | {owner?:never;focus?:CustomerFocus;history:ChatMessage[];thread?:Thread};
 export type Response = {
-  text:string;route:string;private:boolean; evidence?:Evidence;versions?:string[];
+  text:string;route:string;private:boolean;task?:Task; evidence?:Evidence;versions?:string[];
 };
 const workspaceAccess=sharedAccess();
 const memoryAccess=sharedAccess();
@@ -79,6 +81,8 @@ export async function renderEvidence(question:string,language:Plan["language"],e
   }
   const body=draft.replaceAll(/\{C[0-9]+\}/gu,key=>{
     const name=e.names.get(key);
+    const phone=e.candidates?.[Number(key.slice(2,-1))-1];
+    if(phone && !(e.positions??=[]).includes(phone)) e.positions.push(phone);
     if(!name) throw new StageError("invalid_reply","Unknown evidence reference");
     return name;
   });
@@ -89,12 +93,24 @@ export async function renderEvidence(question:string,language:Plan["language"],e
 export async function orchestrate(question:string,channel:Channel):Promise<Response>{
   const {owner}=channel;
   const authorize=owner ? checkOwner(owner) : async()=>Boolean(config.adminPassword);
-  if(!await authorize()) throw new StageError("access","Unauthorized");
-  const prior=owner?lastFocus(owner):channel.focus;
+  let result:Response|undefined;
+  const restore=async():Promise<Thread>=>{
+    if(owner && !channel.isolated) return loadThread(owner);
+    return (!owner && channel.thread) || {turns:[],tasks:[]};
+  };
+  await conversationWorkflow(authorize,restore,async thread=>{
+    result=await respond(question,channel,thread,authorize);
+  });
+  if(!result || !await authorize()) throw new StageError("access","Unauthorized");
+  return result;
+}
+
+async function respond(question:string,channel:Channel,thread:Thread,authorize:Authorize):Promise<Response>{
+  const {owner}=channel;
   const reader=owner ? owner.grant && config.archiveId ?
     {sender:owner.waId,runId:owner.id,phone:config.archiveId,grant:owner.grant}:undefined :
     config.linked && config.archiveId ? consoleReader:undefined;
-  const [rules,profile,team,canRead,history]=await measure("history",()=>Promise.all([
+  const [rules,profile,team,canRead]=await measure("history",()=>Promise.all([
     owner?preferences(owner):[],
     owner?pool.query(`SELECT p.preferences FROM reply_preferences p
       JOIN messages m ON m.id=p.last_trigger AND m.conversation_id=p.conversation_id
@@ -103,7 +119,6 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
     owner?pool.query("SELECT issue FROM learning_defaults WHERE phone_id=$1 AND boss AND enabled",
       [config.channels.agent?.phoneNumberId]).then(result=>result.rows.map(row=>row.issue)):[],
     reader?allowed(reader)():false,
-    channel.history??(owner?recentConversation(owner):[]),
   ]));
   const saved=styleNames.filter(k=>profile?.preferences?.[styles[k][0]]?.active===k).map(k=>styles[k][1]);
   const prefs=[...rules.map(r=>r.rule),...saved];
@@ -111,9 +126,15 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
   if(turn) Object.assign(turn,{team,personalized:prefs.length>0});
   const guidance=organizationPrompt(team);
   if(guidance) prefs.push(guidance);
-  const focus=canRead?prior:undefined;
-  const p=await planTurn(question,focus,{preview:!owner,customerAccess:canRead,preferences:rules,learnedStyles:saved,
-    recent:history.slice(-4),pending:owner?.pending},authorize);
+  if(!canRead && thread.tasks.length) thread={turns:thread.turns.filter(t=>!t.private),tasks:[]};
+  const tasks=canRead?thread.tasks:[];
+  const active=tasks.find(t=>t.active);
+  const prior=active?.focus??(canRead?channel.focus:undefined);
+  const history=thread.turns.length?recentMessages(thread.turns):channel.history??[];
+  const p=await planTurn(question,prior,{preview:!owner,customerAccess:canRead,preferences:rules,learnedStyles:saved,
+    recent:history,pending:owner?.pending},authorize,tasks);
+  const selected=p.task?tasks[p.task-1]:active;
+  let focus=selected?.focus??prior;
   const {action,language}=p;
   if(turn) turn.route=action;
   const response=async(facts:unknown,verify=true,privateTurn=true):Promise<Response>=>({
@@ -123,33 +144,52 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
       focus.shown!==undefined && focus.total!==undefined){
     const evidence=explainList(reader,{...focus,shown:focus.shown,total:focus.total});
     const text=await renderEvidence(question,language,evidence,authorize,prefs);
-    return {text,evidence,private:true,route:action};
+    return {text,evidence,private:true,route:action,task:selected};
   }
   if(action==="customers" || action==="contact" || action==="repeat") {
     if(!reader || !canRead) return response({customerSearchAllowed:false,preview:!owner});
     if(p.unsupportedSelection) return response({unsupportedSelection:p.unsupportedSelection,currentRecordsRetrieved:false});
+    if(p.position){
+      const phone=selected?.positions?.[p.position-1];
+      const person=phone?await currentContact(reader,phone):undefined;
+      if(!person) return response({outcome:"No verified contact at this displayed position",requestOnlyMissingDetail:true});
+      focus={...person,whatsAppOnly:true};
+    }
     const continuing=action==="repeat" || p.more || p.narrow || p.previous && !p.target;
     if(continuing && (!focus || action==="customers" && !("kind" in focus) ||
       action==="contact" && "kind" in focus || (p.more || p.narrow) && !("kind" in focus)))
       return response({outcome:"previous subject expired",requestOnlyMissingDetail:true});
     const scope:CustomerAccess=reader;
     let evidence:Evidence;
+    const clarify=focus && "pending" in focus && p.target;
+    const contextual=selected && !p.position && (continuing || clarify);
+    const original=contextual?selected.request:undefined;
+    const subject=original?JSON.stringify({priorRequest:original,currentRequest:question}):question;
+    if(continuing && !p.position && focus && "phone" in focus && selected){
+      const contact=await currentContact(reader,focus.phone);
+      if(!contact) return response({outcome:"Previous contact no longer available",requestOnlyMissingDetail:true});
+      focus={...focus,...contact};
+    }
+    const resolved=focus;
     try{
       if(action==="customers" || action==="repeat" && focus && "kind" in focus){
-        evidence=await measure("evidence",()=>groupEvidence(scope,groupGoal(p,focus),question));
+        evidence=await measure("evidence",()=>groupEvidence(scope,groupGoal(p,resolved),subject));
       }else{
-        const resume=focus && !("kind" in focus) && (action==="repeat" || p.previous || "pending" in focus && p.target);
-        const lookup=resume ? {...p,previous:p.previous||action==="repeat",topic:"pending" in focus && p.topic==="question" ? focus.requested??p.topic:p.topic,
-          period:p.when==="all"?undefined:p.period??focus.range,whatsappOnly:p.whatsappOnly||!!focus.whatsAppOnly}:p;
-        evidence=await measure("evidence",()=>individual(scope,lookup,question,focus));
+        const resume=resolved && !("kind" in resolved) && (action==="repeat" || p.previous || "pending" in resolved && p.target);
+        const lookup=resume ? {...p,previous:p.previous||action==="repeat",topic:action==="repeat" || "pending" in resolved && p.topic==="question" ? resolved.requested??p.topic:p.topic,
+          period:p.when==="all"?undefined:p.period??resolved.range,whatsappOnly:p.whatsappOnly||!!resolved.whatsAppOnly}:p;
+        evidence=await measure("evidence",()=>individual(scope,lookup,original && action==="repeat"?original:subject,resolved));
       }
     }catch{
       if(!await allowed(scope)()) throw new StageError("access","Customer authorization expired");
       evidence={facts:{readSucceeded:false,source:"customer records",changes:0},authorize:allowed(scope),names:new Map(),required:[]};
     }
-    const subject=action==="repeat"?"Recover the prior customer request. Answer the verified report or individual topic directly in the selected language. Current feedback: "+question:question;
     const text=await renderEvidence(subject,language,evidence,authorize,prefs,p.draft);
-    return {text,evidence,private:true,route:action};
+    const dateChange=p.period && p.previous && selected && !("kind" in selected.focus) && p.topic===selected.focus.requested;
+    const preserve=original && (action==="repeat" || p.more || clarify || dateChange);
+    const task=evidence.scope?{focus:evidence.scope,positions:evidence.positions,active:true,
+      request:preserve?original:question,origin:preserve?selected?.origin:owner?.triggerMessageId}:undefined;
+    return {text,evidence,private:true,route:action,task};
   }
   if(ruleActions.includes(action)){
     if(!owner) return response({readOnlyPreview:true,accessToPersonalRules:false,changed:false});
@@ -170,18 +210,10 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
     const text=await writeAnswer({question,language,preferences:prefs,facts:notes.context,purpose:"Research published notes only"},check,true);
     return {text,route:action,private:true,versions:notes.versions};
   }
-  return response({history,readOnlyPreview:!owner,customerArchiveReadOnly:true,customerSearchAllowed:canRead,
+  const confidential=thread.turns.some(t=>t.private);
+  const answer=await response({history,readOnlyPreview:!owner,customerArchiveReadOnly:true,customerSearchAllowed:canRead,
     businessLine:systemKnowledge,
-    currentRecordsRetrieved:false,changesMade:false},action!=="chat",action!=="chat" || prefs.length>0);
-}
-
-export async function recentConversation(owner:Owner):Promise<ChatMessage[]> {
-  const {rows}=await pool.query(`SELECT a.content AS question,CASE WHEN out.source='boss-api' THEN out.text_body END AS answer FROM agent_runs r
-    JOIN messages m ON m.id=r.trigger_message_id JOIN messages out ON out.id=r.reply_message_id
-    JOIN ai_messages a ON a.message_id=m.id AND a.conversation_id=m.conversation_id
-    WHERE r.conversation_id=$1 AND r.ai_owner_since=$2 AND r.ai_route='chat' AND r.status='replied'
-    AND m.type IN ('text','audio') AND m.source='webhook' AND m.raw #>> '{context,forwarded}' IS DISTINCT FROM 'true' AND r.trigger_message_id<$3
-    ORDER BY r.id DESC LIMIT 4`,[owner.conversationId,owner.epoch,owner.triggerMessageId]);
-  return rows.reverse().flatMap(r=>[{role:"user" as const,content:redactSensitive(r.question??"").slice(0,600)},
-    ...(r.answer?[{role:"assistant" as const,content:redactSensitive(r.answer).slice(0,600)}]:[])]);
+    currentRecordsRetrieved:false,changesMade:false},action!=="chat",confidential || action!=="chat" || prefs.length>0);
+  if(confidential && reader && canRead) answer.evidence={facts:{},authorize:allowed(reader),names:new Map(),required:[]};
+  return answer;
 }

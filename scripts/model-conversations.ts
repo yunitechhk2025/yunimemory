@@ -117,6 +117,26 @@ await Promise.all(["What is River saved as and what is their WhatsApp profile na
     !!scope && "phone" in scope && scope.phone===phone && scope.requested==="names" &&
     ["River – VIP customer","River Profile","Willow Studio"].every(value=>text.includes(value)) &&
     !text.includes("320"))));
+const {previewTurn}=await import("../src/admin/preview-memory.ts");
+let token:string|undefined;
+for(const [question,expected,valid] of [
+  ["River 最新确认的席位需求是多少？","corrected request", (s:string)=>s.includes("320")],
+  ["我上一条问了你什么？","recalls the actual request", (s:string)=>/River/iu.test(s) && /席位|座位|名额/u.test(s)],
+  ["回到刚才的客户问题，再核对一次。","resume after interruption", (s:string)=>s.includes("320")],
+  ["列出最近三位联系人","displayed order", (s:string)=>s.includes("Orchid 4") && s.includes("Orchid 3")],
+  ["第二位的备注名是什么？","second displayed contact", (s:string)=>s.includes("Orchid 3") && !s.includes("Orchid 4")],
+] as const){
+  const stages:Timing[]=[],start=Date.now();
+  let passed=false;
+  try{
+    const page=await timings.run(stages,()=>previewTurn(token,question,thread=>orchestrate(question,{thread,history:[]})));
+    token=page.focus;
+    passed=valid(page.result.text);
+    console.log("Synthetic memory",expected,passed,page.result.route,page.result.text.slice(0,240));
+  }catch{console.log("Synthetic memory failure",expected,stages)}
+  if(!passed)process.exitCode=1;
+  results.push({question,expected,passed,ms:Date.now()-start,stages});
+}
 await pool.query(`UPDATE linked_messages SET text_body=CASE WHEN from_me THEN 'Our Cedar offer' ELSE 'Review CEDAR' END
   WHERE session_id=$1 AND ((chat_jid=$2 AND from_me) OR chat_jid=$3)`,
   [numberASession,jid,"85290001100@s.whatsapp.net"]);
