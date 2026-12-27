@@ -113,14 +113,19 @@ export async function checkNative(){
     const plan=await planTurn(question,undefined,{},approve);
     const [first,retry]=requests.slice(start);
     assert.equal(first.generationConfig.responseMimeType,"application/json");
-    assert.deepEqual(first.generationConfig.responseJsonSchema.required,["action","language","period","topic","report","listSize"]);
+    assert.deepEqual(first.generationConfig.responseJsonSchema.required,["action","language","period","topic","report","listSize","selection"]);
     report(question,["customers","volume","yesterday","LOW",null],
       [plan.action,plan.report,plan.when,first.generationConfig.thinkingConfig.thinkingLevel,retry.generationConfig.thinkingConfig??null]);
-    const list={action:"customers",language:"english",period:"unspecified",report:"list",topic:"question"};
+    const list={action:"customers",selection:"standard",language:"english",period:"unspecified",report:"list",topic:"question"};
     const beforeList=requests.length;
     queue.push(respond(JSON.stringify(list)),respond(JSON.stringify({...list,listSize:12})));
     const sized=await planTurn("List the last 12 chat names",undefined,{},approve);
     report("Missing list size requires replanning",[2,12],[requests.length-beforeList,sized.listSize]);
+    const beforeSelection=requests.length;
+    const plainCount={action:"customers",language:"english",period:"unspecified",report:"count",listSize:"unspecified"};
+    queue.push(respond(JSON.stringify(plainCount)),respond(JSON.stringify({...plainCount,selection:{term:"Orchid",source:"chat",absent:false}})));
+    const scoped=await planTurn("How many conversations mentioned Orchid?",undefined,{},approve);
+    report("A missing selection cannot use all contacts",[2,"Orchid"],[requests.length-beforeSelection,scoped.selection?.term]);
     const latest="What was the last message from customer Avery?";
     const person={action:"contact",language:"english",period:"unspecified",target:"Avery"};
     const beforeTopic=requests.length;
@@ -147,7 +152,7 @@ export async function checkNative(){
         [requests.length-before,groupGoal(result).period]);
     }
     for(const [query,metric,days] of [["Who did I chat with most?","volume",30],["List my customers","list",0],["How many customers?","count",0]] as const){
-      queue.push(respond(JSON.stringify({action:"customers",language:"english",report:metric,period:"unspecified",listSize:"unspecified"})));
+      queue.push(respond(JSON.stringify({action:"customers",language:"english",report:metric,selection:"standard",period:"unspecified",listSize:"unspecified"})));
       const goal=groupGoal(await planTurn(query,undefined,{},approve));
       report(query,days,goal.period?1+(Date.parse(goal.period.end)-Date.parse(goal.period.start))/86400000:0);
     }
@@ -156,7 +161,7 @@ export async function checkNative(){
     for(const [query,period] of [["那前天呢？","dayBeforeYesterday"],["Same period, please","unchanged"]]){
       queue.push(respond(JSON.stringify({action:"customers",language:"simplified",periodOnly:period!=="unchanged",listSize:"unspecified",previous:true,period,...(period!=="unchanged" && {report:"list"})})));
       const next=await planTurn(query,prior,{},approve);
-      assert.deepEqual(requests.at(-1)!.generationConfig.responseJsonSchema.required,["periodOnly","action","language","period","listSize"]);
+      assert.deepEqual(requests.at(-1)!.generationConfig.responseJsonSchema.required,["periodOnly","action","language","period","listSize","selection"]);
       report(query,["volume",period==="unchanged"?null:period],[next.report,next.when??null]);
     }
     const nativeFetch=globalThis.fetch;

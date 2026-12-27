@@ -8,6 +8,14 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 
 ## Current agent structure
 
+**27 December 2026 · Customer topic search**
+
+The previous activity count could not represent a search term. It returned nine contacts for a fictional topic present in two conversations after passing all 500 earlier handler cases. The shared planner now distinguishes terms in synced direct messages, messages from the customer, messages from the team and synced saved names. Membership and WhatsApp groups have no verified source in this lookup. A name containing a term does not establish membership.
+
+The evidence query groups by eligible phone after checking the archive grant. It tests the full stored message text, including available transcripts, with a case-insensitive literal substring search in the requested Hong Kong date range. It excludes AI visual descriptions. Admin directory search intentionally covers more fields, including names and media descriptions. A negative result means no matching stored text, including when a chat lacks readable text. The subject retains the selection for follow-ups and pagination. The verifier must agree with the requested selection before releasing a count or list. A rejected answer may still leave a turn unanswered.
+
+Run `npm run check` to rebuild `data/qa/customer-qa.topics.json` on fictional inputs. The cases exercise both read-only preview and simulated boss turns, a disabled reader, opposite speakers, repeated and late mentions, date changes, no matches and a negative list across pages. The release model suite adds seven end-to-end checks using fictional records.
+
 **27 December 2026 · Synced WhatsApp names**
 
 Authorized customer lists show the synced contact label first, then distinct profile and verified business names in parentheses, followed by the last four phone digits. If a label is missing, the list uses the available names. List labels are shortened. Ask “What name is Alex saved under and what is their WhatsApp profile name?” for a field-by-field lookup. The separate profile and saved name columns remain available to the admin customer directory.

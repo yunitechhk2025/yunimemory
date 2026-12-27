@@ -38,7 +38,7 @@ export function groupGoal(p:Plan,prior?:CustomerFocus):Activity {
     (["list","count","followup"].includes(report)?undefined:{start:addDays(today,-29),end:today}));
   const within=old && p.narrow ? Array.from(new Set([...(old.within??[]),old.filter])) : reuse?old.within:undefined;
   return {kind:"activity",report,filter,period,language:p.language,chinese:p.language!=="english",count:report==="count",
-    listSize,offset:p.more && old ? (old.offset??0)+(old.shown??old.pageSize??8):0,within};
+    ...(p.selection && {selection:p.selection}),listSize,offset:p.more && old ? (old.offset??0)+(old.shown??old.pageSize??8):0,within};
 }
 
 type ContactNames={saved_name:string|null;notify_name:string|null;verified_name:string|null};
@@ -69,7 +69,7 @@ function pageFacts(goal:Activity,total:number,shown:number){
 export function explainList(scope:CustomerAccess,goal:Activity & {total:number;shown:number}):Evidence{
   return {scope:goal,authorize:allowed(scope),names:new Map(),required:[String(goal.total),String(goal.shown)],
     facts:{source:"Synced team WhatsApp, Hong Kong dates",report:"list",previousPage:true,
-      period:goal.period??"all synced dates",criteria:[...goal.within??[],goal.filter],
+      period:goal.period??"all synced dates",selection:goal.selection,criteria:[...goal.within??[],goal.filter],
       totalContacts:goal.total,...pageFacts(goal,goal.total,goal.shown)}};
 }
 
@@ -85,7 +85,9 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     priority?64:expert?8:report==="volume" || report==="risk"?3:8);
   const criteria:Filter[]=[...goal.within??[],goal.filter];
   if(report==="followup") criteria.push("waiting");
-  const args:unknown[]=[config.archiveId,start,end,previous,criteria,report,goal.count?0:limit,goal.offset??0,!!expert,goal.afterMessage];
+  const selection=goal.selection;
+  const args:unknown[]=[config.archiveId,start,end,previous,criteria,report,goal.count?0:limit,goal.offset??0,!!expert,goal.afterMessage,
+    selection?.term,selection?.source,selection?.absent];
   const nextReply=report==="response" ?
     "min(sent_at) FILTER(WHERE NOT incoming) OVER(PARTITION BY id ORDER BY sent_at,message_id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)" :
     "NULL::timestamptz";
@@ -93,6 +95,9 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     WITH gate AS (SELECT ${permission(scope,args)} AS ok),
     base AS (
       SELECT contact_wa_id AS id,saved_name,notify_name,verified_name,message_id,sent_at,direction='inbound' AS incoming,
+        CASE WHEN $11::text IS NOT NULL THEN
+          CASE $12::text WHEN 'customer' THEN direction='inbound' WHEN 'team' THEN direction='outbound' ELSE true END
+          AND strpos(lower(CASE WHEN $12='saved' THEN saved_name ELSE message_text END),lower($11))>0 END AS hit,
         (sent_at AT TIME ZONE 'Asia/Hong_Kong')::date AS day,CASE WHEN $9 THEN left(content,300) END AS body
       FROM (${archiveRows}) a WHERE source_id=$1 AND (SELECT ok FROM gate)
         AND contact_wa_id ~ '^[1-9][0-9]{5,14}$' AND sent_at<=now()
@@ -102,6 +107,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
       FROM base
     ), measured AS (
       SELECT id,max(saved_name) AS saved_name,max(notify_name) AS notify_name,max(verified_name) AS verified_name,
+        coalesce(bool_or(hit) FILTER(WHERE inside),false) AS mentioned,
         count(*) FILTER(WHERE inside)::int AS n,
         count(*) FILTER(WHERE day>=$4::date AND day<$2::date)::int AS prev,
         count(DISTINCT day) FILTER(WHERE inside)::int AS days,
@@ -114,6 +120,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
       FROM events GROUP BY id
     ), matched AS (
       SELECT * FROM measured WHERE (CASE WHEN $6='risk' THEN prev>n ELSE n>0 END)
+        AND ($11 IS NULL OR mentioned<>$13::boolean)
         AND ($10::bigint IS NULL OR incoming_id>$10) AND NOT EXISTS(SELECT 1 FROM unnest($5::text[]) f WHERE NOT CASE f
           WHEN 'all' THEN true WHEN 'inbound' THEN received>0 WHEN 'outbound' THEN n>received
           WHEN 'waiting' THEN waiting WHEN 'both' THEN received>0 AND n>received
@@ -144,6 +151,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
       samples:e.samples?.map(x=>({...x,body:safe(x.body).slice(0,160)}))};
   });
   const facts={source:"Synced team WhatsApp, Hong Kong dates",report,period,criteria,latest:row.latest,
+    ...(selection && {selection,matchScope:"Distinct direct chats. Literal case-insensitive match on synced message text only unless source is saved. Excludes AI notes. Counts below are restricted to the selected chats."}),
     ...(report==="list" && pageFacts(goal,row.total,people.length)),
     totalContacts:row.total,teamAndCustomer:row.both,waiting:row.waiting,messages:row.messages,
     ...(report==="volume" && {tiedAtTop:row.tied}),...(report==="trend" && {previousStart:previous,
@@ -191,7 +199,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     ...people.filter(person=>person.messages===people[0].messages).map(person=>person.ref),String(people[0].messages)]:
     goal.count?[String(row.total)]:report==="list"?[String(row.total),String(people.length),...people.map(p=>p.ref)]:[];
   let values:Values|undefined;
-  if(row.total>0 && !goal.offset && !goal.within?.length){
+  if(!selection && row.total>0 && !goal.offset && !goal.within?.length){
     const total=String(row.total);
     if(report==="count") values={total};
     if(report==="list" && people.length) values={total,shown:String(people.length),

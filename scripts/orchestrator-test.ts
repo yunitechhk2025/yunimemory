@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync,readdirSync} from "node:fs";
 process.env.DATABASE_URL="postgresql://127.0.0.1:1/test";
-const {decode,includesFacts,dates,bindFacts}=await import("../src/intelligence/model.ts");
+const {decode,includesFacts,dates,bindFacts,sameSelection}=await import("../src/intelligence/model.ts");
 
 test("a count draft must use a single authorized field and cannot ride along on writes or follow-ups",()=>{
   const draft=["符合条件的客户有 ",{field:"total"}," 位。"];
@@ -86,4 +86,19 @@ test("a new period preserves prior filters, but explicit list, all dates and fil
   assert.equal(list.report,"list");
   assert.equal(list.filter,"both");
   assert.equal(list.period,undefined);
+});
+
+test("a verifier cannot approve a topic against an unrestricted count or a different speaker or polarity",()=>{
+  const mention={term:"Cedar",source:"chat",absent:false};
+  assert.ok(sameSelection({...mention,term:"CEDAR"},mention));
+  assert.ok(sameSelection("standard",undefined));
+  for(const wrong of ["unsupported",undefined,"standard",{...mention,source:"customer"},{...mention,absent:true},{...mention,term:"Oak"}]){
+    assert.ok(!sameSelection(wrong,mention));
+    assert.ok(!sameSelection(mention,wrong));
+  }
+  const parse=(selection:unknown)=>decode({action:"customers",language:"english",report:"count",selection},
+    "How many chats mention Cedar?","2024-03-06");
+  for(const wrong of [null,"everyone",{...mention,term:""},{...mention,term:"Oak"},{...mention,source:"group"},
+    {...mention,absent:"false"},{...mention,extra:true}]) assert.equal(parse(wrong),undefined);
+  assert.deepEqual(parse(mention)?.selection,mention);
 });

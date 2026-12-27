@@ -17,7 +17,7 @@ export const archiveRows = config.linked ? `
   SELECT s.id AS source_id, c.phone_digits AS contact_wa_id, ${customerDisplayName} AS customer_name,
          c.saved_name,c.notify_name,c.verified_name,m.id AS message_id,
          CASE WHEN m.from_me THEN 'outbound' ELSE 'inbound' END AS direction,
-         m.raw_type AS type, ${linkedContent} AS content, m.sent_at
+         m.raw_type AS type, m.text_body AS message_text, ${linkedContent} AS content, m.sent_at
   FROM linked_messages m
   JOIN linked_chats c ON c.session_id=m.session_id AND c.jid=m.chat_jid
   JOIN linked_sessions s ON s.id=c.session_id
@@ -25,6 +25,6 @@ export const archiveRows = config.linked ? `
 ` : `
   SELECT cv.business_phone_number_id AS source_id, a.contact_wa_id, a.contact_name AS customer_name,
          NULL::text AS saved_name,a.contact_name AS notify_name,NULL::text AS verified_name,a.message_id,
-         a.direction, a.type, a.content, a.sent_at
+         a.direction, a.type, a.content AS message_text, a.content, a.sent_at
   FROM ai_messages a JOIN conversations cv ON cv.id=a.conversation_id WHERE cv.channel='human'
 `;

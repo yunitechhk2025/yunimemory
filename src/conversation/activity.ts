@@ -3,6 +3,7 @@ export type Period={start:string;end:string};
 export type Activity = {
   kind:"activity";
   afterMessage?:string;
+  selection?:import("../intelligence/model.ts").Mention;
   report?:import("../intelligence/model.ts").Report;
   filter:"all"|"inbound"|"outbound"|"waiting"|"new"|"both";
   period?:Period;

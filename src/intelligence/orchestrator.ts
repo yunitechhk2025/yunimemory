@@ -120,6 +120,7 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
   }
   if(action==="customers" || action==="contact" || action==="repeat") {
     if(!reader || !canRead) return response({customerSearchAllowed:false,preview:!owner});
+    if(p.unsupportedSelection) return response({unsupportedSelection:p.unsupportedSelection,currentRecordsRetrieved:false});
     const continuing=action==="repeat" || p.more || p.narrow || p.previous && !p.target;
     if(continuing && (!focus || action==="customers" && !("kind" in focus) ||
       action==="contact" && "kind" in focus || (p.more || p.narrow) && !("kind" in focus)))

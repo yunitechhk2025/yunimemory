@@ -117,5 +117,31 @@ await Promise.all(["What is River saved as and what is their WhatsApp profile na
     !!scope && "phone" in scope && scope.phone===phone && scope.requested==="names" &&
     ["River – VIP customer","River Profile","Willow Studio"].every(value=>text.includes(value)) &&
     !text.includes("320"))));
+await pool.query(`UPDATE linked_messages SET text_body=CASE WHEN from_me THEN 'Our Cedar offer' ELSE 'Review CEDAR' END
+  WHERE session_id=$1 AND ((chat_jid=$2 AND from_me) OR chat_jid=$3)`,
+  [numberASession,jid,"85290001100@s.whatsapp.net"]);
+const topicCount=(total:number,term:string,source:string,absent=false)=>(text:string,scope?:CustomerFocus)=>
+  !!scope && "kind" in scope && scope.report==="count" && scope.selection?.term.toLowerCase()===term.toLowerCase() &&
+  scope.selection.source===source && scope.selection.absent===absent && scope.total===total &&
+  text.toLowerCase().includes(term.toLowerCase()) && text.split(/[^0-9]+/u).includes(String(total)) && !/\b14\b/u.test(text);
+await Promise.all([
+  (async()=>{
+    const topic=await check("哪有多少个人在对话内容有谈及Cedar的","Two chats with Cedar",topicCount(2,"Cedar","chat"));
+    const negative=await check("没有谈及Cedar的有多少人","Twelve chats without Cedar",topicCount(12,"Cedar","chat",true),topic);
+    await check("And who are they?","Only chats without Cedar",(text,scope)=>
+      !!scope && "kind" in scope && scope.report==="list" && scope.selection?.absent===true && scope.total===12 &&
+      text.includes("Orchid 4") && !/Avery|River – VIP/.test(text),negative);
+  })(),
+  (async()=>{
+    await check("Which customers themselves mentioned Cedar?","Avery only, excludes team-only mention",(text,scope)=>
+      !!scope && "kind" in scope && scope.selection?.source==="customer" && scope.total===1 &&
+      text.includes("Avery") && !text.includes("River – VIP"));
+    await check("有多少人谈及蓝莓","No matching conversations",topicCount(0,"蓝莓","chat"));
+    await check("How many Cedar members?","No verified membership count",(text,scope)=>
+      !scope && !/\d/u.test(text) && /membership|member|roster/iu.test(text));
+    await check("List out name of all group chat","No group names from direct chats",(text,scope)=>
+      !scope && !/Avery|Orchid|River|\d/u.test(text) && /group/iu.test(text));
+  })()
+]);
 await mkdir("data/qa",{recursive:true});
 await writeFile("data/qa/customer-qa.model.json",JSON.stringify(results,null,2));

@@ -77,8 +77,8 @@ globalThis.fetch=async(url,init)=>{
     return Response.json({choices:[{message:{content:JSON.stringify(result)}}]});
   }
   if(stage==="writer." && input.question===slow){started.resolve();await hold.promise}
-  const output=mode!=="normal"?{valid:true}:stage==="planner."?{language:"simplified",action:"customers",report:"count"}:
-    stage==="writer."?{answer:[input.question,input.facts.customerSearchAllowed===false?"denied":"allowed",...(input.required??[])].join(" ")}:{valid:true};
+  const output=mode!=="normal"?{valid:true}:stage==="planner."?{language:"simplified",action:"customers",selection:"standard",report:"count"}:
+    stage==="writer."?{answer:[input.question,input.facts.customerSearchAllowed===false?"denied":"allowed",...(input.required??[])].join(" ")}:{valid:true,requested:"standard"};
   return Response.json({choices:[{message:{content:JSON.stringify(output)}}]});
 };
 const server=createApp(()=>{}).listen(0,"127.0.0.1");

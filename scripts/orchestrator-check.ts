@@ -70,7 +70,7 @@ globalThis.fetch=async(url,init)=>{
     if(task==="planner") {
       assert.doesNotMatch(JSON.stringify(input),/FORBIDDEN|HIDDEN_GROUP/);
       prior=input.previous;
-      output={language:"simplified",...current};
+      output={language:"simplified",selection:"standard",...current};
     } else if(task==="scope"){
       output={action:"customers",report:"importance",language:"simplified"};
     } else if(task==="writer"){
@@ -104,7 +104,7 @@ globalThis.fetch=async(url,init)=>{
         await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
       }
       if(input.purpose==="capability") assert.match(messages[0].content,/never a contact/);
-      output={valid:!wrong,issue:"wrong answer"};
+      output={valid:!wrong,requested:input.facts?.selection??"standard",issue:"wrong answer"};
       wrong=false;
     } else if(task==="sales"){
       const candidates=input.facts.people;
@@ -228,6 +228,63 @@ try{
     assert.notEqual(history.rows[0].content,body);
     return row.message_id;
   };
+  const topicQA:object[]=[];
+  const mention=(term:string,source="chat",absent=false)=>({term,source,absent});
+  const topicCase=async(question:string,selection:unknown,total:number,opts:{names?:string[];previous?:string;absent?:string[];changes?:object}={})=>{
+    current={action:"customers",report:opts.names?"list":"count",selection,previous:!!opts.previous,...opts.changes};
+    const result=await ask(question,opts.previous);
+    assert.equal(await voice(question),result.reply,question);
+    assert.equal(facts.totalContacts,total,question);
+    assert.equal(facts.selection?.term,typeof selection==="object"?(selection as {term:string}).term:"Orchid");
+    assert.ok(result.reply.split(/[^0-9]+/u).includes(String(total)));
+    for(const name of opts.names??[]) assert.ok(result.reply.includes(name),question+" missing "+name);
+    for(const name of opts.absent??[]) assert.ok(!result.reply.includes(name),question+" leaked "+name);
+    topicQA.push({question,expected:{total,names:opts.names,excluded:opts.absent},actual:result.reply});
+    return result.focus as string;
+  };
+  const seedTopic=async(name:string,body:string,out:boolean,day:string)=>{
+    await pool.query(`UPDATE linked_messages m SET text_body=$2 FROM linked_chats c
+      WHERE c.session_id=$1 AND c.jid=m.chat_jid AND m.session_id=c.session_id AND c.saved_name=$3
+        AND m.from_me=$4 AND (m.sent_at AT TIME ZONE 'Asia/Hong_Kong')::date=$5`,[numberASession,body,name,out,day]);
+  };
+  await seedTopic("Avery","oRcHiD order",false,"2024-02-29");
+  await seedTopic("Avery","x".repeat(400)+" Orchid A%_B",false,"2024-03-06");
+  await seedTopic("Drew","ORCHID",true,"2024-03-05");
+  await seedTopic("Jo","AzzB 藍莓",false,"2024-03-06");
+  await pool.query("UPDATE linked_messages SET visual_note='Orchid' WHERE session_id=$1 AND chat_jid=$2",
+    [numberASession,String(85290001998+people.indexOf("Jo"))+"@s.whatsapp.net"]);
+  await pool.query("UPDATE linked_chats SET saved_name='Lou Orchid' WHERE session_id=$1 AND saved_name='Lou'",[numberASession]);
+  await topicCase("哪些对话提及Orchid？",mention("Orchid"),2,{names:["Avery","Drew"],absent:["Jo","Lou"]});
+  const negative=await topicCase("没有谈及Orchid的有多少人",mention("Orchid","chat",true),7);
+  const namedPage=await topicCase("And who are they?", "previous",7,{previous:negative,names:["Jo","Alex"],absent:["Avery","Drew"],changes:{listSize:2}});
+  await topicCase("Next two", "previous",7,{previous:namedPage,names:["Lou","Jules"],absent:["Jo","Alex","Avery","Drew"],changes:{more:true,listSize:2}});
+  await topicCase("Which customers themselves mentioned Orchid?",mention("Orchid","customer"),1,{names:["Avery"],absent:["Drew"]});
+  await topicCase("Where did our staff say Orchid?",mention("Orchid","team"),1,{names:["Drew"],absent:["Avery"]});
+  await topicCase("邊個備註名有Orchid？",mention("Orchid","saved"),1,{names:["Lou"],absent:["Avery","Drew"]});
+  await topicCase("昨天有几人讨论Orchid？",mention("Orchid"),1,{changes:{period:"yesterday"}});
+  await topicCase("How many chats mention A%_B?",mention("A%_B"),1);
+  await topicCase("幾多個對話有藍莓？",mention("藍莓"),1);
+  await topicCase("How many conversations contain Wisteria?",mention("Wisteria"),0);
+  await pool.query("UPDATE linked_messages SET text_body='GroupOnly' WHERE session_id=$1 AND text_body='FORBIDDEN'",[numberASession]);
+  await topicCase("How many conversations contain GroupOnly?",mention("GroupOnly"),0);
+  await pool.query("UPDATE linked_messages SET text_body='FORBIDDEN' WHERE session_id=$1 AND text_body='GroupOnly'",[numberASession]);
+  for(const selection of ["membership","groups","unsupported"]){
+    current={action:"customers",report:"count",selection};
+    const question=selection==="membership"?"How many Orchid members?":selection==="groups"?"List all group chat names":"How many have a paid Orchid subscription?";
+    const {reply}=await both(question);
+    assert.equal(facts.unsupportedSelection,selection);
+    assert.equal(facts.totalContacts,undefined);
+    assert.doesNotMatch(reply,/Avery|Drew|HIDDEN_GROUP/);
+    topicQA.push({question,expected:{unsupportedSelection:selection},actual:reply});
+  }
+  current={action:"customers",report:"list",selection:mention("Orchid")};
+  const disabledReply=await voice("Who mentioned Orchid?",other);
+  assert.match(disabledReply!,/DENIED/);
+  assert.doesNotMatch(disabledReply!,/Avery|Drew|…|[0-9]/);
+  topicQA.push({question:"Who mentioned Orchid?",role:"disabled",expected:"DENIED",actual:disabledReply});
+  await writeFile("data/qa/customer-qa.topics.json",JSON.stringify(topicQA,null,2));
+  await pool.query("UPDATE linked_chats SET saved_name='Lou' WHERE session_id=$1 AND saved_name='Lou Orchid'",[numberASession]);
+  await pool.query("UPDATE linked_messages SET text_body='Sample task',visual_note=NULL WHERE session_id=$1 AND (text_body IN ('oRcHiD order','ORCHID','AzzB 藍莓') OR text_body LIKE '%Orchid A%')",[numberASession]);
   const nicknamePhone=String(85290001998+people.indexOf("Alex"));
   const updateNames=async(saved:string|null,profile:string|null,verified:string|null)=>
     pool.query("UPDATE linked_chats SET saved_name=$3,notify_name=$4,verified_name=$5 WHERE session_id=$1 AND phone_digits=$2",
