@@ -310,6 +310,7 @@ jobs:
                 if (defaults.rowCount !== 1) throw new Error("Unexpected boss search default or missing opt-out");
                 console.log("Number A permission controls verified. Boss search defaults to on and can be disabled.");
                 console.log("Number A history enabled: " + (config.agent.humanHistoryLimit > 0));
+                console.log("Maximum recent chat names per page: " + Math.min(30, config.agent.humanHistoryLimit));
                 const phone = await fetch(`http://127.0.0.1:${config.port}/admin/api/number-a/status`, {
                   headers: { Authorization: `Basic ${credentials}` },
                 });

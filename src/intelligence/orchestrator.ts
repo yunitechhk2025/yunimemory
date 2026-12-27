@@ -14,7 +14,7 @@ import { executivePrompt } from "../executive.ts";
 import { consoleReader,type CustomerAccess } from "../customer/access.ts";
 import type { CustomerFocus } from "../conversation/follow-up.ts";
 import { trace,planTurn,writeAnswer,bindFacts,decide,record,type Plan,type Authorize } from "./model.ts";
-import { groupEvidence,groupGoal,allowed,individual,type Evidence } from "./evidence.ts";
+import { explainList,groupEvidence,groupGoal,allowed,individual,type Evidence } from "./evidence.ts";
 import { checkOwner,personal,preferences,lastFocus,type Owner } from "./owner.ts";
 import { redactSensitive } from "../sensitive.ts";
 
@@ -83,7 +83,7 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
   const {owner}=channel;
   const authorize=owner ? checkOwner(owner) : async()=>Boolean(config.adminPassword);
   if(!await authorize()) throw new StageError("access","Unauthorized");
-  const focus=owner?lastFocus(owner):channel.focus;
+  const prior=owner?lastFocus(owner):channel.focus;
   const reader=owner ? owner.grant && config.archiveId ?
     {sender:owner.waId,runId:owner.id,phone:config.archiveId,grant:owner.grant}:undefined :
     config.linked && config.archiveId ? consoleReader:undefined;
@@ -104,6 +104,7 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
   if(turn) Object.assign(turn,{team,personalized:prefs.length>0});
   const guidance=organizationPrompt(team);
   if(guidance) prefs.push(guidance);
+  const focus=canRead?prior:undefined;
   const p=await planTurn(question,focus,{preview:!owner,customerAccess:canRead,preferences:rules,learnedStyles:saved,
     recent:history.slice(-4),pending:owner?.pending},authorize);
   const {action,language}=p;
@@ -111,6 +112,12 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
   const response=async(facts:unknown,verify=true,privateTurn=true):Promise<Response>=>({
     text:await writeAnswer({question,language,facts,purpose:action,preferences:prefs},authorize,verify),route:action,private:privateTurn
   });
+  if(action==="explain" && reader && focus && "kind" in focus && focus.report==="list" &&
+      focus.shown!==undefined && focus.total!==undefined){
+    const evidence=explainList(reader,{...focus,shown:focus.shown,total:focus.total});
+    const text=await renderEvidence(question,language,evidence,authorize,prefs);
+    return {text,evidence,private:true,route:action};
+  }
   if(action==="customers" || action==="contact" || action==="repeat") {
     if(!reader || !canRead) return response({customerSearchAllowed:false,preview:!owner});
     const continuing=action==="repeat" || p.more || p.narrow || p.previous && !p.target;

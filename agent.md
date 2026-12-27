@@ -8,6 +8,12 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 
 ## Current agent structure
 
+**27 December 2026 · Recent chat lists**
+
+The shared planner separates the number of names requested from the date range. A fresh list defaults to eight contacts. An explicit quantity is bounded by 30 and the configured history limit. Results show distinct contacts in descending order of latest activity, with the total and the number displayed. The next page advances by the actual number shown. A new message can change the ordering between requests.
+
+A follow-up about the last page uses the prior authorized counts, date range and direction even if new messages have arrived. The planner receives no previous counts. The writer and verifier get the scoped counts after a fresh authorization check. The existing single-use admin focus or sender-bound WhatsApp focus expires after 15 minutes or a restart. Run `npm run check` for the fictional admin and boss cases in `data/qa/customer-qa.list-sizes.json` and `npm run test:model:release` for the English and Chinese multi-turn evaluation.
+
 **25 December 2026 · Hybrid execution by default**
 
 A single planner handles intent. Direct answers, customer queries, office tools, personal rules and read-only previews keep their native paths. The [LangGraph workflows](src/intelligence/workflow.ts) handle report proposals, confirmations, cancellations and claimed report execution. Each invocation has isolated control state. Business records, generated messages, owner identifiers and grant values stay outside graph state. No second provider or model router is required.

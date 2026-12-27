@@ -12,6 +12,8 @@ export type Activity = {
   invalid?:boolean;
   offset?:number;
   pageSize?:number;
+  listSize?:number;
+  shown?:number;
   waiting?:number;
   both?:number;
   total?:number;

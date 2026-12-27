@@ -1,4 +1,5 @@
 import {handlerBenchmark} from "./intelligence/handlers.ts";
+import {decode} from "../src/intelligence/model.ts";
 import {writeFile} from "node:fs/promises";
 import assert from "node:assert/strict";
 import {mock} from "node:test";
@@ -87,7 +88,7 @@ globalThis.fetch=async(url,init)=>{
       const prefix=wrong?"WRONG":"MODEL";
       const people=(facts.people??[]).map((person:{ref:string})=>person.ref).join("、");
       const sample=facts.report==="count" ? "在这段时间的 WhatsApp 记录里，共有 "+facts.totalContacts+" 位符合条件的客户。" :
-        facts.report==="list" ? "共 "+facts.totalContacts+" 位客户。"+(people?"本页包括 "+people+"。":"") :
+        facts.report==="list" ? "共 "+facts.totalContacts+" 位客户，本页 "+facts.shown+" 位。"+(people?"本页包括 "+people+"。":"") :
         facts.report==="volume" && facts.people.length ? "volume · 消息最多的是 "+facts.people[0].ref+" "+facts.people[0].messages+" 条。"+input.required.slice(1,-1).join("、") :
         facts.report==="importance" ? "importance · "+people+" 已查看 "+facts.coverage.reviewed+" 位，共 "+facts.coverage.total+" 位客户。请先核对未回复的请求，消息量不能直接说明客户价值。" :
         facts.report==="risk" ? "risk · 有 "+facts.totalContacts+" 位客户的消息量较上期下降。" :
@@ -227,6 +228,66 @@ try{
     assert.notEqual(history.rows[0].content,body);
     return row.message_id;
   };
+  const plan={action:"customers",language:"english",report:"list"};
+  for(const listSize of [0,-1,1.2,"5",null,1e30]){
+    assert.equal(decode({...plan,listSize},"List chats","2024-03-06"),undefined);
+  }
+  for(const report of ["volume","count","importance"])
+    assert.equal(decode({...plan,report,listSize:5},"List chats","2024-03-06"),undefined);
+  const extra=Array.from({length:23},(_,i)=>({name:"Orchid "+(i+1),phone:String(85290002300+i)}));
+  for(const [i,item] of extra.entries())
+    await add(item.name,item.phone,[["","2024-03-06 17:"+String(i).padStart(2,"0"),false]],"Sample");
+  const ordered=[...extra.map(x=>x.name).reverse(),"Jo","Alex","Lou","Jules","Avery","Drew","Robin","Sage","Chris"];
+  const listResults=[];
+  for(const [question,size,shown] of [
+    ["List the last 12 chat names",12,12],["列出最近三個聊天對象",3,3],
+    ["Show forty recent contacts",40,30],["List recent chats",undefined,8]
+  ] as const){
+    current={...plan,listSize:size};
+    const first=await both(question);
+    assert.deepEqual([facts.totalContacts,facts.shown,facts.more],[32,shown,true]);
+    const actual=Array.from(String(first.reply).matchAll(/(Orchid [0-9]+|[A-Za-z]+) …[0-9]{4}/gu),m=>m[1]);
+    assert.deepEqual(actual,ordered.slice(0,shown));
+    listResults.push({question,expected:ordered.slice(0,shown),actual,total:32});
+  }
+  assert.match(await voice("List recent chats",other)??"",/DENIED/);
+  await writeFile("data/qa/customer-qa.list-sizes.json",JSON.stringify(listResults,null,2));
+  const jids=extra.map(x=>x.phone+"@s.whatsapp.net");
+  await pool.query("DELETE FROM linked_messages WHERE session_id=$1 AND chat_jid=ANY($2)",[numberASession,jids]);
+  await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid=ANY($2)",[numberASession,jids]);
+  current={...plan,listSize:3};
+  const firstPage=await both("List the latest three contacts");
+  assert.deepEqual([facts.totalContacts,facts.shown,facts.more],[9,3,true]);
+  await add("New Arrival","85290002255",[["","2024-03-06 19:00",false]],"PRIVATE_CANARY");
+  current={action:"explain"};
+  const explanation=await ask("Why only three?",firstPage.focus);
+  assert.deepEqual(prior,{group:"all",report:"list"});
+  assert.equal(await voice("Why only three?"),explanation.reply);
+  assert.deepEqual(prior,{group:"all",report:"list"});
+  assert.deepEqual([facts.previousPage,facts.shown,facts.totalContacts,facts.people],[true,3,9,undefined]);
+  assert.doesNotMatch(explanation.reply,/Arrival|Avery|Jo|PRIVATE_CANARY/);
+  await ask("Why only three?",firstPage.focus);
+  assert.equal(facts.totalContacts,undefined);
+  await voice("Why only three?",other);
+  assert.equal(facts.totalContacts,undefined);
+  await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+  await voice("Why only three?");
+  assert.equal(facts.totalContacts,undefined);
+  await pool.query("DELETE FROM linked_messages WHERE session_id=$1 AND chat_jid=$2",[numberASession,"85290002255@s.whatsapp.net"]);
+  await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid=$2",[numberASession,"85290002255@s.whatsapp.net"]);
+  const priorLimit=config.agent.humanHistoryLimit;
+  config.agent.humanHistoryLimit=5;
+  current={...plan,listSize:12};
+  const capped=await both("Last twelve contacts");
+  assert.deepEqual([facts.shown,facts.totalContacts,facts.more],[5,9,true]);
+  current={action:"customers",more:true};
+  const remainder=await ask("Next",capped.focus);
+  assert.equal(await voice("Next"),remainder.reply);
+  assert.deepEqual([facts.offset,facts.shown,facts.more],[5,4,false]);
+  const exhausted=await ask("Next",remainder.focus);
+  assert.equal(await voice("Next"),exhausted.reply);
+  assert.deepEqual([facts.offset,facts.shown,facts.more],[9,0,false]);
+  config.agent.humanHistoryLimit=priorLimit;
   const list=await verifyPath("帮我总结我的客户都有哪些。",{report:"list",draft:listParts},true,/共 9 位客户，先列出 8 位/);
   assert.equal((await fetch(thread(boss))).status,401);
   assert.equal((await fetch(thread(boss),{headers:{Authorization:"Basic "+Buffer.from("admin:wrong").toString("base64")}})).status,401);

@@ -31,13 +31,14 @@ export function groupGoal(p:Plan,prior?:CustomerFocus):Activity {
   if(p.action==="repeat" && old && !p.when && !p.period) return {...old,language:p.language};
   const reuse=old && (p.previous||p.more||p.narrow||p.action==="repeat");
   const report=p.more && old?.report ? old.report:p.report;
+  const listSize=report==="list" ? p.listSize??(reuse && old.report==="list"?old.listSize:undefined):undefined;
   const filter=p.more && old ? old.filter:p.filter;
   const today=hongKongNow().date;
   const period=p.when==="all" ? undefined : p.period ?? (reuse ? old.period:
     (["list","count","followup"].includes(report)?undefined:{start:addDays(today,-29),end:today}));
   const within=old && p.narrow ? Array.from(new Set([...(old.within??[]),old.filter])) : reuse?old.within:undefined;
   return {kind:"activity",report,filter,period,language:p.language,chinese:p.language!=="english",count:report==="count",
-    offset:p.more && old ? (old.offset??0)+(old.pageSize??8):0,within};
+    listSize,offset:p.more && old ? (old.offset??0)+(old.shown??old.pageSize??8):0,within};
 }
 
 type Entry={id:string;name:string;n:number;days:number;received:number;prev:number;waiting:boolean;last:string;
@@ -51,6 +52,18 @@ const specialists:Partial<Record<Report,string>>={
   needs:"Identify recurring client needs and product requests with examples.",
   followup:"Rank unresolved inbound requests by urgency, age and impact.",
 };
+function pageFacts(goal:Activity,total:number,shown:number){
+  const offset=goal.offset??0;
+  return {shown,offset,requested:goal.listSize,more:offset+shown<total,order:"latest activity first"};
+}
+
+export function explainList(scope:CustomerAccess,goal:Activity & {total:number;shown:number}):Evidence{
+  return {scope:goal,authorize:allowed(scope),names:new Map(),required:[String(goal.total),String(goal.shown)],
+    facts:{source:"Synced team WhatsApp, Hong Kong dates",report:"list",previousPage:true,
+      period:goal.period??"all synced dates",criteria:[...goal.within??[],goal.filter],
+      totalContacts:goal.total,...pageFacts(goal,goal.total,goal.shown)}};
+}
+
 export async function groupEvidence(scope:Scope,goal:Activity,question:string):Promise<Evidence> {
   const report=goal.report??"list", period=goal.period;
   const authorize=allowed(scope);
@@ -59,7 +72,8 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
   const previous=start && end ? addDays(start,-1-Math.round((Date.parse(end)-Date.parse(start))/86400000)):undefined;
   const expert=specialists[report];
   const priority=report==="importance";
-  const limit=Math.min(config.agent.humanHistoryLimit,priority?64:expert?8:report==="volume" || report==="risk"?3:8);
+  const limit=Math.min(config.agent.humanHistoryLimit,report==="list"?Math.min(goal.listSize??8,30):
+    priority?64:expert?8:report==="volume" || report==="risk"?3:8);
   const criteria:Filter[]=[...goal.within??[],goal.filter];
   if(report==="followup") criteria.push("waiting");
   const args:unknown[]=[config.archiveId,start,end,previous,criteria,report,goal.count?0:limit,goal.offset??0,!!expert,goal.afterMessage];
@@ -120,6 +134,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
       samples:e.samples?.map(x=>({...x,body:safe(x.body).slice(0,160)}))};
   });
   const facts={source:"Synced team WhatsApp, Hong Kong dates",report,period,criteria,latest:row.latest,
+    ...(report==="list" && pageFacts(goal,row.total,people.length)),
     totalContacts:row.total,teamAndCustomer:row.both,waiting:row.waiting,messages:row.messages,
     ...(report==="volume" && {tiedAtTop:row.tied}),...(report==="trend" && {previousStart:previous,
     previousContacts:row.previous_contacts,previousMessages:row.previous_messages}),offset:goal.offset,
@@ -164,7 +179,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     {question,facts},authorize,v=>record(v)&&typeof v.analysis==="string"&&v.analysis.length<1800?v.analysis:undefined):undefined;
   const required=report==="volume" && people.length?[
     ...people.filter(person=>person.messages===people[0].messages).map(person=>person.ref),String(people[0].messages)]:
-    goal.count?[String(row.total)]:report==="list"?people.map((p:{ref:string})=>p.ref):[];
+    goal.count?[String(row.total)]:report==="list"?[String(row.total),String(people.length),...people.map(p=>p.ref)]:[];
   let values:Values|undefined;
   if(row.total>0 && !goal.offset && !goal.within?.length){
     const total=String(row.total);
@@ -173,7 +188,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
       people:people.map(person=>person.ref).join(goal.language==="english"?", ":"、")};
     if(report==="volume" && people.length && row.tied===1) values={leader:people[0].ref,messages:String(people[0].messages)};
   }
-  return {facts:{...facts,review},names,values,required,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit}};
+  return {facts:{...facts,review},names,values,required,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit,...(report==="list" && {shown:people.length})}};
 }
 
 export async function individual(scope:CustomerAccess,plan:Plan,text:string,focus?:CustomerFocus):Promise<Evidence>{

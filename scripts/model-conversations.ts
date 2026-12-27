@@ -92,5 +92,23 @@ await Promise.all(["what about river","River 最近怎么样？"].map((question,
   check(question,"River Lau • 320 seats after correction • "+(i?"Chinese":"English"),(text,scope)=>
     !!scope && "phone" in scope && scope.phone===phone && text.includes("River Lau") &&
     /\b320\b/u.test(text) && (i ? /[\u4e00-\u9fff]/u : /seat|training|quote/iu).test(text))));
+for(let i=1;i<=4;i++){
+  const phone=String(85290001200+i),jid=phone+"@s.whatsapp.net";
+  await pool.query("INSERT INTO linked_chats(session_id,jid,phone_digits,saved_name,is_group) VALUES ($1,$2,$3,$4,false)",
+    [numberASession,jid,phone,"Orchid "+i]);
+  await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
+    VALUES($1,$2,$3,'text',$4,'Checking stock',false)`,[numberASession,jid,randomUUID(),yesterday+" 19:0"+i+"+08"]);
+}
+const order=["Orchid 4","Orchid 3","Orchid 2","Orchid 1","Avery","Max","June","Ira","Juneau","Ellis","Sam","River Lau"];
+const recent=await check("List the last 12 chat names","12 most recent of 14",(text,scope)=>
+  !!scope && "kind" in scope && scope.total===14 && scope.shown===12 && !scope.period &&
+  text.match(/…[0-9]{4}/gu)?.length===12 && !/Robin|Chris/.test(text) && order.every((name,i)=>text.indexOf(name+" …")>(i?text.indexOf(order[i-1]+" …"):-1)));
+const explained=await check("为什么只列了十二个？我跟更多人聊过。","Previous page and total",(text,scope)=>
+  !!scope && "kind" in scope && scope.shown===12 && scope.total===14 && /12/.test(text) && /14/.test(text) && !text.includes("…"),recent);
+await check("Show me the next two","Remaining two",(text,scope)=>
+  !!scope && "kind" in scope && scope.offset===12 && scope.shown===2 && text.includes("Robin") && text.includes("Chris"),explained);
+await check("列出最近三個聊天對象","Three most recent in Chinese",(text,scope)=>
+  !!scope && "kind" in scope && scope.shown===3 && scope.total===14 && !scope.period &&
+  text.match(/…[0-9]{4}/gu)?.length===3 && ["Orchid 4","Orchid 3","Orchid 2"].every(s=>text.includes(s)));
 await mkdir("data/qa",{recursive:true});
 await writeFile("data/qa/customer-qa.model.json",JSON.stringify(results,null,2));
