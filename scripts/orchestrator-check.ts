@@ -228,6 +228,49 @@ try{
     assert.notEqual(history.rows[0].content,body);
     return row.message_id;
   };
+  const nicknamePhone=String(85290001998+people.indexOf("Alex"));
+  const updateNames=async(saved:string|null,profile:string|null,verified:string|null)=>
+    pool.query("UPDATE linked_chats SET saved_name=$3,notify_name=$4,verified_name=$5 WHERE session_id=$1 AND phone_digits=$2",
+      [numberASession,nicknamePhone,saved,profile,verified]);
+  const namesQA:object[]=[];
+  const nameCase=async(question:string,expected:string[],absent:string[],focus?:string)=>{
+    const result=focus?await ask(question,focus):await ask(question);
+    assert.equal(await voice(question),result.reply);
+    for(const name of expected) assert.ok(result.reply.includes(name),question+" missing "+name+" in "+result.reply);
+    for(const name of absent) assert.ok(!result.reply.includes(name),question);
+    assert.doesNotMatch(JSON.stringify(facts),/VIP customer|Alex Profile|Green Studio|Renamed label|4111 1111/);
+    namesQA.push({question,expected,absent,actual:result.reply});
+    return result.focus;
+  };
+  await updateNames("Alex – VIP customer","Alex Profile","Green Studio");
+  current={action:"customers",report:"list"};
+  await nameCase("List recent chats with saved and profile names",["Alex – VIP customer","Alex Profile","Green Studio"],[nicknamePhone]);
+  current={action:"contact",topic:"names",target:"Alex"};
+  const nameFocus=await nameCase("Alex 的備註名和 WhatsApp 顯示名稱是甚麼？",["Alex – VIP customer","Alex Profile","Green Studio"],["Sample task"]);
+  assert.deepEqual([facts.savedName,facts.profileName,facts.verifiedBusinessName],["{C1}","{C2}","{C3}"]);
+  await updateNames("Renamed label","Alex Profile",null);
+  current={action:"contact",topic:"names",previous:true};
+  await nameCase("What have we saved them as?",["Renamed label","Alex Profile"],["VIP customer","Green Studio"],nameFocus);
+  current={action:"contact",topic:"names",target:"+"+nicknamePhone};
+  await updateNames(null,"Alex Profile",null);
+  await nameCase("What is +"+nicknamePhone+" saved as?",["Alex Profile"],["Renamed label","Green Studio"]);
+  assert.equal(facts.savedName,null);
+  await updateNames("Alex 4111 1111 1111 1111",null,null);
+  await nameCase("What names are synced for +"+nicknamePhone+"?",["Alex [CARD REMOVED]"],["4111","Alex Profile"]);
+  assert.equal(facts.profileName,null);
+  assert.match(await voice("What name is saved for +"+nicknamePhone+"?",other)??"",/DENIED/);
+  await updateNames("Alex – VIP customer","Alex Profile","Green Studio");
+  current={action:"contact",topic:"names",target:"Alex Profile"};
+  await nameCase("What is Alex Profile saved as?",["CLARIFY"],["VIP customer","Green Studio"]);
+  await pool.query("UPDATE linked_chats SET notify_name='Alex' WHERE session_id=$1 AND saved_name='Jo'",[numberASession]);
+  current={action:"contact",topic:"names",target:"Alex"};
+  await nameCase("What is Alex saved as?",["CLARIFY"],["VIP customer","Alex Profile","Green Studio"]);
+  await pool.query("UPDATE linked_chats SET notify_name=NULL WHERE session_id=$1 AND saved_name='Jo'",[numberASession]);
+  current={action:"contact",topic:"names",target:"+85290001000"};
+  await nameCase("Show names for +85290001000",[],["HIDDEN_GROUP","FORBIDDEN"]);
+  assert.equal(facts.namesAvailable,false);
+  await updateNames("Alex",null,null);
+  await writeFile("data/qa/customer-qa.contact-names.json",JSON.stringify(namesQA,null,2));
   const plan={action:"customers",language:"english",report:"list"};
   for(const listSize of [0,-1,1.2,"5",null,1e30]){
     assert.equal(decode({...plan,listSize},"List chats","2024-03-06"),undefined);

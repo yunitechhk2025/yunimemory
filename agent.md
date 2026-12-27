@@ -8,6 +8,16 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 
 ## Current agent structure
 
+**27 December 2026 · Synced WhatsApp names**
+
+Authorized customer lists show the synced contact label first, then distinct profile and verified business names in parentheses, followed by the last four phone digits. If a label is missing, the list uses the available names. List labels are shortened. Ask “What name is Alex saved under and what is their WhatsApp profile name?” for a field-by-field lookup. The separate profile and saved name columns remain available to the admin customer directory.
+
+The shared planner uses the `names` topic. The server reads current fields from an eligible direct chat after checking archive access, including on follow-ups. A profile name alone cannot select a customer. Use a unique saved name, a unique first word of at least two letters, a full international number with + or an authorized previous subject. The writer and verifier receive references for the name fields. The server substitutes screened labels after verification and another authorization check. Sent answers remain subject to the existing admin reply history policy.
+
+The linked account supplies these labels. They cannot establish who saved a name, a legal identity, or what a separate personal phone contains. The sync may omit a field or supply a display name in the contact field. Separate WhatsApp Business notes and phone address book notes are outside this lookup.
+
+On 27 December the original implementation returned only a verified business name for a three-name fixture. The revised admin and simulated WhatsApp cases in `data/qa/customer-qa.contact-names.json` cover distinct names, rename during a follow-up, missing fields, redaction, ambiguous and profile-only matches and group exclusion. The handler test also checks a disabled boss. The Gemini conversation suite checks English and Cantonese using fictional records.
+
 **27 December 2026 · Recent chat lists**
 
 The shared planner separates the number of names requested from the date range. A fresh list defaults to eight contacts. An explicit quantity is bounded by 30 and the configured history limit. Results show distinct contacts in descending order of latest activity, with the total and the number displayed. The next page advances by the actual number shown. A new message can change the ordering between requests.

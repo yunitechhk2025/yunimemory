@@ -41,7 +41,16 @@ export function groupGoal(p:Plan,prior?:CustomerFocus):Activity {
     listSize,offset:p.more && old ? (old.offset??0)+(old.shown??old.pageSize??8):0,within};
 }
 
-type Entry={id:string;name:string;n:number;days:number;received:number;prev:number;waiting:boolean;last:string;
+type ContactNames={saved_name:string|null;notify_name:string|null;verified_name:string|null};
+function displayNames(row:ContactNames,phone:string) {
+  const values=[row.saved_name,row.notify_name,row.verified_name].map(v=>safe(v??"").trim()).filter(Boolean);
+  const [first,...others]=new Set(values);
+  if(!others.length) return label(first??"",phone);
+  const compact=(v:string)=>v.length>30?v.slice(0,29)+"…":v;
+  return compact(first)+" ("+others.map(compact).join(" · ")+") …"+phone.slice(-4);
+}
+
+type Entry=ContactNames & {id:string;n:number;days:number;received:number;prev:number;waiting:boolean;last:string;
   reply_minutes:number|null; samples?:{speaker:string;day:string;body:string}[]};
 
 const specialists:Partial<Record<Report,string>>={
@@ -83,7 +92,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
   const {rows:[row]}=await pool.query(`
     WITH gate AS (SELECT ${permission(scope,args)} AS ok),
     base AS (
-      SELECT contact_wa_id AS id,customer_name AS name,message_id,sent_at,direction='inbound' AS incoming,
+      SELECT contact_wa_id AS id,saved_name,notify_name,verified_name,message_id,sent_at,direction='inbound' AS incoming,
         (sent_at AT TIME ZONE 'Asia/Hong_Kong')::date AS day,CASE WHEN $9 THEN left(content,300) END AS body
       FROM (${archiveRows}) a WHERE source_id=$1 AND (SELECT ok FROM gate)
         AND contact_wa_id ~ '^[1-9][0-9]{5,14}$' AND sent_at<=now()
@@ -92,7 +101,8 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
         ${nextReply} AS following
       FROM base
     ), measured AS (
-      SELECT id,max(name) AS name,count(*) FILTER(WHERE inside)::int AS n,
+      SELECT id,max(saved_name) AS saved_name,max(notify_name) AS notify_name,max(verified_name) AS verified_name,
+        count(*) FILTER(WHERE inside)::int AS n,
         count(*) FILTER(WHERE day>=$4::date AND day<$2::date)::int AS prev,
         count(DISTINCT day) FILTER(WHERE inside)::int AS days,
         count(*) FILTER(WHERE inside AND incoming)::int AS received,
@@ -128,7 +138,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
   const names=new Map<string,string>();
   const people=((row.people??[]) as Entry[]).map((e,i)=>{
     const ref="{C"+(i+1)+"}";
-    names.set(ref,label(e.name,e.id));
+    names.set(ref,displayNames(e,e.id));
     return {ref,messages:e.n,activeDays:e.days,last:e.last,incoming:e.received,waiting:e.waiting,
       previousMessages:e.prev,...(report==="response" && {meanMinutesToNextStaffMessage:e.reply_minutes}),
       samples:e.samples?.map(x=>({...x,body:safe(x.body).slice(0,160)}))};
@@ -198,8 +208,26 @@ export async function individual(scope:CustomerAccess,plan:Plan,text:string,focu
   const names=new Map<string,string>();
   if(!person) return {facts:{unresolvedIndividual:true,ambiguous:person===null,askForOneIdentifier:true},
     names,required:[],authorize,scope:{pending:"overview",requested:plan.topic,range:plan.period,whatsAppOnly:plan.whatsappOnly,chinese:plan.language!=="english"}};
-  names.set("{C1}",label(person.label,person.phone));
   const topic=plan.topic;
+  if(topic==="names"){
+    const params:unknown[]=[config.archiveId,person.phone];
+    const {rows:[row]}=await pool.query<ContactNames>(`SELECT saved_name,notify_name,verified_name
+      FROM (${archiveRows}) src WHERE source_id=$1 AND contact_wa_id=$2 AND sent_at<=now()
+      AND ${permission(scope,params)} ORDER BY sent_at DESC,message_id DESC LIMIT 1`,params);
+    const ref=(key:string,value?:string|null)=>{
+      const name=safe(value??"").trim();
+      if(!name) return null;
+      names.set(key,name);
+      return key;
+    };
+    const facts={topic,source:"Synced team WhatsApp contact",namesAvailable:false,
+      savedName:ref("{C1}",row?.saved_name),profileName:ref("{C2}",row?.notify_name),
+      verifiedBusinessName:ref("{C3}",row?.verified_name)};
+    facts.namesAvailable=names.size>0;
+    return {facts,names,required:[...names.keys()],authorize,
+      scope:{phone:person.phone,label:"",requested:topic,whatsAppOnly:plan.whatsappOnly}};
+  }
+  names.set("{C1}",label(person.label,person.phone));
   if(["messages","latest","chat"].includes(topic) || (plan.period && !["status","documents"].includes(topic))) {
     const params:unknown[]=[config.archiveId,person.phone,plan.period?.start,plan.period?.end,topic==="messages"||topic==="latest",Math.min(config.agent.humanHistoryLimit,topic==="latest"?1:8)];
     const {rows}=await pool.query(`SELECT direction AS speaker,to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS hkt,left(content,500) AS body
