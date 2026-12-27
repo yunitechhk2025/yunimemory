@@ -30,7 +30,7 @@ const deliveries:{to:string;body:string}[]=[];
 let current:Record<string,unknown>={};
 let facts:any,fail=false,revoke=false,wrong=false,approved=true;
 let wrote=0,reviewed=0;
-let fault="";
+let fault="",discussionFault="";
 const limits:number[]=[];
 let prior:any,plannerInput:any,writerInput:any;
 let cancelSales=false,unknownCandidate=false,revokeReview=false;
@@ -100,6 +100,14 @@ globalThis.fetch=async(url,init)=>{
       output=sample?{answer:prefix+" "+sample}:{answer:[prefix,input.language,input.purpose,...(input.required??[]),facts.report,facts.totalContacts,
         facts.contact,facts.outcome,facts.unresolvedIndividual?"CLARIFY":"",facts.customerSearchAllowed===false?"DENIED":"",
         facts.rules?.map((r:{rule:string})=>r.rule).join(" "),facts.changed,facts.askToConfirm].filter(x=>x!==undefined).join(" ")};
+      if(facts.report==="discussion"){
+        const refs=facts.people.map((p:any)=>p.ref);
+        if(discussionFault==="order") refs.reverse();
+        if(discussionFault==="duplicate") refs.push(refs[0]);
+        if(discussionFault==="unlisted") refs.push("{C99}");
+        if(discussionFault!=="coverage") discussionFault="";
+        output={answer:"MODEL "+refs.map((r:string,i:number)=>r+". "+(facts.people[i]?.messages[0]?.body??"未查到")).join("\n")};
+      }
     } else if(task==="verifier"){
       reviewed++;
       if(revokeReview){
@@ -108,6 +116,14 @@ globalThis.fetch=async(url,init)=>{
       }
       if(input.purpose==="capability") assert.match(messages[0].content,/never a contact/);
       output={valid:!wrong,requested:input.facts?.selection??"standard",issue:"wrong answer"};
+      if(input.checkDiscussion){
+        Object.assign(output,{needsDiscussion:discussionFault==="reroute"});
+        discussionFault="";
+      }
+      if(input.facts.report==="discussion"){
+        Object.assign(output,{covered:discussionFault==="coverage"?["{C1}"]:input.facts.people.map((p:any)=>p.ref)});
+        discussionFault="";
+      }
       wrong=false;
     } else if(task==="sales"){
       const candidates=input.facts.people;
@@ -330,6 +346,100 @@ try{
       }
     }
     await writeFile("data/qa/customer-qa.turn-integration.json",JSON.stringify(historyChecks,null,2));
+  }
+  {
+    const rows:object[]=[];
+    const phones=["85290005101","85290005102","85290005103"];
+    const jids=phones.map(id=>id+"@s.whatsapp.net");
+    const list={action:"customers",report:"list",listSize:2,selection:{term:"Milo",source:"saved",absent:false}};
+    const discuss={action:"discuss",selection:"previous"};
+    const create=async()=>{
+      await add("Milo Lam",phones[0],[["","2024-03-06 16:10",true]],"培训报价三千元");
+      await add("Milo Chan",phones[1],[["","2024-03-06 14:20",false]],"周五能交货吗");
+      await add("Milo Other",phones[2],[["","2024-03-05 09:00",false]],"OUTSIDE_SELECTION");
+      await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
+        VALUES($1,$2,gen_random_uuid()::text,'text','2024-03-05 23:59+08',$3,false)`,
+        [numberASession,jids[0],"培训多少钱\nlogin@example.test Example1234!"]);
+    };
+    const cleanup=async()=>{
+      await pool.query("DELETE FROM linked_messages WHERE session_id=$1 AND chat_jid=ANY($2)",[numberASession,jids]);
+      await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid=ANY($2)",[numberASession,jids]);
+    };
+    const expected=[["team","培训报价三千元"],["customer","周五能交货吗"]];
+    for(const path of ["admin","boss"]){
+      await create();
+      let token:string|undefined;
+      const send=async(question:string,plan:Record<string,unknown>)=>{
+        current=plan;
+        const result=path==="boss"?{reply:await voice(question),focus:undefined}:await ask(question,token);
+        assert.ok(result.reply);
+        token=result.focus;
+        return result.reply;
+      };
+      const first="列出备注名包括 Milo 的最近两位客户";
+      assert.match(await send(first,list),/Milo Lam .*Milo Chan /s);
+      const initial=token;
+      await pool.query("UPDATE linked_messages SET sent_at='2024-03-06 18:00+08' WHERE chat_jid=$1",[jids[2]]);
+      const check=async(question:string,plan:Record<string,unknown>,want:string[][])=>{
+        const reply=await send(question,plan);
+        assert.equal(facts.report,"discussion",question);
+        const actual=facts.people.map((p:any)=>[p.messages[0]?.speaker??"",p.messages[0]?.body??""]);
+        assert.deepEqual(actual,want,question);
+        assert.deepEqual(facts.people.map((p:any)=>p.ref),["{C1}","{C2}"]);
+        assert.doesNotMatch(JSON.stringify(facts),/Milo|OUTSIDE_SELECTION|Example1234|8529000|HIDDEN_GROUP|FORBIDDEN/);
+        assert.doesNotMatch(reply,/Milo|…|\{C/u);
+        rows.push({path,first,question,expected:want,actual,reply});
+      };
+      discussionFault="reroute";
+      await check("最後溝通分別聊什麼？",{action:"customers",previous:true,selection:"previous",report:"list"},expected);
+      assert.equal(discussionFault,"");
+      assert.equal(facts.people[0].messages[1].hkt,"2024-03-05 23:59");
+      await check("我問分別聊什麼？不用又列一次兩人的名字。",{action:"repeat"},expected);
+      assert.ok(writerInput.question.includes("最後溝通分別聊什麼"));
+      for(const [question,failure] of [
+        ["Which is more likely to close?","order"],["他们分别有什么需求？","duplicate"],
+        ["邊個仲未覆？","unlisted"],["比较两人的报价。","coverage"],["只说重点，不要重复名字。",""]
+      ]){
+        discussionFault=failure;
+        const n=wrote;
+        await check(question,discuss,expected);
+        assert.equal(wrote-n,failure?2:1);
+      }
+      await check("昨天呢？",{action:"customers",periodOnly:true,period:"yesterday"},[["customer","培训多少钱\n[LOGIN DETAILS HIDDEN]"],["",""]]);
+      await check("那今天呢？",{action:"repeat",periodOnly:true,period:"today"},expected);
+      assert.ok(writerInput.question.includes("只说重点"));
+      assert.equal(facts.people[0].messages.length,1);
+      await pool.query("UPDATE linked_chats SET is_group=true WHERE jid=$1",[jids[0]]);
+      await check("全部时间呢？",{...discuss,period:"all"},[["",""],expected[1]]);
+      assert.equal(facts.people[0].available,false);
+      if(path==="admin"){
+        current=discuss;
+        await ask("分别聊什么",initial);
+        assert.equal(facts.people,undefined);
+      }else{
+        current=discuss;
+        assert.match(await voice("分别聊什么",other)??"",/DENIED/);
+        assert.deepEqual(plannerInput.resumableTasks,[]);
+        revokeReview=true;
+        assert.equal(await voice("分别聊什么"),null);
+        await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+        await voice("再查这两位");
+        assert.equal(facts.people,undefined);
+        assert.deepEqual(plannerInput.resumableTasks,[]);
+      }
+      await cleanup();
+      const page=await send("列出九位客户",{action:"customers",report:"list",listSize:9});
+      assert.ok(page.includes("Jo"));
+      await send("他们分别聊了什么？",discuss);
+      assert.equal(facts.remaining,1);
+      assert.equal(facts.people.length,8);
+      await send("继续",{...discuss,more:true});
+      assert.equal(facts.remaining,0);
+      assert.deepEqual(facts.people.map((p:any)=>p.ref),["{C9}"]);
+      rows.push({path,question:"继续",expected:"{C9}",actual:facts.people[0].ref});
+    }
+    await writeFile("data/qa/customer-qa.discussions.json",JSON.stringify({mode:"Simulated decisions, PostgreSQL and real handlers",rows},null,2));
+    console.log(rows.length,"displayed discussion cases passed, including source, order, date, review and permission checks");
   }
   await checkTurnScenarios(async(path,first,initial,next,follow)=>{
     current=initial;

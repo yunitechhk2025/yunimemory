@@ -118,3 +118,13 @@ test("all is distinct from a page size, a date range, and a count",async()=>{
   assert.deepEqual([next.listSize,next.offset,next.period,next.selection],["all",38,prior.period,prior.selection]);
   assert.equal(groupGoal({...parsed,more:true},prior).offset,0);
 });
+
+test("displayed discussion reads only the checkpoint, independent of a saved-name filter",()=>{
+  const focus={kind:"activity",report:"list",filter:"all",count:false,chinese:true,language:"simplified",
+    selection:{term:"Milo",source:"saved",absent:false}} as const;
+  const read=(extra:object)=>decode({action:"discuss",language:"simplified",selection:"previous",...extra},
+    "Milo 分别聊了什么？","2024-03-06",focus);
+  assert.equal(read({})?.action,"discuss");
+  for(const extra of [{write:true},{target:"Milo"},{position:1},{positions:["123"]},{selection:focus.selection},
+    {quote:"Milo"},{narrow:true},{listSize:2},{id:"1"},{draft:["anything"]}])assert.equal(read(extra),undefined);
+});

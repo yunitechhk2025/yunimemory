@@ -15,8 +15,8 @@ import { consoleReader,type CustomerAccess } from "../customer/access.ts";
 import {loadThread,recentMessages,currentContact} from "./turn-memory.ts";
 import {conversationWorkflow} from "./workflow.ts";
 import type { CustomerFocus,Task,Thread } from "../conversation/follow-up.ts";
-import { trace,planTurn,writeAnswer,bindFacts,decide,record,type Plan,type Authorize } from "./model.ts";
-import { explainList,groupEvidence,groupGoal,allowed,individual,type Evidence } from "./evidence.ts";
+import { DiscussionRequired,trace,planTurn,writeAnswer,bindFacts,decide,record,type Plan,type Authorize } from "./model.ts";
+import { discussionEvidence,discussionPageSize,explainList,groupEvidence,groupGoal,allowed,individual,type Evidence } from "./evidence.ts";
 import { checkOwner,personal,preferences,type Owner } from "./owner.ts";
 import { redactSensitive } from "../sensitive.ts";
 
@@ -67,9 +67,9 @@ async function exchange(consent:boolean,p:Plan,text:string,authorize:Authorize) 
   return {evidence:receipts,summary:result.text,executionError:result.executionError,writeAuthorized:consent};
 }
 
-export async function renderEvidence(question:string,language:Plan["language"],e:Evidence,check:Authorize,preferences:string[]=[],parts?:Plan["draft"]) {
+export async function renderEvidence(question:string,language:Plan["language"],e:Evidence,check:Authorize,preferences:string[]=[],parts?:Plan["draft"],checkDiscussion=false) {
   const authorize=async()=>await check() && await e.authorize();
-  const draft=await writeAnswer({question,language,preferences,purpose:"Answer from permitted business records",facts:e.facts},
+  const draft=await writeAnswer({question,language,preferences,...(checkDiscussion && {checkDiscussion}),purpose:"Answer from permitted business records",facts:e.facts},
     authorize,true,e.required,bindFacts(parts,e.values));
   if(!await authorize()) throw new StageError("access","Read expired");
   const block=e.names.get("{CONTACTS}");
@@ -140,6 +140,25 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
   const response=async(facts:unknown,verify=true,privateTurn=true):Promise<Response>=>({
     text:await writeAnswer({question,language,facts,purpose:action,preferences:prefs},authorize,verify),route:action,private:privateTurn
   });
+  const discuss=async():Promise<Response>=>{
+    if(!reader || !canRead) return response({customerSearchAllowed:false,preview:!owner});
+    if(!selected?.positions?.length || !("kind" in selected.focus))
+      return response({outcome:"No current displayed contacts",requestOnlyMissingDetail:true});
+    const {positions,discussion:prior}=selected;
+    const period=p.when==="all"?undefined:p.period??(prior?prior.period:selected.focus.period);
+    const offset=(prior?.offset??0)+(p.more && prior?discussionPageSize:0);
+    if(offset>=positions.length) return response({outcome:"No further displayed contacts"});
+    const discussion={period,offset};
+    const evidence=await measure("evidence",()=>discussionEvidence(reader,positions,discussion));
+    const subject=JSON.stringify({priorRequest:selected.request,currentRequest:question});
+    const text=await renderEvidence(subject,language,evidence,authorize,prefs);
+    const preserve=prior && (action==="repeat" || p.more || p.periodOnly);
+    const task={...selected,discussion,active:true,request:preserve?selected.request:question,
+      origin:preserve?selected.origin:owner?.triggerMessageId};
+    if(turn) turn.route="discuss";
+    return {text,evidence,private:true,route:"discuss",task};
+  };
+  if(action==="discuss" || (action==="repeat" && selected?.discussion)) return discuss();
   if(action==="explain" && reader && focus && "kind" in focus && focus.report==="list" &&
       focus.shown!==undefined && focus.total!==undefined){
     const evidence=explainList(reader,{...focus,shown:focus.shown,total:focus.total});
@@ -184,7 +203,15 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
       if(!await allowed(scope)()) throw new StageError("access","Customer authorization expired");
       evidence={facts:{readSucceeded:false,source:"customer records",changes:0},authorize:allowed(scope),names:new Map(),required:[]};
     }
-    const text=await renderEvidence(subject,language,evidence,authorize,prefs,p.draft);
+    const checkDiscussion=Boolean(contextual && selected?.positions?.length && !p.more && !p.narrow &&
+      evidence.scope && "kind" in evidence.scope && evidence.scope.report==="list");
+    let text:string;
+    try{
+      text=await renderEvidence(subject,language,evidence,authorize,prefs,p.draft,checkDiscussion);
+    }catch(err){
+      if(checkDiscussion && err instanceof DiscussionRequired) return discuss();
+      throw err;
+    }
     const dateChange=p.period && p.previous && selected && !("kind" in selected.focus) && p.topic===selected.focus.requested;
     const preserve=original && (action==="repeat" || p.more || clarify || dateChange);
     const task=evidence.scope?{focus:evidence.scope,positions:evidence.positions,active:true,

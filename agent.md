@@ -8,6 +8,16 @@ The **Demo cases** workspace provides case-owned sources, drafts, quotes and fol
 
 ## Current agent structure
 
+**27 December 2026 · Phase 3, local changes based on `ff8dbe8`**
+
+After a list of matching saved names, a request about the subject of each conversation could fetch only a list and force all names into the reply again. An isolated Gemini replay reproduced the failure with two fictional contacts. The [planner](src/intelligence/model.ts) can now choose `discuss` for a follow-up about the displayed contacts. A second check of a continuing list can also redirect to this read within the same turn. Single-position questions continue through the individual reader.
+
+Both preview and boss chat take ordered references from a delivered task. [Discussion evidence](src/intelligence/evidence.ts) checks the current grant, linked session and direct-chat directory, then reads recent customer and team messages in one SQL query. It keeps the displayed order even when new activity changes the directory. A missing contact or an empty date range keeps its original position. Hong Kong dates carry forward unless changed. The bound is eight displayed contacts per page and up to eight recent messages per contact, with a total limit of 32 per page and the configured history limit per contact. Long bodies are screened and shortened. Older topics may be outside this window. Continuing the discussion advances within the original displayed set. It cannot add unseen matches.
+
+Only the discussion offset and period are added to the existing task checkpoint. The writer receives numbered references, dated excerpts and speaker roles. The verifier must cover the references in order. The server renders them as numbers, with no automatic contact block. No scheduled jobs, write tools, external customer sources or schema migrations are added.
+
+Run `npm run check` for the simulated planner and writer on both handlers. The generated `data/qa/customer-qa.discussions.json` includes the original Chinese follow-up, corrections, changed order, missing records, date changes, invalid references and continuation. The same harness checks token replay and revoked access. Run `npm run test:model:release` for the separate fictional Gemini conversation in `data/qa/customer-qa.model.json`.
+
 **27 December 2026 · Conversation memory phases 1 and 2, local branch based on `cbfc413`**
 
 The previous boss path skipped customer questions and failed turns, and reconstructed a batch from only its final message. A repeat could search for the words of the complaint. Admin preview lost its subject on a provider failure. In the original regression test the planner received no prior question after a fictional deposit inquiry.

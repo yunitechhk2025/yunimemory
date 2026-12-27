@@ -5,7 +5,10 @@ import { addDays,hongKongNow } from "../hk-time.ts";
 import { permission,consoleReader,type CustomerAccess,type ReportAccess } from "../customer/access.ts";
 import { archiveRows,maskLoginPair } from "../number-a-archive.ts";
 import { customerEvidence,resolveCustomer } from "../conversation/customer-chats.ts";
-import type { CustomerFocus } from "../conversation/follow-up.ts";
+import { fitTextTokens } from "../context-budget.ts";
+import { numberADigits } from "../number-a.ts";
+import { screened } from "./turn-memory.ts";
+import type { CustomerFocus,Discussion } from "../conversation/follow-up.ts";
 import type { Activity } from "../conversation/activity.ts";
 import { redactSensitive } from "../sensitive.ts";
 import { decide,record,shortlistSchema,type Values,type Authorize,type Plan,type Report,type Filter } from "./model.ts";
@@ -258,6 +261,47 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     if(report==="volume" && people.length && row.tied===1) values={leader:people[0].ref,messages:String(people[0].messages)};
   }
   return {facts:{...facts,review},candidates:entries.map(e=>e.id),names,values,required,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit}};
+}
+
+export const discussionPageSize=8;
+
+export async function discussionEvidence(scope:CustomerAccess,positions:string[],discussion:Discussion):Promise<Evidence>{
+  const {period,offset}=discussion;
+  const phones=positions.slice(offset,offset+discussionPageSize);
+  const authorize=allowed(scope);
+  if(!config.linked || !phones.length || !await authorize()) throw Error("Discussion unavailable");
+  const limit=Math.min(8,config.agent.humanHistoryLimit,Math.max(2,Math.floor(32/phones.length)));
+  const args:unknown[]=[config.archiveId,numberADigits,phones,period?.start,period?.end,limit];
+  type Message={speaker:"customer"|"team";hkt:string;body:string|null};
+  const {rows}=await pool.query<{available:boolean;messages:Message[]|null}>(`
+    SELECT d.phone IS NOT NULL AS available, recent.messages
+    FROM unnest($3::text[]) WITH ORDINALITY requested(phone,ord)
+    LEFT JOIN customer_directory d ON d.session_id=$1 AND d.business_phone=$2 AND d.phone=requested.phone
+    LEFT JOIN LATERAL (
+      SELECT json_agg(x ORDER BY x.stamp DESC,x.mid DESC) AS messages FROM (
+        SELECT sent_at AS stamp,message_id AS mid,CASE direction WHEN 'inbound' THEN 'customer' ELSE 'team' END AS speaker,
+          to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS hkt,content AS body
+        FROM (${archiveRows}) src
+        WHERE source_id=$1 AND contact_wa_id=d.phone AND sent_at<=now()
+          AND (sent_at AT TIME ZONE 'Asia/Hong_Kong')::date BETWEEN coalesce($4::date,'-infinity') AND coalesce($5::date,'infinity')
+        ORDER BY sent_at DESC,message_id DESC LIMIT $6
+      ) x
+    ) recent ON true
+    WHERE ${permission(scope,args)} ORDER BY requested.ord`,args);
+  if(rows.length!==phones.length || !await authorize()) throw Error("Discussion scope changed");
+  const names=new Map<string,string>();
+  const budget=Math.floor(config.agent.contextWindowTokens/3/phones.length/limit);
+  const people=rows.map(({available,messages},i)=>{
+    const number=String(offset+i+1),ref="{C"+number+"}";
+    names.set(ref,number);
+    return {ref,available,messages:(messages??[]).map(({speaker,hkt,body})=>({
+      speaker,hkt,body:body?fitTextTokens(screened(body),Math.min(600,budget)):null
+    }))};
+  });
+  return {names,required:[...names.keys()],authorize,
+    facts:{report:"discussion",source:"Synced team WhatsApp, Hong Kong dates",period,people,
+      order:"Original displayed positions. Messages newest first, limited per contact. Null body is unreadable.",
+      remaining:positions.length-offset-phones.length}};
 }
 
 export async function individual(scope:CustomerAccess,plan:Plan,text:string,focus?:CustomerFocus):Promise<Evidence>{

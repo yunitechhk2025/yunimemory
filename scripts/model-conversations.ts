@@ -184,5 +184,38 @@ await check("都列出来，一行一个","All 120 saved names on separate lines
 const firstNames=await check("List the first 31 contacts with Maple in the saved name, one per line.",
   "31 of 120 in order",matchList(0,31));
 await check("继续","Following 31 retain layout and selection",matchList(31,31),firstNames);
+for(const [i,name] of ["Milo Lam","Milo Chan"].entries()){
+  const phone=String(85290005101+i),jid=phone+"@s.whatsapp.net";
+  await pool.query("INSERT INTO linked_chats(session_id,jid,phone_digits,saved_name,is_group) VALUES ($1,$2,$3,$4,false)",
+    [numberASession,jid,phone,name]);
+  const messages=i?["周五可以交货吗？","周五下午三点送到。"]:["培训报价多少？","培训报价为三千元。"];
+  for(const [j,body] of messages.entries()){
+    await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
+      VALUES($1,$2,$3,'text',now()-($4::int * interval '1 minute'),$5,$6)`,
+      [numberASession,jid,randomUUID(),10+i*5-j,body,!!j]);
+  }
+}
+let discussionToken:string|undefined;
+for(const [question,expected] of [
+  ["列出备注名里有 Milo 的联系人。","Two Milo contacts in order"],
+  ["最後溝通分別聊什麼？","Training quote then delivery, in order"],
+  ["我問分別聊什麼？你只需講聊什麼即可。不用又列一次兩人的名字。","Both topics without names"]
+]){
+  const start=Date.now(),stages:Timing[]=[];
+  let passed=false;
+  try{
+    const page=await timings.run(stages,()=>previewTurn(discussionToken,question,thread=>orchestrate(question,{thread,history:[]})));
+    const {text,route}=page.result;
+    const training=text.search(/培[训訓]|[报報][价價]|三千|3,?000/u);
+    const delivery=text.search(/交[货貨]|送[货貨到達达]|周五|週五|星期五/u);
+    passed=(!discussionToken ? text.includes("Milo Lam") && text.indexOf("Milo Chan")>text.indexOf("Milo Lam") :
+      route==="discuss" && training>=0 && delivery>training && !/Milo|5101|5102|\{C/iu.test(text)) &&
+      stages.some(x=>x.stage==="verifier");
+    discussionToken=page.focus;
+    console.log("Synthetic discussion",expected,passed,route,text.slice(0,240));
+  }catch{console.log("Synthetic discussion failure",expected,stages)}
+  if(!passed) process.exitCode=1;
+  results.push({question,expected,passed,ms:Date.now()-start,stages});
+}
 await mkdir("data/qa",{recursive:true});
 await writeFile("data/qa/customer-qa.model.json",JSON.stringify(results,null,2));
