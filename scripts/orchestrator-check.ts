@@ -86,7 +86,7 @@ globalThis.fetch=async(url,init)=>{
         await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
       }
       const prefix=wrong?"WRONG":"MODEL";
-      const people=(facts.people??[]).map((person:{ref:string})=>person.ref).join("、");
+      const people=facts.contactBlock??(facts.people??[]).map((person:{ref:string})=>person.ref).join("、");
       const sample=facts.report==="count" ? "在这段时间的 WhatsApp 记录里，共有 "+facts.totalContacts+" 位符合条件的客户。" :
         facts.report==="list" ? "共 "+facts.totalContacts+" 位客户，本页 "+facts.shown+" 位。"+(people?"本页包括 "+people+"。":"") :
         facts.report==="volume" && facts.people.length ? "volume · 消息最多的是 "+facts.people[0].ref+" "+facts.people[0].messages+" 条。"+input.required.slice(1,-1).join("、") :
@@ -341,17 +341,91 @@ try{
   const listResults=[];
   for(const [question,size,shown] of [
     ["List the last 12 chat names",12,12],["列出最近三個聊天對象",3,3],
-    ["Show forty recent contacts",40,30],["List recent chats",undefined,8]
+    ["Show forty recent contacts",40,32],["List all contacts","all",32],["List recent chats",undefined,8]
   ] as const){
     current={...plan,listSize:size};
     const first=await both(question);
-    assert.deepEqual([facts.totalContacts,facts.shown,facts.more],[32,shown,true]);
+    assert.deepEqual([facts.totalContacts,facts.shown,facts.more],[32,shown,shown<32]);
     const actual=Array.from(String(first.reply).matchAll(/(Orchid [0-9]+|[A-Za-z]+) …[0-9]{4}/gu),m=>m[1]);
     assert.deepEqual(actual,ordered.slice(0,shown));
     listResults.push({question,expected:ordered.slice(0,shown),actual,total:32});
   }
   assert.match(await voice("List recent chats",other)??"",/DENIED/);
   await writeFile("data/qa/customer-qa.list-sizes.json",JSON.stringify(listResults,null,2));
+  const fullQA:object[]=[];
+  const collection=Array.from({length:120},(_,i)=>({phone:String(85290003000+i),name:"Maple "+String(i+1).padStart(3,"0")}));
+  for(const row of collection)await add(row.name,row.phone,[["","2024-03-06 18:01",false]],"Public workshop");
+  const maple=mention("Maple","saved");
+  const lines=(body:string)=>body.split("\n").filter(x=>/…[0-9]{4}/u.test(x));
+  const page=async(question:string,expected:string[],focus?:string)=>{
+    const result=await ask(question,focus);
+    assert.equal(await voice(question),result.reply,question);
+    assert.ok(result.reply.length<=4096);
+    assert.deepEqual(lines(result.reply),expected,question);
+    assert.equal(facts.shown,expected.length);
+    assert.doesNotMatch(JSON.stringify(facts),/8529000|Maple 00[1-9]/u);
+    fullQA.push({question,expected,actual:lines(result.reply),total:facts.totalContacts,more:facts.more});
+    return result.focus as string;
+  };
+  const labels=collection.map(r=>r.name+" …"+r.phone.slice(-4));
+  current={action:"customers",report:"count",selection:maple};
+  const counted=await both("How many saved names include Maple?");
+  current={...plan,selection:"previous",previous:true,listSize:"all"};
+  const complete=await page("都列出来，一行一个",labels,counted.focus);
+  assert.deepEqual([facts.totalContacts,facts.requested,facts.more],[120,"all",false]);
+  current={...plan,selection:"previous",more:true};
+  await page("继续",[],complete);
+  current={...plan,selection:maple,listSize:31};
+  const start=await page("First 31 saved names with Maple",labels.slice(0,31));
+  const fresh=randomUUID();
+  await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
+    VALUES($1,$2,$3,'text','2024-03-06 19:00+08','New message',false)`,[numberASession,collection[119].phone+"@s.whatsapp.net",fresh]);
+  current={...plan,selection:"previous",more:true};
+  const second=await page("繼續",labels.slice(31,62),start);
+  current={...plan,selection:"previous",more:true,listSize:"all"};
+  await page("All remaining names",labels.slice(62),second);
+  await pool.query("DELETE FROM linked_messages WHERE session_id=$1 AND wa_message_id=$2",[numberASession,fresh]);
+  const bulk=collection.map(r=>r.phone+"@s.whatsapp.net");
+  await pool.query("UPDATE linked_chats SET notify_name=repeat('Extra profile ',4) WHERE session_id=$1 AND jid=ANY($2)",[numberASession,bulk]);
+  current={...plan,selection:maple,listSize:"all"};
+  await page("Every saved name containing Maple",labels);
+  current={...plan,selection:maple,listSize:"all",includeAliases:true};
+  const aliases=await both("List all Maple labels and WhatsApp profile names");
+  assert.equal(facts.limitedBy,"message length");
+  assert.ok(lines(aliases.reply).every(x=>x.includes("Extra profile")));
+  assert.equal(facts.remaining,120-lines(aliases.reply).length);
+  fullQA.push({question:"List all Maple labels and WhatsApp profile names",expected:"keep aliases",actual:lines(aliases.reply).length,remaining:facts.remaining});
+  current={...plan,selection:maple,listSize:"all"};
+  await pool.query("UPDATE linked_chats SET saved_name=saved_name||repeat('🌱',21) WHERE session_id=$1 AND jid=ANY($2)",[numberASession,bulk]);
+  let cursor:string|undefined;
+  const seen:string[]=[];
+  for(let i=0;i<5;i++){
+    const question=i?"Continue":"All names containing Maple, one per line";
+    const next=await ask(question,cursor);
+    assert.equal(await voice(question),next.reply);
+    const shown=lines(next.reply);
+    assert.ok(next.reply.length<=4096 && shown.length>0 && shown.length===facts.shown);
+    assert.ok(shown.every(x=>/^Maple [0-9]{3}🌱+ …[0-9]{4}$/u.test(x)));
+    const ids=shown.map(x=>x.slice(-4));
+    const expected=collection.slice(seen.length,seen.length+shown.length).map(x=>x.phone.slice(-4));
+    assert.deepEqual(ids,expected);
+    fullQA.push({question,expected,actual:ids,total:facts.totalContacts,more:facts.more});
+    seen.push(...ids);
+    assert.equal(facts.more,seen.length<120);
+    if(!facts.more)break;
+    cursor=next.focus;
+    current={...plan,selection:"previous",more:true};
+  }
+  assert.equal(seen.length,120);
+  assert.ok(cursor);
+  current={...plan,selection:maple,listSize:"all"};
+  assert.match(await voice("List all Maple contacts",other)??"",/DENIED/);
+  revokeReview=true;
+  assert.equal(await voice("All saved Maple names"),null);
+  await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+  await pool.query("DELETE FROM linked_messages WHERE session_id=$1 AND chat_jid=ANY($2)",[numberASession,bulk]);
+  await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid=ANY($2)",[numberASession,bulk]);
+  await writeFile("data/qa/customer-qa.complete-lists.json",JSON.stringify(fullQA,null,2));
   const jids=extra.map(x=>x.phone+"@s.whatsapp.net");
   await pool.query("DELETE FROM linked_messages WHERE session_id=$1 AND chat_jid=ANY($2)",[numberASession,jids]);
   await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid=ANY($2)",[numberASession,jids]);

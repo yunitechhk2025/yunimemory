@@ -70,6 +70,13 @@ export async function renderEvidence(question:string,language:Plan["language"],e
   const draft=await writeAnswer({question,language,preferences,purpose:"Answer from permitted business records",facts:e.facts},
     authorize,true,e.required,bindFacts(parts,e.values));
   if(!await authorize()) throw new StageError("access","Read expired");
+  const block=e.names.get("{CONTACTS}");
+  if(block){
+    const [before,after]=draft.split("{CONTACTS}");
+    const body=[before.trim(),block,after.trim().replace(/^[。，、,.]+$/u,"")].filter(Boolean).join("\n");
+    if(body.length>4096) throw new StageError("invalid_reply","Message too long");
+    return body;
+  }
   const body=draft.replaceAll(/\{C[0-9]+\}/gu,key=>{
     const name=e.names.get(key);
     if(!name) throw new StageError("invalid_reply","Unknown evidence reference");

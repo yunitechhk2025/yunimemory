@@ -1,3 +1,4 @@
+import { plainWhatsApp } from "../plain-whatsapp.ts";
 import { pool } from "../db.ts";
 import { config } from "../config.ts";
 import { addDays,hongKongNow } from "../hk-time.ts";
@@ -30,15 +31,19 @@ export function groupGoal(p:Plan,prior?:CustomerFocus):Activity {
   const old=prior && "kind" in prior ? prior : undefined;
   if(p.action==="repeat" && old && !p.when && !p.period) return {...old,language:p.language};
   const reuse=old && (p.previous||p.more||p.narrow||p.action==="repeat");
-  const report=p.more && old?.report ? old.report:p.report;
+  const resume=p.more && old?.report==="list";
+  const report=p.more && old?.report && old.report!=="count" ? old.report:p.report;
   const listSize=report==="list" ? p.listSize??(reuse && old.report==="list"?old.listSize:undefined):undefined;
   const filter=p.more && old ? old.filter:p.filter;
   const today=hongKongNow().date;
-  const period=p.when==="all" ? undefined : p.period ?? (reuse ? old.period:
+  const period=resume ? old.period : p.when==="all" ? undefined : p.period ?? (reuse ? old.period:
     (["list","count","followup"].includes(report)?undefined:{start:addDays(today,-29),end:today}));
-  const within=old && p.narrow ? Array.from(new Set([...(old.within??[]),old.filter])) : reuse?old.within:undefined;
+  const within=resume ? old.within : old && p.narrow ? Array.from(new Set([...(old.within??[]),old.filter])) : reuse?old.within:undefined;
   return {kind:"activity",report,filter,period,language:p.language,chinese:p.language!=="english",count:report==="count",
-    ...(p.selection && {selection:p.selection}),listSize,offset:p.more && old ? (old.offset??0)+(old.shown??old.pageSize??8):0,within};
+    selection:resume?old.selection:p.selection,listSize,listThrough:resume?old.listThrough:undefined,
+    compact:resume && old.compact,
+    includeAliases:report==="list" && (p.includeAliases || Boolean(reuse && old.includeAliases)),
+    offset:p.more && old && old.report!=="count" ? (old.offset??0)+(old.shown??old.pageSize??8):0,within};
 }
 
 type ContactNames={saved_name:string|null;notify_name:string|null;verified_name:string|null};
@@ -46,8 +51,33 @@ function displayNames(row:ContactNames,phone:string) {
   const values=[row.saved_name,row.notify_name,row.verified_name].map(v=>safe(v??"").trim()).filter(Boolean);
   const [first,...others]=new Set(values);
   if(!others.length) return label(first??"",phone);
-  const compact=(v:string)=>v.length>30?v.slice(0,29)+"…":v;
+  const compact=(v:string)=>v.length>30?v.slice(0,29).replace(/[\uD800-\uDBFF]$/u,"")+"…":v;
   return compact(first)+" ("+others.map(compact).join(" · ")+") …"+phone.slice(-4);
+}
+
+const textLimit=4096;
+const nameCapacity=Math.floor(textLimit/6);
+export function contactListLimit(historyLimit:number){
+  if(!Number.isFinite(historyLimit) || historyLimit<1) return 0;
+  return historyLimit<30 ? Math.floor(historyLimit) : nameCapacity;
+}
+function contactLines(rows:Entry[],goal:Activity){
+  const clean=(v:string)=>plainWhatsApp(v.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu," ")).replace(/[\uD800-\uDFFF]/gu,"�");
+  const detailed=rows.map(row=>clean(displayNames(row,row.id)));
+  const primary=rows.map(row=>clean(label([row.saved_name,row.notify_name,row.verified_name].find(v=>v?.trim())??"",row.id)));
+  const budget=textLimit-240;
+  const richSize=detailed.join("\n").length;
+  const compact=!goal.includeAliases && (goal.compact===true ||
+    (richSize>budget && primary.join("\n").length<richSize));
+  const lines=compact?primary:detailed;
+  let used=0,shown=0;
+  for(const line of lines){
+    const cost=line.length+(shown?1:0);
+    if(used+cost>budget) break;
+    used+=cost;
+    shown++;
+  }
+  return {shown,compact,block:lines.slice(0,shown).join("\n"),introLimit:Math.min(480,textLimit-used-2)};
 }
 
 type Entry=ContactNames & {id:string;n:number;days:number;received:number;prev:number;waiting:boolean;last:string;
@@ -81,13 +111,14 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
   const previous=start && end ? addDays(start,-1-Math.round((Date.parse(end)-Date.parse(start))/86400000)):undefined;
   const expert=specialists[report];
   const priority=report==="importance";
-  const limit=Math.min(config.agent.humanHistoryLimit,report==="list"?Math.min(goal.listSize??8,30):
-    priority?64:expert?8:report==="volume" || report==="risk"?3:8);
+  const requested=goal.listSize==="all"?nameCapacity:goal.listSize??8;
+  const limit=report==="list"?Math.min(requested,contactListLimit(config.agent.humanHistoryLimit)):
+    Math.min(config.agent.humanHistoryLimit,priority?64:expert?8:report==="volume" || report==="risk"?3:8);
   const criteria:Filter[]=[...goal.within??[],goal.filter];
   if(report==="followup") criteria.push("waiting");
   const selection=goal.selection;
   const args:unknown[]=[config.archiveId,start,end,previous,criteria,report,goal.count?0:limit,goal.offset??0,!!expert,goal.afterMessage,
-    selection?.term,selection?.source,selection?.absent];
+    selection?.term,selection?.source,selection?.absent,goal.listThrough];
   const nextReply=report==="response" ?
     "min(sent_at) FILTER(WHERE NOT incoming) OVER(PARTITION BY id ORDER BY sent_at,message_id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)" :
     "NULL::timestamptz";
@@ -100,6 +131,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
           AND strpos(lower(CASE WHEN $12='saved' THEN saved_name ELSE message_text END),lower($11))>0 END AS hit,
         (sent_at AT TIME ZONE 'Asia/Hong_Kong')::date AS day,CASE WHEN $9 THEN left(content,300) END AS body
       FROM (${archiveRows}) a WHERE source_id=$1 AND (SELECT ok FROM gate)
+        AND ($14::bigint IS NULL OR message_id<=$14)
         AND contact_wa_id ~ '^[1-9][0-9]{5,14}$' AND sent_at<=now()
     ), events AS (
       SELECT *, day BETWEEN coalesce($2::date,'-infinity') AND coalesce($3::date,'infinity') AS inside,
@@ -132,6 +164,7 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
         CASE WHEN $6 IN ('volume','risk') THEN NULL ELSE stamp END DESC,id LIMIT $7 OFFSET $8
     )
     SELECT (SELECT ok FROM gate) AS allowed,count(*)::int AS total,
+      (SELECT max(message_id)::text FROM base) AS through,
       count(*) FILTER(WHERE received>0 AND n>received)::int AS both,count(*) FILTER(WHERE waiting)::int AS waiting,
       coalesce(sum(n),0)::int AS messages,(SELECT count(*)::int FROM measured WHERE prev>0) AS previous_contacts,
       (SELECT coalesce(sum(prev),0)::int FROM measured) AS previous_messages,(SELECT max(day)::text FROM base) AS latest,
@@ -143,7 +176,28 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     FROM matched`,args);
   if(!row.allowed) throw Error("Read unavailable");
   const names=new Map<string,string>();
-  const people=((row.people??[]) as Entry[]).map((e,i)=>{
+  const entries:Entry[]=row.people??[];
+  if(report==="list"){
+    const {block,shown,compact,introLimit}=contactLines(entries,goal);
+    const page=pageFacts(goal,row.total,shown);
+    const remaining=Math.max(0,row.total-page.offset-shown);
+    const limitReason=shown<entries.length || limit===nameCapacity?"message length":"configured limit";
+    const limitedBy=remaining>0 && shown<requested ? limitReason:undefined;
+    const total=String(row.total);
+    const required=[total,String(shown)];
+    const contactBlock=block?"{CONTACTS}":undefined;
+    if(contactBlock){
+      names.set(contactBlock,block);
+      required.push(contactBlock);
+    }
+    const values=contactBlock && !selection && !goal.offset && !goal.within?.length && !limitedBy ?
+      {total,shown:String(shown),people:contactBlock}:undefined;
+    return {facts:{source:"Synced team WhatsApp, Hong Kong dates",report,period,criteria,selection,
+      ...page,remaining,limitedBy,totalContacts:row.total,messages:row.messages,contactBlock,compact,introLimit},
+      required,names,values,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,
+        pageSize:limit,shown,compact,listThrough:goal.listThrough??row.through??"0"}};
+  }
+  const people=entries.map((e,i)=>{
     const ref="{C"+(i+1)+"}";
     names.set(ref,displayNames(e,e.id));
     return {ref,messages:e.n,activeDays:e.days,last:e.last,incoming:e.received,waiting:e.waiting,
@@ -152,7 +206,6 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
   });
   const facts={source:"Synced team WhatsApp, Hong Kong dates",report,period,criteria,latest:row.latest,
     ...(selection && {selection,matchScope:"Distinct direct chats. Literal case-insensitive match on synced message text only unless source is saved. Excludes AI notes. Counts below are restricted to the selected chats."}),
-    ...(report==="list" && pageFacts(goal,row.total,people.length)),
     totalContacts:row.total,teamAndCustomer:row.both,waiting:row.waiting,messages:row.messages,
     ...(report==="volume" && {tiedAtTop:row.tied}),...(report==="trend" && {previousStart:previous,
     previousContacts:row.previous_contacts,previousMessages:row.previous_messages}),offset:goal.offset,
@@ -197,16 +250,14 @@ export async function groupEvidence(scope:Scope,goal:Activity,question:string):P
     {question,facts},authorize,v=>record(v)&&typeof v.analysis==="string"&&v.analysis.length<1800?v.analysis:undefined):undefined;
   const required=report==="volume" && people.length?[
     ...people.filter(person=>person.messages===people[0].messages).map(person=>person.ref),String(people[0].messages)]:
-    goal.count?[String(row.total)]:report==="list"?[String(row.total),String(people.length),...people.map(p=>p.ref)]:[];
+    goal.count?[String(row.total)]:[];
   let values:Values|undefined;
   if(!selection && row.total>0 && !goal.offset && !goal.within?.length){
     const total=String(row.total);
     if(report==="count") values={total};
-    if(report==="list" && people.length) values={total,shown:String(people.length),
-      people:people.map(person=>person.ref).join(goal.language==="english"?", ":"、")};
     if(report==="volume" && people.length && row.tied===1) values={leader:people[0].ref,messages:String(people[0].messages)};
   }
-  return {facts:{...facts,review},names,values,required,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit,...(report==="list" && {shown:people.length})}};
+  return {facts:{...facts,review},names,values,required,authorize,scope:{...goal,total:row.total,waiting:row.waiting,both:row.both,pageSize:limit}};
 }
 
 export async function individual(scope:CustomerAccess,plan:Plan,text:string,focus?:CustomerFocus):Promise<Evidence>{

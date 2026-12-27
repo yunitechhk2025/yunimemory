@@ -121,6 +121,10 @@ export async function checkNative(){
     queue.push(respond(JSON.stringify(list)),respond(JSON.stringify({...list,listSize:12})));
     const sized=await planTurn("List the last 12 chat names",undefined,{},approve);
     report("Missing list size requires replanning",[2,12],[requests.length-beforeList,sized.listSize]);
+    assert.ok(first.generationConfig.responseJsonSchema.properties.listSize.anyOf.some((x:any)=>x.enum?.includes("all")));
+    queue.push(respond(JSON.stringify({...list,listSize:"all"})));
+    const entire=await planTurn("List every contact, one per line",undefined,{},approve);
+    report("All names is separate from a numeric page size","all",entire.listSize);
     const beforeSelection=requests.length;
     const plainCount={action:"customers",language:"english",period:"unspecified",report:"count",listSize:"unspecified"};
     queue.push(respond(JSON.stringify(plainCount)),respond(JSON.stringify({...plainCount,selection:{term:"Orchid",source:"chat",absent:false}})));

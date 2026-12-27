@@ -26,11 +26,15 @@ The linked account supplies these labels. They cannot establish who saved a name
 
 On 27 December the original implementation returned only a verified business name for a three-name fixture. The revised admin and simulated WhatsApp cases in `data/qa/customer-qa.contact-names.json` cover distinct names, rename during a follow-up, missing fields, redaction, ambiguous and profile-only matches and group exclusion. The handler test also checks a disabled boss. The Gemini conversation suite checks English and Cantonese using fictional records.
 
-**27 December 2026 · Recent chat lists**
+**27 December 2026 · Contact list completeness, local work based on `e9735ac`**
 
-The shared planner separates the number of names requested from the date range. A fresh list defaults to eight contacts. An explicit quantity is bounded by 30 and the configured history limit. Results show distinct contacts in descending order of latest activity, with the total and the number displayed. The next page advances by the actual number shown. A new message can change the ordering between requests.
+The deployed planner treated every request for all names as 30. The query imposed the same ceiling, and the verifier only compared the response with that page. The previous 40-name test expected 30 even when 32 were available. The old decoder also rejected an explicit all value.
 
-A follow-up about the last page uses the prior authorized counts, date range and direction even if new messages have arrived. The planner receives no previous counts. The writer and verifier get the scoped counts after a fresh authorization check. The existing single-use admin focus or sender-bound WhatsApp focus expires after 15 minutes or a restart. Run `npm run check` for the fictional admin and boss cases in `data/qa/customer-qa.list-sizes.json` and `npm run test:model:release` for the English and Chinese multi-turn evaluation.
+The revised planner distinguishes `listSize: "all"`, an exact quantity, and an unspecified size (eight by default). A date range is independent. Customer access must be enabled. A configured history limit below the standard 30 still caps a page. At the standard setting or above, authorized name lists use the single-message budget. Raw history, wiki retrieval and report analysis retain their own limits. No new delivery channel is used.
+
+For admin preview and boss replies the server uses the same ordered contacts and screened labels. One verified placeholder expands after authorization, one label per line. The model receives aggregate facts and the display scope. The server reserves space for introductory text within 4,096 UTF-16 units. When needed it drops optional aliases before paging. Explicit requests for both names retain aliases. Individual labels can still be shortened. If paging is necessary the writer gets the reason, page size, total and remaining count. Continue advances by the actual rows shown. Newly inserted messages with larger IDs cannot reorder a continuing list. Existing-row edits, deletions or name changes may still affect results.
+
+Admin focus is single use and WhatsApp focus is tied to sender, grant, conversation and delivery. Both expire after 15 minutes or a restart. Run `npm run check` to rebuild `data/qa/customer-qa.list-sizes.json` and `data/qa/customer-qa.complete-lists.json` on fictional contacts. The configured Gemini checks in `npm run test:model:release` include a count followed by a request for all 120 contacts, a numeric request above 30 and continuation in Chinese.
 
 **25 December 2026 · Hybrid execution by default**
 

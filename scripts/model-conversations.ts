@@ -143,5 +143,26 @@ await Promise.all([
       !scope && !/Avery|Orchid|River|\d/u.test(text) && /group/iu.test(text));
   })()
 ]);
+await pool.query(`WITH added AS (
+  INSERT INTO linked_chats(session_id,jid,phone_digits,saved_name,notify_name,is_group)
+  SELECT $1,(85290004000+n)::text||'@s.whatsapp.net',(85290004000+n)::text,
+    'Maple '||lpad(n::text,3,'0'),repeat('Profile ',5),false FROM generate_series(1,120) n
+  RETURNING session_id,jid
+) INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
+  SELECT session_id,jid,gen_random_uuid()::text,'text',now()-interval '1 day','Workshop',false FROM added`,
+  [numberASession]);
+const matchList=(offset:number,shown:number)=>(text:string,scope?:CustomerFocus)=>{
+  const lines=text.split("\n").filter(line=>/…[0-9]{4}/u.test(line));
+  return !!scope && "kind" in scope && scope.report==="list" && scope.selection?.source==="saved" &&
+    scope.selection.term==="Maple" && !scope.selection.absent && scope.total===120 && scope.shown===shown &&
+    scope.offset===offset && text.length<=4096 && lines.length===shown && lines.every((line,i)=>
+      line.startsWith("Maple "+String(i+offset+1).padStart(3,"0")+" ") && line.endsWith("…"+String(4001+i+offset)));
+};
+const labelCount=await check("有多少个联系人的备注名包含 Maple？","120 matching saved names",(text,scope)=>
+  !!scope && "kind" in scope && scope.report==="count" && scope.selection?.source==="saved" && scope.total===120 && text.includes("120"));
+await check("都列出来，一行一个","All 120 saved names on separate lines",matchList(0,120),labelCount);
+const firstNames=await check("List the first 31 contacts with Maple in the saved name, one per line.",
+  "31 of 120 in order",matchList(0,31));
+await check("继续","Following 31 retain layout and selection",matchList(31,31),firstNames);
 await mkdir("data/qa",{recursive:true});
 await writeFile("data/qa/customer-qa.model.json",JSON.stringify(results,null,2));

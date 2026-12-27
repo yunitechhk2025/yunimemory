@@ -13,7 +13,10 @@ export type Activity = {
   invalid?:boolean;
   offset?:number;
   pageSize?:number;
-  listSize?:number;
+  listSize?:number|"all";
+  listThrough?:string;
+  includeAliases?:boolean;
+  compact?:boolean;
   shown?:number;
   waiting?:number;
   both?:number;

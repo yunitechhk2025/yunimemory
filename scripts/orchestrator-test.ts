@@ -102,3 +102,19 @@ test("a verifier cannot approve a topic against an unrestricted count or a diffe
     {...mention,absent:"false"},{...mention,extra:true}]) assert.equal(parse(wrong),undefined);
   assert.deepEqual(parse(mention)?.selection,mention);
 });
+
+test("all is distinct from a page size, a date range, and a count",async()=>{
+  const {groupGoal}=await import("../src/intelligence/evidence.ts");
+  const prior={kind:"activity",report:"count",filter:"inbound",period:{start:"2024-03-05",end:"2024-03-05"},
+    count:true,chinese:true,language:"simplified",pageSize:8,selection:{term:"Maple",source:"saved",absent:false}} as const;
+  const all={action:"customers",language:"simplified",report:"list",listSize:"all",selection:"previous",previous:true};
+  const parsed=decode(all,"全部列出来，一行一个","2024-03-06",prior);
+  assert.ok(parsed);
+  const full=groupGoal(parsed,prior);
+  assert.deepEqual([full.listSize,full.offset,full.period,full.selection],["all",0,prior.period,prior.selection]);
+  for(const change of [{action:"contact"},{report:"count"},{listSize:"everything"},{write:true}])
+    assert.equal(decode({...all,...change},"List everyone","2024-03-06",prior),undefined);
+  const next=groupGoal({...parsed,more:true,when:"all",listSize:undefined},{...full,shown:38,pageSize:120});
+  assert.deepEqual([next.listSize,next.offset,next.period,next.selection],["all",38,prior.period,prior.selection]);
+  assert.equal(groupGoal({...parsed,more:true},prior).offset,0);
+});
