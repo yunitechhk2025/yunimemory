@@ -35,3 +35,16 @@ test("release teardown waits for closing evaluation connections without terminat
   assert.ok(close>0 && fixture.indexOf('await client.query("DROP DATABASE "+name)')>close);
   assert.doesNotMatch(fixture,/\bFORCE\b|pg_terminate_backend/i);
 });
+
+test("disposable QA databases close normally across all entry points",()=>{
+  for(const file of ["scripts/model-fixture.ts","scripts/challenge.ts","scripts/intelligence/provider.ts","scripts/test-integration.ts"]){
+    const source=readFileSync(file,"utf8");
+    assert.doesNotMatch(source,/WITH\s*\(\s*FORCE\s*\)|pg_terminate_backend/i,file);
+    const drop=source.indexOf("DROP DATABASE");
+    assert.ok(drop>0,file);
+    if(file!=="scripts/test-integration.ts"){
+      const end=source.indexOf("await pool.end()");
+      assert.ok(end>0 && end<drop,file);
+    }
+  }
+});

@@ -49,5 +49,5 @@ try {
       const {run}=await import("./challenge/run.ts");
       await run(live,seed,rounds,replay||undefined,suite,offline);
     } finally { await pool.end(); }
-  } finally { await client.query("DROP DATABASE "+name+" WITH (FORCE)"); }
+  } finally { await client.query("DROP DATABASE "+name); }
 } finally { await client.end(); }

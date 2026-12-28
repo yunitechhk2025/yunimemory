@@ -106,7 +106,7 @@ try {
   try {
     if (client) {
       try {
-        for (const name of databases) await client.query(`DROP DATABASE "${name}" WITH (FORCE)`);
+        for (const name of databases) await client.query(`DROP DATABASE "${name}"`);
       } finally {
         await client.end();
       }
