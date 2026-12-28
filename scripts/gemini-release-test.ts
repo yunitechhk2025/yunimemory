@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
-import {readFileSync} from "node:fs";
+import {readFileSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join,resolve} from "node:path";
 import test from "node:test";
 import {allowedModel} from "../src/model-policy.ts";
 
@@ -47,4 +49,17 @@ test("disposable QA databases close normally across all entry points",()=>{
       assert.ok(end>0 && end<drop,file);
     }
   }
+});
+
+test("invalid release configuration cannot erase the previous provider report",()=>{
+  const cwd=mkdtempSync(join(tmpdir(),"yuni-preserve-"));
+  try{
+    const file=join(cwd,"data/qa/online/release.json");
+    mkdirSync(join(cwd,"data/qa/online"),{recursive:true});
+    writeFileSync(file,"previous");
+    const run=spawnSync(process.execPath,[resolve("scripts/online/run.ts"),"release"],{cwd,encoding:"utf8",env:{}});
+    assert.notEqual(run.status,0);
+    assert.match(run.stderr,/YUNI_GEMINI_KEY is required/);
+    assert.equal(readFileSync(file,"utf8"),"previous");
+  }finally{rmSync(cwd,{recursive:true,force:true})}
 });

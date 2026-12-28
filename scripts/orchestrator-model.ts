@@ -1,3 +1,4 @@
+import {begin} from "./online/release.ts";
 import {hongKongNow,addDays} from "../src/hk-time.ts";
 import {planTurn,writeAnswer} from "../src/intelligence/model.ts";
 import assert from "node:assert/strict";
@@ -25,25 +26,28 @@ const cases=[
   ["只统计双方都发过消息的客户，昨天跟谁聊得最多？","customers","volume","both","yesterday"]
 ];
 export async function runPlans(){
-  for(let i=0;i<cases.length;i+=3){
-    await Promise.all(cases.slice(i,i+3).map(async([question,goal,report,filter,day],j)=>{
-      const stages:Timing[]=[],start=Date.now();
-      let passed=false,threw=false;
-      try{
-        const focus=goal==="repeat"?{kind:"activity" as const,filter:"all" as const,report:"volume" as const,language:"simplified" as const,chinese:true,count:false}:undefined;
-        const yesterday=addDays(hongKongNow().date,-1);
-        const p=await timings.run(stages,()=>planTurn(question,focus,{preview:false,customerAccess:true,preferences:[]},authorized));
-        const ok=p.action===goal && (!report || p.report===report) && (!filter || p.filter===filter) &&
-          (day!=="yesterday" || p.period?.start===yesterday && p.period.end===yesterday) &&
-          (goal!=="schedule" || p.write && p.minute===480 && p.filter==="waiting") &&
-          (goal!=="contact" || p.target==="Avery");
-        passed=ok;
-        if(!ok)process.exitCode=1;
-      }catch{threw=true;process.exitCode=1}
-      record("plan-"+(i+j+1),passed,Date.now()-start,stages,threw);
-    }));
+  for(const [i,[question,goal,report,filter,day]] of cases.entries()){
+    const id="plan-"+(i+1);
+    if(await begin(id)) continue;
+    const stages:Timing[]=[],start=Date.now();
+    let passed=false,threw=false;
+    try{
+      const focus=goal==="repeat"?{kind:"activity" as const,filter:"all" as const,report:"volume" as const,language:"simplified" as const,chinese:true,count:false}:undefined;
+      const yesterday=addDays(hongKongNow().date,-1);
+      const p=await timings.run(stages,()=>planTurn(question,focus,{preview:false,customerAccess:true,preferences:[]},authorized));
+      const ok=p.action===goal && (!report || p.report===report) && (!filter || p.filter===filter) &&
+        (day!=="yesterday" || p.period?.start===yesterday && p.period.end===yesterday) &&
+        (goal!=="schedule" || p.write && p.minute===480 && p.filter==="waiting") &&
+        (goal!=="contact" || p.target==="Avery");
+      if(!ok)console.log("Synthetic plan mismatch",id,{action:p.action,report:p.report,filter:p.filter,
+        requestedDay:p.period?.start===yesterday && p.period.end===yesterday,write:p.write,minute:p.minute,exactTarget:p.target==="Avery"});
+      passed=ok;
+      if(!ok)process.exitCode=1;
+    }catch{threw=true;process.exitCode=1}
+    record(id,passed,Date.now()-start,stages,threw);
   }
   async function writer(id:string,run:()=>Promise<void>){
+    if(await begin(id)) return;
     const stages:Timing[]=[],start=Date.now();
     try{
       await timings.run(stages,run);
@@ -62,7 +66,7 @@ export async function runPlans(){
   });
   await writer("synthetic",async()=>{
     const answer=await writeAnswer({question:cases[0][0],language:"simplified",purpose:"volume",
-      facts:{period:"last 30 days",people:[{ref:"{C1}",messages:17,activeDays:8},{ref:"{C2}",messages:10,activeDays:2}]}},authorized,true,["{C1}","17"]);
+      facts:{report:"volume",inbound:"contact",outbound:"team",criteria:["all"],tiedAtTop:1,period:"last 30 days",people:[{ref:"{C1}",messages:17,activeDays:8},{ref:"{C2}",messages:10,activeDays:2}]}},authorized,true,["{C1}","17"]);
     assert.ok(answer.includes("{C1}") && answer.includes("17"));
   });
 }

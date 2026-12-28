@@ -57,6 +57,83 @@ test("Pacific day rollover, shared ledger, pacing and quota stop",async()=>{
     assert.doesNotMatch(JSON.stringify(m.stats),/PRIVATE_CANARY|fixture/);
   }finally{ledger.close()}
 });
+test("release spaces every HTTP start and lets serial fixtures wait before starting their deadlines",async()=>{
+  const release=settings("release",{YUNI_GEMINI_KEY:"free-fixture"});
+  let time=100;
+  const starts:number[]=[],waits:number[]=[];
+  const durations=[1400,7000,0,0];
+  const m=meter({...release,limit:4},async()=>{
+    starts.push(time);
+    time+=durations[starts.length-1];
+    return Response.json({});
+  },tokens,undefined,async delay=>{waits.push(delay);time+=delay},()=>time);
+  await Promise.all(Array.from({length:3},()=>m.guarded(url,init)));
+  assert.deepEqual(starts,[100,6300,13300]);
+  assert.deepEqual(waits,[4800]);
+  await m.ready();
+  await m.ready();
+  await m.guarded(url,init);
+  assert.deepEqual(starts,[100,6300,13300,19500]);
+  assert.deepEqual(waits,[4800,6200]);
+  assert.equal(m.stats.waitingMs,11000);
+  assert.deepEqual(m.stats.responseMs,durations);
+  await m.ready();
+  await assert.rejects(m.guarded(url,init));
+  assert.equal(m.stats.stop,"budget");
+  assert.deepEqual(waits,[4800,6200]);
+});
+test("an aborted paced request uses no HTTP attempt or shared ledger reservation",async()=>{
+  const controller=new AbortController();
+  const release=settings("release",{YUNI_GEMINI_KEY:"free-fixture"});
+  let time=0,reservations=0;
+  const m=meter(release,async()=>Response.json({}),tokens,()=>{reservations++;return 0},
+    async(delay,signal)=>{
+      if(signal===controller.signal){
+        controller.abort();
+        signal.throwIfAborted();
+      }
+      time+=delay;
+    },()=>time);
+  await m.guarded(url,init);
+  await assert.rejects(m.guarded(url,{...init,signal:controller.signal}),{name:"AbortError"});
+  assert.deepEqual([m.stats.attempts,reservations,m.stats.stop,m.stats.waitingMs],[1,1,"",0]);
+  await m.guarded(url,init);
+  assert.deepEqual([m.stats.attempts,reservations,time],[2,2,6200]);
+});
+test("429 reports only bounded quota details and stops future HTTP requests",async()=>{
+  const hidden="PRIVATE_QUOTA_CANARY";
+  const type="type.googleapis.com/google.rpc.";
+  const minute="GenerateRequestsPerMinutePerProjectPerModel-FreeTier";
+  const day="GenerateRequestsPerDayPerProjectPerModel-FreeTier";
+  const quota=(...ids:string[])=>({"@type":type+"QuotaFailure",violations:ids.map(quotaId=>({quotaId,description:hidden}))});
+  const retry=(retryDelay:string)=>({"@type":type+"RetryInfo",retryDelay});
+  const native=(...details:unknown[])=>({error:{code:429,message:hidden,status:"RESOURCE_EXHAUSTED",details}});
+  const fixtures=[
+    {body:native(quota(minute),retry("1.73456789s")),header:"1",kind:"rate",ms:1735},
+    {body:[native(quota(minute,day))],header:"99999999999999999999",kind:"daily",ms:86400000},
+    {body:{error:{code:"rate_limit_exceeded",message:hidden}},header:"12",kind:"rate",ms:12000,compat:true},
+    {body:native(quota(day),retry("oversized "+hidden)),header:"Wed, 21 Oct 2015 07:28:00 GMT",kind:"daily",ms:0},
+    {body:{error:{message:hidden+" "+minute}},header:hidden,kind:"unknown",ms:null},
+    {body:{error:{message:hidden.repeat(1000),details:[quota(day)]}},header:"2",kind:"unknown",ms:2000},
+  ];
+  for(const {body,header,kind,ms,compat} of fixtures){
+    const release=settings("release",{YUNI_GEMINI_KEY:"free-fixture",YUNI_QA_TRANSPORT:compat?"compat":"native"});
+    const destination=compat?base+"/chat/completions":url;
+    const request=compat?{...init,headers:{authorization:"Bearer free-fixture"},body:JSON.stringify({model:flash})}:init;
+    let calls=0;
+    const m=meter(release,async()=>{
+      calls++;
+      return Response.json(body,{status:429,headers:{"retry-after":header,"x-private":hidden}});
+    },tokens,undefined,async()=>assert.fail("quota stop must not wait or retry"));
+    const [first,second]=await Promise.allSettled([m.guarded(destination,request),m.guarded(destination,request)]);
+    assert.equal(first.status,"fulfilled");
+    assert.equal(second.status,"rejected");
+    assert.deepEqual([calls,m.stats.stop],[1,"quota"]);
+    assert.deepEqual(summary(m.stats,flash,[]).quota,{kind,retryAfterMs:ms});
+    await m.ready();
+    assert.doesNotMatch(JSON.stringify(m.stats),/PRIVATE_QUOTA_CANARY|free-fixture|GenerateRequests/);
+  }
+});
 test("HTTP attempts include network failures and retries, preserving unknown usage",async()=>{
   let attempts=0;
   const m=meter({...config,limit:2},async()=>{
