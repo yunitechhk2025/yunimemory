@@ -151,3 +151,30 @@ test("an explicit recurring instruction proposes a schedule while a hypothetical
   const schema=requests[0].schema as {properties:{write:{description?:string}}};
   assert.match(schema.properties.write.description??"",/recurring.*proposal.*confirmation/);
 });
+
+test("list transitions keep the full date range of a count unless the request supplies a date",async t=>{
+  const selection={term:"Larch",source:"chat",absent:true} as const;
+  const focus={kind:"activity",report:"count",selection,language:"simplified",filter:"all",count:true,chinese:true} as const;
+  const next={action:"customers",report:"list",language:"english",selection:"previous",listSize:"all",
+    previous:true,periodOnly:false,period:"yesterday"};
+  const mock=mockGemini(t,(attempt,system)=>attempt===2 && system.includes("periodQuote")?
+    {...next,period:"unchanged"}:attempt===3?{...next,periodQuote:"昨天"}:next);
+  const ask=(q:string)=>planTurn(q,focus,{preview:true,customerAccess:true},allowed);
+  const same=groupGoal(await ask("And who are they?"),focus);
+  assert.equal(same.period,undefined);
+  assert.deepEqual(same.selection,selection);
+  const yesterday=groupGoal(await ask("昨天有哪些？"),focus);
+  assert.equal(yesterday.period?.start,mock[2].input.now.yesterday);
+  assert.deepEqual(yesterday.selection,selection);
+});
+
+test("two unsupported requests for all on continuation cannot lose the prior page size",async t=>{
+  const selection={term:"Pine",source:"saved",absent:false} as const;
+  const focus={kind:"activity",report:"list",selection,language:"english",filter:"all",count:false,chinese:false,
+    listSize:17,shown:17,offset:17,total:90} as const;
+  mockGemini(t,()=>({action:"customers",report:"list",previous:true,more:true,periodOnly:false,period:"unchanged",
+    language:"cantonese",selection,listSize:"all"}));
+  const plan=await planTurn("繼續",focus,{preview:false,customerAccess:true},allowed);
+  const goal=groupGoal(plan,focus);
+  assert.deepEqual([goal.listSize,goal.offset,goal.selection],[17,34,selection]);
+});

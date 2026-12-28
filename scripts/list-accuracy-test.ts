@@ -150,3 +150,46 @@ test("paging shares the last visible range with the planner and validates the ne
     }
   }
 });
+
+test("missing list facts trigger a structured repair, with counts and contact block bound before independent review",async t=>{
+  const {writeAnswer}=await import("../src/intelligence/model.ts");
+  const calls:string[]=[];
+  let reviewed="";
+  t.mock.method(pool,"query",async()=>({rows:[]}));
+  t.mock.method(globalThis,"fetch",async(_url:RequestInfo|URL,init?:RequestInit)=>{
+    const {messages}=JSON.parse(String(init?.body));
+    const system=messages[0].content;
+    const writer=system.includes("role writer");
+    calls.push(writer?"writer":"verifier");
+    const data=JSON.parse(messages[1].content);
+    if(!writer) reviewed=data.answer;
+    const result=!writer?{valid:true,requested:"standard"}:
+      system.includes("beforeTotal")?{beforeTotal:"Synced WhatsApp has ",betweenCounts:" contacts. This page shows the next ",afterShown:"."}:
+        {answer:"Here is the next page."};
+    return Response.json({choices:[{finish_reason:"stop",message:{content:JSON.stringify(result)}}]});
+  });
+  const facts={report:"list",totalContacts:86,shown:17,offset:17,requested:17,more:true,remaining:52,
+    contactBlock:"{CONTACTS}",introLimit:300};
+  const answer=await writeAnswer({question:"Continue",language:"english",facts,purpose:"list"},async()=>true,true,["86","17","{CONTACTS}"]);
+  assert.deepEqual(calls,["writer","writer","verifier"]);
+  assert.equal(answer,"Synced WhatsApp has 86 contacts. This page shows the next 17.\n{CONTACTS}");
+  assert.equal(reviewed,answer);
+});
+
+test("a repair cannot introduce its own digits, internal references or an empty separator",async t=>{
+  const {writeAnswer}=await import("../src/intelligence/model.ts");
+  t.mock.method(pool,"query",async()=>({rows:[]}));
+  let separator="",reviews=0;
+  t.mock.method(globalThis,"fetch",async(_url:RequestInfo|URL,init?:RequestInit)=>{
+    const {messages}=JSON.parse(String(init?.body));
+    const system=messages[0].content;
+    if(!system.includes("role writer")) reviews++;
+    const result=system.includes("beforeTotal")?{beforeTotal:"There are ",betweenCounts:separator,afterShown:"."}:{answer:"Missing facts"};
+    return Response.json({choices:[{finish_reason:"stop",message:{content:JSON.stringify(result)}}]});
+  });
+  const facts={report:"list",totalContacts:87,shown:17,offset:17,more:true,contactBlock:"{CONTACTS}",introLimit:300};
+  for(separator of [" contacts. Also synced 88. "," {C2} ","   ","{CONTACTS}"]){
+    await assert.rejects(writeAnswer({question:"Next",language:"english",facts,purpose:"list"},async()=>true,true,["87","17","{CONTACTS}"]));
+  }
+  assert.equal(reviews,0);
+});
