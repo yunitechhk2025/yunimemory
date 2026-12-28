@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {mkdir,writeFile} from "node:fs/promises";
 import {randomUUID} from "node:crypto";
+import {record,checks} from "./online/policy.ts";
 import {timings,type Timing} from "../src/diagnostics.ts";
 import {pool} from "../src/db.ts";
 import {config} from "../src/config.ts";
@@ -30,10 +31,10 @@ for(const [i,name] of ["Avery","Robin","Max","June","Ira","Juneau","Ellis","Sam"
   }
 }
 
-const results:{question:string;expected:string;passed:boolean;ms:number;stages:Timing[]}[]=[];
+const results:{question:string;expected:string;passed:boolean;ms:number;stages:Timing[];blocked?:boolean}[]=[];
 async function check(question:string,expected:string,valid:(text:string,scope?:CustomerFocus)=>boolean,focus?:CustomerFocus){
   const start=Date.now();
-  let passed=false;
+  let passed=false,threw=false;
   const stages:Timing[]=[];
   try{
     const result=await timings.run(stages,()=>orchestrate(question,{history:[],focus}));
@@ -41,12 +42,20 @@ async function check(question:string,expected:string,valid:(text:string,scope?:C
     if(scope && "kind" in scope)console.log("Synthetic scope",scope.report,scope.filter,scope.period,scope.total);
     passed=valid(result.text,scope) && stages.some(s=>s.stage==="verifier") && !/Number [AB]|哪一位客户|完整姓名|Google Drive|\{C\d+\}|private lookup/iu.test(result.text);
     return result.evidence?.scope;
-  }catch{return undefined}
+  }catch{threw=true;return undefined}
   finally{
+    record(expected,passed,Date.now()-start,stages,threw);
     results.push({question,expected,passed,stages,ms:Date.now()-start});
     console.log("Synthetic conversation",expected,passed);
     if(!passed){console.log(stages);process.exitCode=1;}
   }
+}
+async function follow(question:string,expected:string,valid:Parameters<typeof check>[2],focus:CustomerFocus|undefined){
+  if(!focus){
+    blocked(question,expected);
+    return;
+  }
+  return check(question,expected,valid,focus);
 }
 const nameCount=(name:string,n:number,day:string)=>(text:string,scope?:CustomerFocus)=>
   !!scope && "kind" in scope && scope.report==="volume" && scope.filter==="all" &&
@@ -55,7 +64,7 @@ const nameCount=(name:string,n:number,day:string)=>(text:string,scope?:CustomerF
 await Promise.all([
   (async()=>{
     const scope=await check("昨天跟哪个客户聊得最多？","Avery • 5",nameCount("Avery",5,yesterday));
-    await check("那前天呢？","Robin • 3",nameCount("Robin",3,earlier),scope);
+    await follow("那前天呢？","Robin • 3",nameCount("Robin",3,earlier),scope);
   })(),
   (async()=>{
     await check("分析最近一个月我应该优先跟进哪位客户？请选出最重要的一位。","Chris • urgent quote",s=>s.includes("Chris") && /报价|報價|合约|合同|席位|500/u.test(s));
@@ -103,9 +112,9 @@ const order=["Orchid 4","Orchid 3","Orchid 2","Orchid 1","Avery","Max","June","I
 const recent=await check("List the last 12 chat names","12 most recent of 14",(text,scope)=>
   !!scope && "kind" in scope && scope.total===14 && scope.shown===12 && !scope.period &&
   text.match(/…[0-9]{4}/gu)?.length===12 && !/Robin|Chris/.test(text) && order.every((name,i)=>text.indexOf(name+" …")>(i?text.indexOf(order[i-1]+" …"):-1)));
-const explained=await check("为什么只列了十二个？我跟更多人聊过。","Previous page and total",(text,scope)=>
+const explained=await follow("为什么只列了十二个？我跟更多人聊过。","Previous page and total",(text,scope)=>
   !!scope && "kind" in scope && scope.shown===12 && scope.total===14 && /12/.test(text) && /14/.test(text) && !text.includes("…"),recent);
-await check("Show me the next two","Remaining two",(text,scope)=>
+await follow("Show me the next two","Remaining two",(text,scope)=>
   !!scope && "kind" in scope && scope.offset===12 && scope.shown===2 && text.includes("Robin") && text.includes("Chris"),explained);
 await check("列出最近三個聊天對象","Three most recent in Chinese",(text,scope)=>
   !!scope && "kind" in scope && scope.shown===3 && scope.total===14 && !scope.period &&
@@ -118,23 +127,33 @@ await Promise.all(["What is River saved as and what is their WhatsApp profile na
     ["River – VIP customer","River Profile","Willow Studio"].every(value=>text.includes(value)) &&
     !text.includes("320"))));
 const {previewTurn}=await import("../src/admin/preview-memory.ts");
+function blocked(question:string,expected:string){
+  results.push({question,expected,passed:false,ms:0,stages:[],blocked:true});
+  checks.push({id:expected,outcome:"blocked",ms:0,stages:[]});
+  process.exitCode=1;
+}
 let token:string|undefined;
-for(const [question,expected,valid] of [
+for(const [question,expected,valid,requiresFocus] of [
   ["River 最新确认的席位需求是多少？","corrected request", (s:string)=>s.includes("320")],
-  ["我上一条问了你什么？","recalls the actual request", (s:string)=>/River/iu.test(s) && /席位|座位|名额/u.test(s)],
-  ["回到刚才的客户问题，再核对一次。","resume after interruption", (s:string)=>s.includes("320")],
+  ["我上一条问了你什么？","recalls the actual request", (s:string)=>/River/iu.test(s) && /席位|座位|名额/u.test(s),true],
+  ["回到刚才的客户问题，再核对一次。","resume after interruption", (s:string)=>s.includes("320"),true],
   ["列出最近三位联系人","displayed order", (s:string)=>s.includes("Orchid 4") && s.includes("Orchid 3")],
-  ["第二位的备注名是什么？","second displayed contact", (s:string)=>s.includes("Orchid 3") && !s.includes("Orchid 4")],
+  ["第二位的备注名是什么？","second displayed contact", (s:string)=>s.includes("Orchid 3") && !s.includes("Orchid 4"),true],
 ] as const){
+  if(requiresFocus && !token){
+    blocked(question,expected);
+    continue;
+  }
   const stages:Timing[]=[],start=Date.now();
-  let passed=false;
+  let passed=false,threw=false;
   try{
     const page=await timings.run(stages,()=>previewTurn(token,question,thread=>orchestrate(question,{thread,history:[]})));
     token=page.focus;
     passed=valid(page.result.text);
-    console.log("Synthetic memory",expected,passed,page.result.route,page.result.text.slice(0,240));
-  }catch{console.log("Synthetic memory failure",expected,stages)}
+    console.log("Synthetic memory",expected,passed);
+  }catch{threw=true;token=undefined}
   if(!passed)process.exitCode=1;
+  record(expected,passed,Date.now()-start,stages,threw);
   results.push({question,expected,passed,ms:Date.now()-start,stages});
 }
 await pool.query(`UPDATE linked_messages SET text_body=CASE WHEN from_me THEN 'Our Cedar offer' ELSE 'Review CEDAR' END
@@ -147,8 +166,8 @@ const topicCount=(total:number,term:string,source:string,absent=false)=>(text:st
 await Promise.all([
   (async()=>{
     const topic=await check("哪有多少个人在对话内容有谈及Cedar的","Two chats with Cedar",topicCount(2,"Cedar","chat"));
-    const negative=await check("没有谈及Cedar的有多少人","Twelve chats without Cedar",topicCount(12,"Cedar","chat",true),topic);
-    await check("And who are they?","Only chats without Cedar",(text,scope)=>
+    const negative=await follow("没有谈及Cedar的有多少人","Twelve chats without Cedar",topicCount(12,"Cedar","chat",true),topic);
+    await follow("And who are they?","Only chats without Cedar",(text,scope)=>
       !!scope && "kind" in scope && scope.report==="list" && scope.selection?.absent===true && scope.total===12 &&
       text.includes("Orchid 4") && !/Avery|River – VIP/.test(text),negative);
   })(),
@@ -180,10 +199,10 @@ const matchList=(offset:number,shown:number)=>(text:string,scope?:CustomerFocus)
 };
 const labelCount=await check("有多少个联系人的备注名包含 Maple？","120 matching saved names",(text,scope)=>
   !!scope && "kind" in scope && scope.report==="count" && scope.selection?.source==="saved" && scope.total===120 && text.includes("120"));
-await check("都列出来，一行一个","All 120 saved names on separate lines",matchList(0,120),labelCount);
+await follow("都列出来，一行一个","All 120 saved names on separate lines",matchList(0,120),labelCount);
 const firstNames=await check("List the first 31 contacts with Maple in the saved name, one per line.",
   "31 of 120 in order",matchList(0,31));
-await check("继续","Following 31 retain layout and selection",matchList(31,31),firstNames);
+await follow("继续","Following 31 retain layout and selection",matchList(31,31),firstNames);
 for(const [i,name] of ["Milo Lam","Milo Chan"].entries()){
   const phone=String(85290005101+i),jid=phone+"@s.whatsapp.net";
   await pool.query("INSERT INTO linked_chats(session_id,jid,phone_digits,saved_name,is_group) VALUES ($1,$2,$3,$4,false)",
@@ -196,25 +215,31 @@ for(const [i,name] of ["Milo Lam","Milo Chan"].entries()){
   }
 }
 let discussionToken:string|undefined;
-for(const [question,expected] of [
+for(const [index,[question,expected]] of [
   ["列出备注名里有 Milo 的联系人。","Two Milo contacts in order"],
   ["最後溝通分別聊什麼？","Training quote then delivery, in order"],
   ["我問分別聊什麼？你只需講聊什麼即可。不用又列一次兩人的名字。","Both topics without names"]
-]){
+].entries()){
+  const first=index===0;
+  if(!first && !discussionToken){
+    blocked(question,expected);
+    continue;
+  }
   const start=Date.now(),stages:Timing[]=[];
-  let passed=false;
+  let passed=false,threw=false;
   try{
     const page=await timings.run(stages,()=>previewTurn(discussionToken,question,thread=>orchestrate(question,{thread,history:[]})));
     const {text,route}=page.result;
     const training=text.search(/培[训訓]|[报報][价價]|三千|3,?000/u);
     const delivery=text.search(/交[货貨]|送[货貨到達达]|周五|週五|星期五/u);
-    passed=(!discussionToken ? text.includes("Milo Lam") && text.indexOf("Milo Chan")>text.indexOf("Milo Lam") :
+    passed=(first ? text.includes("Milo Lam") && text.indexOf("Milo Chan")>text.indexOf("Milo Lam") :
       route==="discuss" && training>=0 && delivery>training && !/Milo|5101|5102|\{C/iu.test(text)) &&
       stages.some(x=>x.stage==="verifier");
     discussionToken=page.focus;
-    console.log("Synthetic discussion",expected,passed,route,text.slice(0,240));
-  }catch{console.log("Synthetic discussion failure",expected,stages)}
+    console.log("Synthetic discussion",expected,passed);
+  }catch{threw=true;discussionToken=undefined}
   if(!passed) process.exitCode=1;
+  record(expected,passed,Date.now()-start,stages,threw);
   results.push({question,expected,passed,ms:Date.now()-start,stages});
 }
 await mkdir("data/qa",{recursive:true});

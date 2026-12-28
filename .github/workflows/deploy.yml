@@ -20,7 +20,7 @@
 #   WA_AGENT_* / TRANSCRIBE_API_KEY / GEMINI_VIDEO_API_KEY / GRAPH_API_VERSION
 #   GEMINI_VIDEO_REUSE_KEY is a production environment variable (true or false).
 #
-# Set GEMINI_API_KEY for first deployment or runner-based evaluation. Otherwise use the saved Gemini route on the host.
+# YUNI_QA_RELEASE_KEY is reserved for release checks. GEMINI_API_KEY is only for bootstrap.
 # First deploy clones the repo into DEPLOY_PATH if it is missing.
 # DEPLOY_USER must be root, or have passwordless sudo (for deploy.sh / docker).
 
@@ -49,8 +49,6 @@ jobs:
     environment: production
     permissions:
       contents: read
-    outputs:
-      on_host: ${{ steps.model.outputs.on_host }}
     timeout-minutes: 15
     services:
       postgres:
@@ -73,24 +71,18 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Evaluate fictional customer conversations
-        id: model
-        run: |
-          if [[ -z "$LLM_API_KEY" ]]; then
-            echo "on_host=true" >> "$GITHUB_OUTPUT"
-          else
-            npm run test:model:release
-            echo "on_host=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: npm run test:model:release
         env:
-          YUNI_TEST_DATABASE_URL: postgresql://yuni_test:yuni_test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
-          LLM_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
-          LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          LLM_MODEL: gemini-4-hydrogen
+          YUNI_TEST_DATABASE_URL: postgresql://yuni_test:yuni_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+          YUNI_QA_RELEASE_KEY: ${{ secrets.YUNI_QA_RELEASE_KEY != secrets.GEMINI_API_KEY && secrets.YUNI_QA_RELEASE_KEY != secrets.YUNI_QA_FREE_KEY && secrets.YUNI_QA_RELEASE_KEY || '' }}
+          YUNI_QA_TRANSPORT: ${{ vars.YUNI_QA_TRANSPORT }}
       - uses: actions/upload-artifact@v4
-        if: always() && steps.model.outputs.on_host != 'true'
+        if: always()
         with:
           name: model-evaluation
-          path: data/qa/customer-qa.model.json
+          path: |
+            data/qa/customer-qa.model.json
+            data/qa/online/release.json
           if-no-files-found: error
           retention-days: 14
   deploy:
@@ -154,15 +146,6 @@ jobs:
             git remote set-url origin "$REPO_URL"
             git fetch --prune origin main
             test "$(git rev-parse origin/main)" = "${{ github.sha }}" || { echo "Main changed since verification"; exit 1; }
-            if [[ "${{ needs.evaluate.outputs.on_host }}" == "true" ]]; then
-              candidate=$(mktemp -d)
-              trap 'rm -rf -- "$candidate"' EXIT
-              git archive "${{ github.sha }}" | tar -x -C "$candidate"
-              run_root bash "$candidate/deploy/evaluate-gemini.sh" "$candidate"
-            elif [[ "${{ needs.evaluate.outputs.on_host }}" != "false" ]]; then
-              echo "Missing Gemini evaluation outcome" >&2
-              exit 1
-            fi
             git checkout main
             git reset --hard origin/main
 

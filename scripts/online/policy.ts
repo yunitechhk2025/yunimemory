@@ -1,0 +1,98 @@
+import {setTimeout as wait} from "node:timers/promises";
+import {StageError,type Timing} from "../../src/diagnostics.ts";
+
+export const base="https://generativelanguage.googleapis.com/v1beta/openai";
+export const flash="gemini-3.5-flash-lite",hydrogen="gemini-4-hydrogen";
+export type Mode="flash"|"control"|"release"|"benchmark"|"planner";
+export function settings(mode:Mode,env:NodeJS.ProcessEnv){
+  const free=mode==="flash";
+  const name=free?"YUNI_QA_FREE_KEY":"YUNI_QA_RELEASE_KEY";
+  const key=env[name]?.trim();
+  if(!key || [env.LLM_API_KEY,env.GEMINI_API_KEY,env[free?"YUNI_QA_RELEASE_KEY":"YUNI_QA_FREE_KEY"]]
+    .some(value=>value?.trim()===key)) throw new Error("A separate "+name+" is required");
+  const transport=env.YUNI_QA_TRANSPORT||"native";
+  if(transport!=="compat" && transport!=="native") throw new Error("Invalid QA transport");
+  return {key,model:free?flash:hydrogen,transport,
+    limit:mode==="release"?200:mode==="benchmark"?1200:mode==="planner"?65:100};
+}
+export type Config=ReturnType<typeof settings>;
+export type Outcome="pass"|"mismatch"|"provider"|"quota"|"invalid_output"|"internal"|"blocked";
+export function classify(passed:boolean,stages:Timing[],threw=false):Outcome{
+  if(passed) return "pass";
+  const last=stages.at(-1);
+  if(last?.http===429) return "quota";
+  if(!last?.reason) return threw?"internal":"mismatch";
+  if(["timeout","provider","network","unavailable"].includes(last.reason)) return "provider";
+  if(["invalid_json","invalid_schema","incomplete","truncated","invalid_reply","missing_facts","rejected"].includes(last.reason))
+    return "invalid_output";
+  return "internal";
+}
+export type Result={id:string;outcome:Outcome;ms:number;stages:Timing[]};
+export const checks:Result[]=[];
+export function record(id:string,passed:boolean,ms:number,stages:Timing[],threw=false){
+  checks.push({id,outcome:classify(passed,stages,threw),ms,stages});
+}
+export function meter(config:Config,send:typeof fetch,usage:(body:unknown)=>{inputTokens:number|null;outputTokens:number|null},
+  reserve:()=>number=()=>0,sleep:(ms:number)=>Promise<void>=wait){
+  const stats={attempts:0,successes:0,http:{} as Record<string,number>,network:0,timeouts:0,
+    input:0,output:0,measured:0,waitingMs:0,stop:"",responseMs:[] as number[]};
+  function stop(reason:string):never{
+    stats.stop ||= reason;
+    throw new StageError("provider","QA provider stopped",stats.stop==="quota"?429:403);
+  }
+  const guarded:typeof fetch=async(url,init)=>{
+    if(stats.stop) stop(stats.stop);
+    const native=config.transport==="native";
+    const endpoint=native?"https://generativelanguage.googleapis.com/v1beta/models/"+config.model+":generateContent":base+"/chat/completions";
+    const headers=new Headers(init?.headers);
+    if(String(url)!==endpoint || init?.method!=="POST" || typeof init.body!=="string" ||
+      (native ? headers.get("x-goog-api-key")!==config.key || headers.has("authorization") :
+        headers.get("authorization")!=="Bearer "+config.key || headers.has("x-goog-api-key") ||
+        JSON.parse(init.body).model!==config.model)) stop("route");
+    for(;;){
+      if(stats.stop) stop(stats.stop);
+      if(stats.attempts>=config.limit) stop("budget");
+      init.signal?.throwIfAborted();
+      const delay=reserve();
+      if(delay<0) stop("budget");
+      if(!delay) break;
+      stats.waitingMs+=delay;
+      await sleep(delay);
+    }
+    stats.attempts++;
+    const start=performance.now();
+    let res:Response;
+    try{
+      res=await send(endpoint,{...init,redirect:"error"});
+    }catch(error){
+      if(init.signal?.aborted) stats.timeouts++; else stats.network++;
+      throw error;
+    }
+    const status=String(res.status);
+    stats.http[status]=(stats.http[status]??0)+1;
+    if(res.status===429) stats.stop="quota";
+    else if(res.status===401 || res.status===403) stats.stop="credential";
+    if(res.ok){
+      stats.successes++;
+      const body=await res.clone().json().catch(()=>null);
+      stats.responseMs.push(Math.round(performance.now()-start));
+      const {inputTokens,outputTokens}=usage(body);
+      if(inputTokens!==null && outputTokens!==null){
+        stats.measured++;
+        stats.input+=inputTokens;
+        stats.output+=outputTokens;
+      }
+    }
+    return res;
+  };
+  return {guarded,stats};
+}
+
+export function summary(stats:ReturnType<typeof meter>["stats"],model:string,rows:Result[]){
+  const rates=model===flash?[0.30,2.50]:[1.50,7.50];
+  const counts:Record<string,number>={};
+  for(const row of rows) counts[row.outcome]=(counts[row.outcome]??0)+1;
+  return {...stats,unknownUsage:stats.attempts-stats.measured,
+    measuredListUsd:stats.measured?(stats.input*rates[0]+stats.output*rates[1])/1e6:null,
+    counts,checks:rows};
+}

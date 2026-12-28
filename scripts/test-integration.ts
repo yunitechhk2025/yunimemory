@@ -71,6 +71,7 @@ try {
     await run("scripts/challenge.ts",{YUNI_TEST_DATABASE_URL:database.href},["--offline","--business="+suite,"--rounds=100"]);
   for(const suite of ["history","holdout","memory","memory-chat","memory-analysis","memory-transfer"])
     await run("scripts/challenge.ts",{YUNI_TEST_DATABASE_URL:database.href},["--offline","--evidence="+suite]);
+  await run("scripts/online-check.ts",{YUNI_TEST_DATABASE_URL:database.toString()});
   await run("scripts/intelligence/workflow.ts",{DATABASE_URL:urlFor(databaseNames[8])});
   const learning = { DATABASE_URL:urlFor(databaseNames[2]), WA_AGENT_PHONE_NUMBER_ID:"learning-test",
     WA_AGENT_VERIFY_TOKEN:"fixture", WA_AGENT_APP_SECRET:"fixture" };
