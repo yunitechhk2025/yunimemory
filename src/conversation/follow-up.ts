@@ -12,7 +12,7 @@ export type Clarification = Subject & {
 };
 export type CustomerFocus = CustomerRef | Clarification | Activity;
 export type Discussion = {offset:number;period?:import("./activity.ts").Period};
-export type SubjectState = {discussion?:Discussion;focus:CustomerFocus; origin?:string; rootId?:string; positions?:string[]};
+export type SubjectState = {directory?:{numbered:boolean};discussion?:Discussion;focus:CustomerFocus; origin?:string; rootId?:string; positions?:string[]};
 export type Task = SubjectState & {request:string;active:boolean;expires?:number; background?:{phone:string;request:string;expires:number}};
 export type Exchange = {question:string;answer?:string;status:"answered"|"failed"|"unconfirmed"|"pending";private:boolean};
 export type Thread = {previousReply?:string;turns:Exchange[];tasks:Task[]};
@@ -27,7 +27,7 @@ export function directReply(run:{conversationId:string;waId:string;afterId:strin
 
 export function checkpoint(task:SubjectState):SubjectState {
   const focus=task.focus;
-  return {focus:"phone" in focus?{...focus,label:""}:focus,origin:task.origin,rootId:task.rootId,positions:task.positions,discussion:task.discussion};
+  return {...(task.directory && {directory:task.directory}),focus:"phone" in focus?{...focus,label:""}:focus,origin:task.origin,rootId:task.rootId,positions:task.positions,discussion:task.discussion};
 }
 
 export function activeBackground(task:Task|undefined,now:number){

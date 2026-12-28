@@ -87,7 +87,10 @@ function evaluate(row:Scenario,path:Path,result:Result){
     assert.equal(f.tiedAtTop,leaders.length);
     for(const x of leaders.slice(0,3)) assert.ok(reply.includes(x.name+" …"),"missing tied leader "+x.name);
   }
-  if(e.report==="list" && groups.length<=8) for(const x of groups) assert.ok(reply.includes(x.name+" …"));
+  if(e.report==="list"){
+    assert.equal(f.shown,groups.length);
+    for(const x of groups) assert.ok(reply.includes(x.name+" …"));
+  }
   return f.totalContacts+" contacts · "+f.messages+" messages";
 }
 

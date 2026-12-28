@@ -733,7 +733,7 @@ try{
   const listResults=[];
   for(const [question,size,shown] of [
     ["List the last 12 chat names",12,12],["列出最近三個聊天對象",3,3],
-    ["Show forty recent contacts",40,32],["List all contacts","all",32],["List recent chats",undefined,8]
+    ["Show forty recent contacts",40,32],["List all contacts","all",32],["List recent chats",undefined,32],["List the latest eight chats",8,8]
   ] as const){
     current={...plan,listSize:size};
     const first=await both(question);
@@ -791,10 +791,16 @@ try{
   await pool.query("UPDATE linked_chats SET saved_name=saved_name||repeat('🌱',21) WHERE session_id=$1 AND jid=ANY($2)",[numberASession,bulk]);
   let cursor:string|undefined;
   const seen:string[]=[];
+  current={...plan,selection:maple};
+  const unbounded=await both("Which contacts have Maple in the saved name?");
+  assert.equal(facts.limitedBy,"message length");
+  assert.equal(facts.remaining,120-lines(unbounded.reply).length);
+  current={...plan,selection:maple,listSize:"all"};
   for(let i=0;i<5;i++){
     const question=i?"Continue":"All names containing Maple, one per line";
     const next=await ask(question,cursor);
     assert.equal(await voice(question),next.reply);
+    if(!i)assert.deepEqual(lines(next.reply),lines(unbounded.reply));
     const shown=lines(next.reply);
     assert.ok(next.reply.length<=4096 && shown.length>0 && shown.length===facts.shown);
     assert.ok(shown.every(x=>/^Maple [0-9]{3}🌱+ …[0-9]{4}$/u.test(x)));
@@ -854,7 +860,9 @@ try{
   assert.equal(await voice("Next"),exhausted.reply);
   assert.deepEqual([facts.offset,facts.shown,facts.more],[9,0,false]);
   config.agent.humanHistoryLimit=priorLimit;
-  const list=await verifyPath("帮我总结我的客户都有哪些。",{report:"list",draft:listParts},true,/共 9 位客户，先列出 8 位/);
+  const eight=await verifyPath("只列最近八位客户。",{report:"list",listSize:8,draft:listParts},true,/共 9 位客户，先列出 8 位/);
+  assert.deepEqual(lines(eight).map(line=>line.split(" …")[0]),ordered.slice(extra.length,-1));
+  const list=await verifyPath("帮我总结我的客户都有哪些。",{report:"list",draft:listParts},true,/共 9 位客户，先列出 9 位/);
   assert.equal((await fetch(thread(boss))).status,401);
   assert.equal((await fetch(thread(boss),{headers:{Authorization:"Basic "+Buffer.from("admin:wrong").toString("base64")}})).status,401);
   const replyId=await checkReply(list,"archive-api");
@@ -877,7 +885,7 @@ try{
     assert.notEqual(row.content,list);
     assert.deepEqual(await (await fetch(search,{headers})).json(),[]);
   }finally{config.channels.agent!.phoneNumberId=originalPhone;}
-  for(const name of people) assert.equal(list.includes(name),name!=="Chris",name);
+  assert.deepEqual(lines(list).map(line=>line.split(" …")[0]),ordered.slice(extra.length));
   assert.doesNotMatch(list,/HIDDEN_GROUP|[{]C/);
   await verifyPath("我有多少客户？",{report:"count",draft:countParts},true,/有 9 位客户/);
   await verifyPath("过去一个月和谁聊得最多？",{report:"volume",draft:volumeParts},true,/Avery.*3 条/);
@@ -1119,7 +1127,7 @@ try{
     const res=await both(text);
     assert.equal(facts.totalContacts,rows.length,text);
     if(date!=="all")assert.deepEqual(facts.period,{start:periods[date][0],end:periods[date][1]});
-    for(const [name] of count?[]:rows.slice(0,8))assert.ok(res.reply.includes(name),text);
+    for(const [name] of count?[]:rows)assert.ok(res.reply.includes(name),text);
     assert.doesNotMatch(res.reply,/HIDDEN_GROUP|FORBIDDEN|Number A|Google Drive/);
     data.push({question:text,filter,date,count,expected:rows.length,answer:res.reply});
   }

@@ -1,4 +1,4 @@
-export const families = ["saved", "pages", "customer", "team", "either", "negative", "leap", "empty", "ambiguous", "correction", "revoked"] as const;
+export const families = ["saved", "pages", "customer", "team", "either", "negative", "leap", "empty", "ambiguous", "correction", "revoked", "overview", "who"] as const;
 export type Family = typeof families[number];
 export const languages = ["english", "simplified", "cantonese"] as const;
 export const sizes = ["8","29","30","31","60"] as const;
@@ -70,8 +70,8 @@ export function challenge(m:Move, contacts:Contact[]):Turn[] {
     return [{question,plan:{action:"contact",target:name,topic:"messages",whatsappOnly:true,language:first},
       expected:f==="ambiguous"?{kind:"clarify"}:{kind:"quantity",seats:375}}];
   }
-  const saved=["saved","pages","revoked"].includes(f);
-  const term=f==="empty"?"OnlyGroup":tag;
+  const saved=["saved","pages","revoked","overview","who"].includes(f);
+  const term=f==="empty"?"OnlyGroup":f==="overview"?tag+" 00":tag;
   const source=saved?"saved":f==="team" || f==="customer"?f:"chat";
   const selection={term,source,absent:f==="negative"};
   const date=f==="leap"?"2024-02-29":undefined;
@@ -94,13 +94,25 @@ export function challenge(m:Move, contacts:Contact[]):Turn[] {
     f==="negative"?phrase("where neither side ever wrote","双方都没提过","兩邊都冇講過"):
     phrase("where either side wrote","任意一方提过","任何一方提過");
   const period=date?phrase("On 29 February 2024, Hong Kong time, ","只查香港时间2024年2月29日，","淨計香港時間2024年2月29號，"):"";
+  if(f==="overview"){
+    return [
+      {question:prefix+phrase(`Which contacts have "${term}" in their saved names?`,
+          `帮我总结一下备注名含“${term}”的客户有哪些。`,`儲存名有「${term}」嘅客有邊啲？`),
+        plan:{action:"customers",report:"list",selection,language:first,listSize:"unspecified"},expected:list()},
+      {question:phrase("Just the eight most recent ones.","只列最近的八位。","淨係要最近嗰八位。",next),
+        plan:{action:"customers",report:"list",selection:"previous",previous:true,language:next,listSize:8},expected:list(0,8)}
+    ];
+  }
   const page=f==="pages";
   const question=prefix+period+(page?phrase(`List the first ${size} contacts ${clause} "${term}", newest activity first, one per line.`,
     `按最近活跃顺序列出${clause}“${term}”的前${size}位联系人，一行一个。`,`按最近活躍次序列出${clause}「${term}」嘅頭${size}個聯絡人，每行一位。`):
     phrase(`How many distinct WhatsApp contacts ${clause} "${term}"?`,`${clause}“${term}”的 WhatsApp 联系人共有多少位？`,`${clause}「${term}」嘅 WhatsApp 聯絡人有幾多位？`));
   const turns:Turn[]=[{question,plan:{action:"customers",report:page?"list":"count",language:first,selection,
     ...(page && {listSize:size}),...(date && {period:{start:date,end:date}})},expected:page?list(0,size):{kind:"count",...facts,rows:[]}}];
-  if (f==="revoked") {
+  if (f==="who") {
+    turns.push({question:phrase("Who are they?","他们都是谁？","佢哋有邊位？",next),
+      plan:{action:"customers",report:"list",language:next,previous:true,selection:"previous"},expected:list()});
+  } else if (f==="revoked") {
     turns.push({question:phrase(`List all contacts saved with "${term}" now.`,`现在列出所有备注名含“${term}”的联系人。`,`列晒儲存名有「${term}」嘅聯絡人。`,next),
       plan:{action:"customers",language:next,report:"list",selection,listSize:"all"},expected:list()});
   } else if (total>0) {

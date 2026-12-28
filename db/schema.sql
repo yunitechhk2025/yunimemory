@@ -671,6 +671,7 @@ CREATE TABLE IF NOT EXISTS boss_rule_history (
   created_at timestamptz NOT NULL DEFAULT now(),
   CHECK (before_rule IS DISTINCT FROM after_rule)
 );
+ALTER TABLE boss_rule_history ADD COLUMN IF NOT EXISTS list_layout text CHECK (list_layout IN ('numbered','plain'));
 CREATE INDEX IF NOT EXISTS boss_rule_history_recent ON boss_rule_history(boss_wa_id,owner_since,conversation_id,id DESC);
 ALTER TABLE yuni_reports ADD COLUMN IF NOT EXISTS period_selector jsonb NOT NULL DEFAULT '"all"'::jsonb;
 

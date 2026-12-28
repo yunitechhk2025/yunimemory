@@ -33,7 +33,7 @@ async function choose(available:Family[],results:Result[]) {
     "Use previous failures to probe a related weakness in an untried family, otherwise maximize new coverage. "+
     "saved tests all 120 saved names, pages tests continuing explicit size, customer/team/either test mistaken speakers, "+
     "negative excludes prior mentions, leap probes HK midnight, empty is group-only, ambiguous shares a first name, "+
-    "correction challenges outdated quantities, revoked removes boss access mid-thread. "+
+    "correction challenges outdated quantities, revoked removes boss access mid-thread, overview asks for names then eight, who asks for names after a count. "+
     "Choose the first and next languages, style and page size to trigger subtle mistakes. Mix languages when useful.",
     {available,previous:results.map(({id,path,turn,errors})=>({id,path,turn,errors}))},
     async()=>true,v=>move(v,available),2,{type:"object",properties,required:Object.keys(properties),additionalProperties:false});

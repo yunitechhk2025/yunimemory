@@ -63,10 +63,10 @@ function modelFixture(t:TestContext,review:(answer:string)=>boolean=()=>true){
   return stages;
 }
 
-test("authorized preview and boss lists preserve the default page and an explicit complete list",async t=>{
+test("authorized preview and boss lists show every fitting row by default and honor an explicit limit",async t=>{
   evidenceFixture(t);
   const stages=modelFixture(t);
-  for(const [question,listSize,shown] of [[overview,"unspecified",8],[allNames,"all",9]] as const){
+  for(const [question,listSize,shown] of [[overview,"unspecified",9],[allNames,"all",9],["只列前八位",8,8]] as const){
     const plan=decode({action:"customers",language:"simplified",period:"unspecified",selection:"standard",
       report:"list",listSize,draft:listDraft},question,"2026-12-28")!;
     for(const access of [consoleReader,boss] as const){
@@ -77,7 +77,7 @@ test("authorized preview and boss lists preserve the default page and an explici
       assert.match(reply,new RegExp(`有 9 位客户，本页显示 ${shown} 位`));
     }
   }
-  assert.deepEqual(stages,["verifier","verifier","verifier","verifier"]);
+  assert.deepEqual(stages,Array(6).fill("verifier"));
 });
 
 test("valid simple drafts stay eligible with explicit false flags that leave the plan unchanged",async t=>{
@@ -89,7 +89,7 @@ test("valid simple drafts stay eligible with explicit false flags that leave the
     for(const access of [consoleReader,boss] as const){
       const e=await groupEvidence(access,groupGoal(plan),question);
       const reply=await renderEvidence(question,plan.language,e,async()=>true,[],plan.draft);
-      if(report==="list") assert.deepEqual(reply.split("\n").slice(1),expectedNames.slice(0,8));
+      if(report==="list") assert.deepEqual(reply.split("\n").slice(1),expectedNames);
       else assert.match(reply,/\b9 distinct contacts\b/u);
     }
   }
@@ -107,7 +107,7 @@ test("a rejected draft uses the verified writer fallback and a revoked grant sto
     selection:"standard",draft:listDraft},overview,"2026-12-28")!;
   const e=await groupEvidence(boss,groupGoal(plan),overview);
   const render=()=>renderEvidence(overview,plan.language,e,async()=>true,[],plan.draft);
-  assert.deepEqual((await render()).split("\n").slice(1),expectedNames.slice(0,8));
+  assert.deepEqual((await render()).split("\n").slice(1),expectedNames);
   assert.deepEqual(stages,["verifier","writer","verifier"]);
   revoke=true;
   await assert.rejects(render(),{reason:"access"});
@@ -192,4 +192,23 @@ test("a repair cannot introduce its own digits, internal references or an empty 
     await assert.rejects(writeAnswer({question:"Next",language:"english",facts,purpose:"list"},async()=>true,true,["87","17","{CONTACTS}"]));
   }
   assert.equal(reviews,0);
+});
+
+test("an unnumbered list uses the complete authorized selection and respects smaller configured limits",async t=>{
+  evidenceFixture(t);
+  const plan=decode({action:"customers",report:"list",language:"english",selection:"standard"},
+    "Which contacts have we spoken to?","2026-12-28")!;
+  const original=config.agent.humanHistoryLimit;
+  t.after(()=>{config.agent.humanHistoryLimit=original;});
+  for(const access of [consoleReader,boss] as const){
+    for(const limit of [5,30,100]){
+      config.agent.humanHistoryLimit=limit;
+      const e=await groupEvidence(access,groupGoal(plan),"Which contacts have we spoken to?");
+      assert.deepEqual(e.positions,people.slice(0,limit).map(person=>person.id));
+      assert.ok(e.scope && "kind" in e.scope);
+      const next=groupGoal({...plan,more:true},e.scope);
+      assert.equal(next.offset,Math.min(limit,people.length));
+      assert.equal(next.listThrough,e.scope.listThrough);
+    }
+  }
 });

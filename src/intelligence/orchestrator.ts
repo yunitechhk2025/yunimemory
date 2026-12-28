@@ -1,3 +1,5 @@
+import {say} from "../language.ts";
+import {directory,directoryEnabled,directoryLanguage,volumeTable} from "./directory.ts";
 import {sharedAccess} from "./shared-access.ts";
 import {measure,StageError} from "../diagnostics.ts";
 import {organizationPrompt} from "../learning.ts";
@@ -17,7 +19,7 @@ import {conversationWorkflow} from "./workflow.ts";
 import { activeBackground,type CustomerFocus,type Task,type Thread } from "../conversation/follow-up.ts";
 import { DiscussionRequired,trace,planTurn,writeAnswer,bindFacts,decide,record,type Plan,type Authorize } from "./model.ts";
 import { discussionEvidence,discussionPageSize,explainList,groupEvidence,groupGoal,allowed,individual,type Evidence } from "./evidence.ts";
-import { checkOwner,personal,preferences,type Owner } from "./owner.ts";
+import { checkOwner,personal,preferences,listLayout,type Owner } from "./owner.ts";
 import { redactSensitive } from "../sensitive.ts";
 
 type Channel = {owner:Owner;isolated?:boolean;focus?:never;history?:never} | {owner?:never;focus?:CustomerFocus;history:ChatMessage[];thread?:Thread};
@@ -131,11 +133,12 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
   const tasks=canRead?thread.tasks:[];
   const active=tasks.find(t=>t.active);
   const prior=active?.focus??(canRead?channel.focus:undefined);
-  const previousReply=active && thread.turns.at(-1)?.status==="answered" ? thread.previousReply:undefined;
+  const v2=directoryEnabled(owner?.waId);
+  const previousReply=!(v2 && active?.directory) && active && thread.turns.at(-1)?.status==="answered" ? thread.previousReply:undefined;
   const canUsePrevious=previousReply && reader ? allowed(reader):undefined;
   const checkPrevious=canUsePrevious ? async()=>await authorize() && await canUsePrevious():authorize;
   const history=thread.turns.length?recentMessages(thread.turns):channel.history??[];
-  const plan=await planTurn(question,prior,{preview:!owner,customerAccess:canRead,preferences:rules,learnedStyles:saved,
+  const plan=await planTurn(question,prior,{...(v2 && {directoryTools:directoryLanguage}),preview:!owner,customerAccess:canRead,preferences:rules,learnedStyles:saved,
     recent:history,previousReply,pending:owner?.pending},checkPrevious,tasks);
   const selected=plan.task?tasks[plan.task-1]:active;
   const explainContact=plan.action==="explain" && !plan.target && selected?.active &&
@@ -151,6 +154,17 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
     text:await writeAnswer({question,language,facts,purpose:action,preferences:prefs,
       previousReply:action==="chat" || action==="explain"?previousReply:undefined},checkPrevious,verify),route:action,private:privateTurn
   });
+  if(v2 && reader && canRead){
+    const result=await measure("evidence",()=>directory({scope:reader,plan:p,question,rules,authorize,selected,layout:owner?()=>listLayout(owner):undefined}));
+    if(result==="clarify") return response({scopeUnclear:true,askForOneMissingDetail:true,currentRecordsRetrieved:false});
+    if(result && result.evidence.scope){
+      const {evidence,text}=result;
+      if(turn) turn.route="customers";
+      return {text,evidence,private:true,route:"customers",task:{focus:result.evidence.scope,positions:evidence.positions,
+        directory:{numbered:result.numbered},active:true,
+        request:p.more && selected?selected.request:question,origin:p.more && selected?selected.origin:owner?.triggerMessageId}};
+    }
+  }
   const discuss=async():Promise<Response>=>{
     if(!reader || !canRead) return response({customerSearchAllowed:false,preview:!owner});
     if(!selected?.positions?.length || !("kind" in selected.focus))
@@ -211,7 +225,7 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
            "kind" in selected.focus && selected.focus.report==="list"){
           goal.subjects=selected.positions;
         }
-        evidence=await measure("evidence",()=>groupEvidence(scope,goal,subject,p.targets));
+        evidence=await measure("evidence",()=>groupEvidence(scope,goal,subject,p.targets,undefined,v2));
         if(continuing && resolved && "kind" in resolved && resolved.selection && record(evidence.facts) &&
           (goal.report==="count" || goal.report==="list")){
           evidence.facts={...evidence.facts,previousSelection:resolved.selection};
@@ -235,7 +249,9 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
     let text:string;
     try{
       const priorAnswer=selected?.active && continuing && !p.target && !p.position && !p.periodOnly && !p.period && !p.when ? previousReply:undefined;
-      text=await renderEvidence(subject,language,evidence,authorize,prefs,p.draft,checkDiscussion,priorAnswer);
+      const table=v2 && action==="customers" && !continuing?volumeTable(evidence,language):undefined;
+      if(table && (!await authorize() || !await evidence.authorize())) throw new StageError("access","Read expired");
+      text=table??await renderEvidence(subject,language,evidence,authorize,prefs,p.draft,checkDiscussion,priorAnswer);
     }catch(err){
       if(checkDiscussion && err instanceof DiscussionRequired) return discuss();
       throw err;
@@ -250,10 +266,21 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
     return {text,evidence,private:true,route:plan.action,task};
   }
   if(ruleActions.includes(action)){
+    const saveStatus=(status:string)=>({text:say(language,"Personal preference","个人偏好","個人偏好")+" · "+status,private:true,route:action});
+    if(!owner && v2 && action==="remember")
+      return saveStatus(say(language,"Read-only preview, not saved","只读预览，未保存","唯讀預覽，未儲存"));
     if(!owner) return response({readOnlyPreview:true,accessToPersonalRules:false,changed:false});
     const exclusive=!["preferences","history","schedules"].includes(action);
-    const receipt=await measure("memory",()=>memoryAccess(exclusive,authorize,()=>personal(owner,p,question)))
+    const receipt:unknown=await measure("memory",()=>memoryAccess(exclusive,authorize,()=>personal(owner,p,question,v2)))
       .catch(()=>({verified:false,doNotRepeat:true}));
+    if(v2 && action==="remember"){
+      if(!record(receipt) || typeof receipt.verifiedRule!=="string" || !receipt.verifiedRule || receipt.layoutVerified===false)
+        return saveStatus(say(language,"Save unconfirmed","未确认保存","未能確認已儲存"));
+      if(receipt.layoutVerified===true){
+        const layout=receipt.listLayout==="numbered"?say(language,"Numbered items","逐项编号","逐項編號"):say(language,"Plain list","不编号","不編號");
+        return saveStatus([say(language,"Saved","已保存","已儲存"),say(language,"Chat and message lists","聊天和消息列表","對話及訊息清單"),layout].join(" · "));
+      }
+    }
     return response(receipt);
   }
   if(action==="workspace") {

@@ -1,3 +1,4 @@
+import {matchesOverview} from "./online/overview.ts";
 import {begin} from "./online/release.ts";
 import assert from "node:assert/strict";
 import {mkdir,writeFile} from "node:fs/promises";
@@ -74,10 +75,7 @@ const nameCount=(name:string,n:number,day:string)=>(text:string,scope?:CustomerF
     await check("how many custom do i have","9 distinct contacts",(s,scope)=>
       !!scope && "kind" in scope && scope.report==="count" && scope.total===9 && /\b(9|nine)\b/iu.test(s));
 }
-await check("帮我总结我的客户都有哪些。","Chinese contact list • first 8 of 9",(text,scope)=>
-  !!scope && "kind" in scope && scope.report==="list" && scope.total===9 && /[\u4e00-\u9fff]/u.test(text) &&
-  !text.includes("Chris") && /9|九/u.test(text) &&
-  ["Avery","Max","June","Ira","Juneau","Ellis","Sam","Robin"].every(name=>text.includes(name+" …")));
+await check("帮我总结我的客户都有哪些。","Chinese contact list • all 9 in activity order",matchesOverview);
 const direct=results.filter(r=>r.passed && r.stages.some(s=>s.stage==="verifier" && !s.reason) && !r.stages.some(s=>s.stage==="writer"));
 console.log("Verified without separate writer",direct.length);
 if(!direct.length) process.exitCode=1;

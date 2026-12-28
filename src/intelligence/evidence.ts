@@ -69,15 +69,22 @@ export function contactListLimit(historyLimit:number){
   if(!Number.isFinite(historyLimit) || historyLimit<1) return 0;
   return historyLimit<30 ? Math.floor(historyLimit) : nameCapacity;
 }
-function contactLines(rows:Entry[],goal:Activity){
+type DirectoryFormat={deadline:number;numbered:boolean;header:string};
+function contactLines(rows:Entry[],goal:Activity,format?:DirectoryFormat){
   const clean=(v:string)=>plainWhatsApp(v.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu," ")).replace(/[\uD800-\uDFFF]/gu,"�");
   const detailed=rows.map(row=>clean(displayNames(row,row.id)));
   const primary=rows.map(row=>clean(label([row.saved_name,row.notify_name,row.verified_name].find(v=>v?.trim())??"",row.id)));
-  const budget=textLimit-240;
-  const richSize=detailed.join("\n").length;
+  const decorate=(values:string[])=>format ? values.map((line,i)=>{
+    const time=goal.filter==="waiting" && !goal.nameOnly && rows[i].lastTime;
+    return (format.numbered?String((goal.offset??0)+i+1)+". ":"")+line+(time?" · "+time:"");
+  }):values;
+  const rich=decorate(detailed),short=decorate(primary);
+  const names=goal.nameOnly?decorate(rows.map((r,i)=>clean(safe(r.saved_name??"").trim())||primary[i])):undefined;
+  const budget=textLimit-(format?format.header.length+48:240);
+  const richSize=rich.join("\n").length;
   const compact=!goal.includeAliases && (goal.compact===true ||
-    (richSize>budget && primary.join("\n").length<richSize));
-  const lines=goal.nameOnly?rows.map((r,i)=>clean(safe(r.saved_name??"").trim())||primary[i]):compact?primary:detailed;
+    (richSize>budget && short.join("\n").length<richSize));
+  const lines=names??(compact?short:rich);
   let used=0,shown=0;
   for(const line of lines){
     const cost=line.length+(shown?1:0);
@@ -89,8 +96,8 @@ function contactLines(rows:Entry[],goal:Activity){
 }
 
 export type Entry=ContactNames & {id:string;n:number;days:number;received:number;prev:number;waiting:boolean;last:string;
-  reply_minutes:number|null; status?:"activity"|"noActivity"|"outsideCriteria"|"unavailable";
-  samples?:{speaker:ArchiveDirection;day:string;hkt:string;body:string|null;type?:string;priority?:number}[]};
+  lastTime?:string;reply_minutes:number|null; status?:"activity"|"noActivity"|"outsideCriteria"|"unavailable";
+  samples?:{messageId?:string;speaker:ArchiveDirection;day:string;hkt:string;body:string|null;type?:string;priority?:number}[]};
 
 const specialists:Partial<Record<Report,string>>={
   importance:"Rank follow-up priority using the latest need, unanswered requests, urgency and commitments. Engagement is not revenue.",
@@ -139,7 +146,7 @@ async function readPage(scope:Scope,goal:Activity,depth=5,deadline?:number,terms
   const previous=start && end ? addDays(start,-1-Math.round((Date.parse(end)-Date.parse(start))/86400000)):undefined;
   const expert=specialists[report];
   const priority=report==="importance";
-  const requested=goal.listSize==="all"?nameCapacity:goal.listSize??8;
+  const requested=typeof goal.listSize==="number"?goal.listSize:nameCapacity;
   const limit=report==="list"?Math.min(requested,contactListLimit(config.agent.humanHistoryLimit)):
     Math.min(config.agent.humanHistoryLimit,research?16:priority?64:expert?16:report==="volume" || report==="risk"?3:8);
   const criteria:Filter[]=[...goal.within??[],goal.filter];
@@ -216,7 +223,8 @@ async function readPage(scope:Scope,goal:Activity,depth=5,deadline?:number,terms
       FROM requested r LEFT JOIN measured m ON m.id=r.id LEFT JOIN matched mt ON mt.id=r.id
     ), page AS (
       SELECT r.id,r.status,coalesce(q.saved_name,m.saved_name) AS saved_name,coalesce(q.notify_name,m.notify_name) AS notify_name,
-        coalesce(q.verified_name,m.verified_name) AS verified_name,coalesce(m.n,0) AS n,m.days,m.received,m.prev,m.waiting,m.last,m.reply_minutes
+        coalesce(q.verified_name,m.verified_name) AS verified_name,coalesce(m.n,0) AS n,m.days,m.received,m.prev,m.waiting,m.last,m.reply_minutes,
+        to_char(m.stamp AT TIME ZONE 'Asia/Hong_Kong','HH24:MI') AS "lastTime"
       FROM results r LEFT JOIN measured m ON m.id=r.id LEFT JOIN requested q ON q.id=r.id
       ORDER BY array_position($15,r.id), CASE WHEN $6='importance' AND (SELECT count(*) FROM matched)>$7 THEN waiting END DESC,
         CASE WHEN $6='volume' THEN n WHEN $6='risk' THEN prev-n END DESC,
@@ -238,7 +246,7 @@ async function readPage(scope:Scope,goal:Activity,depth=5,deadline?:number,terms
             SELECT *,row_number() OVER (ORDER BY ${historyOrderSql("$16")})::int AS priority
             FROM ranked
           )
-          SELECT json_agg(json_build_object('day',day,'hkt',to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI'),
+          SELECT json_agg(json_build_object('messageId',message_id::text,'day',day,'hkt',to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI'),
             'speaker',CASE WHEN incoming THEN 'inbound' ELSE 'outbound' END,'body',body,'type',type,'priority',priority)
             ORDER BY sent_at DESC,message_id DESC) FROM samples WHERE priority<=$16
         ) WHEN $9 AND $6<>'investigate' THEN (SELECT json_agg(x) FROM (SELECT day,to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS hkt,CASE WHEN incoming THEN 'inbound' ELSE 'outbound' END AS speaker,body
@@ -249,19 +257,24 @@ async function readPage(scope:Scope,goal:Activity,depth=5,deadline?:number,terms
   return {row,entries:(row.people??[]) as Entry[],report,period,criteria,previous,priority,expert,requested,limit,selection};
 }
 
-export async function groupEvidence(scope:Scope,goal:Activity,question:string,targets?:string[]):Promise<Evidence> {
+export async function measureDirectory(scope:CustomerAccess,goal:Activity,deadline:number){
+  const {row}=await readPage(scope,{...goal,report:"count",count:true},5,deadline);
+  return {total:Number(row.total),through:String(row.through??"0")};
+}
+
+export async function groupEvidence(scope:Scope,goal:Activity,question:string,targets?:string[],format?:DirectoryFormat,traceSources=false):Promise<Evidence> {
   const authorize=allowed(scope);
   if(goal.report==="investigate"){
     if(scope!==consoleReader && "job" in scope) throw Error("Interactive reports only");
     return investigate(scope,goal,question,authorize,targets,
-      (page,depth,deadline,terms,prior)=>readPage(scope,page,depth,deadline,terms,prior),e=>goal.nameOnly && e.saved_name?safe(e.saved_name):displayNames(e,e.id));
+      (page,depth,deadline,terms,prior)=>readPage(scope,page,depth,deadline,terms,prior),e=>goal.nameOnly && e.saved_name?safe(e.saved_name):displayNames(e,e.id),traceSources);
   }
   if(goal.subjects || targets) throw Error("Invalid report scope");
-  const {row,entries,report,period,criteria,previous,priority,expert,requested,limit,selection}=await readPage(scope,goal);
+  const {row,entries,report,period,criteria,previous,priority,expert,requested,limit,selection}=await readPage(scope,goal,5,format?.deadline);
   const names=new Map<string,string>();
   const counts=selection && selection.source!=="saved" ? {matchingMessages:row.hits,messagesInSelectedChats:row.messages}:{messages:row.messages};
   if(report==="list"){
-    const {block,shown,compact,introLimit}=contactLines(entries,goal);
+    const {block,shown,compact,introLimit}=contactLines(entries,goal,format);
     const page=pageFacts(goal,row.total,shown);
     const remaining=Math.max(0,row.total-page.offset-shown);
     const limitReason=shown<entries.length || limit===nameCapacity?"message length":"configured limit";

@@ -3,7 +3,7 @@ import {config} from "./config.ts";
 import {redactSensitive} from "./sensitive.ts";
 
 type RuleTurn = {generation:string;conversation:string;trigger:string};
-type Change = {kind:"save"; rule:string; source?:string} | {kind:"edit";id:string;rule:string;version?:string}
+type Change = {kind:"save"; rule:string; source?:string; layout?:"numbered"|"plain"} | {kind:"edit";id:string;rule:string;version?:string;layout?:"numbered"|"plain"}
   | {kind:"forget";id:string;version?:string} | {kind:"undo"};
 type Rule = {id:string; rule:string};
 export async function recentRules(waId:string,turn:RuleTurn) {
@@ -81,8 +81,8 @@ export async function changeRule(waId:string,turn:RuleTurn,change:Change) {
       const saved=await db.query("SELECT rule FROM boss_rules WHERE boss_wa_id=$1 AND id=$2",[waId,id]);
       if ((saved.rows[0]?.rule ?? null)!==after) throw new Error("Rule verification failed");
       if (change.kind!=="undo") await db.query(
-        `INSERT INTO boss_rule_history(boss_wa_id,owner_since,conversation_id,trigger_id,source_id,rule_id,before_rule,after_rule)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[...scope,turn.trigger,source,id,before,after]);
+        `INSERT INTO boss_rule_history(boss_wa_id,owner_since,conversation_id,trigger_id,source_id,rule_id,before_rule,after_rule,list_layout)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[...scope,turn.trigger,source,id,before,after,"layout" in change?change.layout:null]);
     }
     await db.query("COMMIT");
     return after;
