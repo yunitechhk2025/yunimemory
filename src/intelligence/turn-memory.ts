@@ -44,6 +44,7 @@ export async function loadThread(o:Owner):Promise<Thread> {
     SELECT r.id,r.status,r.delivery_state,r.trigger_message_id,r.reply_message_id,r.ai_route,
       t.after_id,t.subject,t.expires_at,cv.id AS conversation,c.wa_id AS sender,b.archive_grant AS grant,
       out.wa_message_id AS reply,out.source,out.id>$3 AS late,
+      reply_copy.body AS previous_reply,
       CASE WHEN out.id<$3 AND r.ai_route='chat' AND out.source='boss-api' THEN out.text_body END AS answer
     FROM agent_runs r JOIN conversations cv ON cv.id=r.conversation_id
     JOIN contacts c ON c.id=cv.contact_id JOIN boss_numbers b ON b.wa_id=c.wa_id
@@ -51,6 +52,12 @@ export async function loadThread(o:Owner):Promise<Thread> {
     JOIN messages m ON m.id=r.trigger_message_id AND m.conversation_id=cv.id
     LEFT JOIN messages out ON out.id=r.reply_message_id AND out.conversation_id=cv.id AND out.direction='outbound'
       AND out.sender_type='agent' AND out.id>m.id
+    LEFT JOIN admin_agent_replies reply_copy ON reply_copy.message_id=out.id
+      AND out.source='archive-api' AND out.wa_message_id=$8 AND out.id<$3
+      AND r.status='replied' AND r.delivery_state='sent' AND r.archive_grant=b.archive_grant
+      AND r.trigger_message_id=$9 AND t.subject IS NOT NULL
+      AND (t.subject #>> '{focus,whatsAppOnly}'='true'
+        OR coalesce(t.subject #>> '{focus,requested}','') NOT IN ('status','documents'))
     WHERE cv.id=$1 AND b.created_at=$2 AND r.ai_owner_since=b.created_at AND r.trigger_message_id<$3 AND m.direction='inbound' AND m.source='webhook'
       AND cv.channel='agent' AND cv.business_phone_number_id=$4 AND c.wa_id=$5
       AND t.grant_id IS NOT DISTINCT FROM b.archive_grant AND b.archive_grant IS NOT DISTINCT FROM $6::uuid
@@ -82,7 +89,7 @@ export async function loadThread(o:Owner):Promise<Thread> {
       ORDER BY a.message_id DESC LIMIT 21
     ) batch
   ) q ORDER BY r.trigger_message_id DESC`,
-    [o.conversationId,o.epoch,o.triggerMessageId,config.channels.agent?.phoneNumberId,o.waId,o.grant,config.archiveId]);
+    [o.conversationId,o.epoch,o.triggerMessageId,config.channels.agent?.phoneNumberId,o.waId,o.grant,config.archiveId,o.preceding,o.afterId]);
   const thread:Thread={turns:[],tasks:[]};
   const byId=new Map(rows.map(row=>[row.trigger_message_id,screened(row.question??"")]));
   const roots=new Map(rows.filter(row=>row.source==="archive-api" && row.status==="replied" && !row.late &&
@@ -106,6 +113,7 @@ export async function loadThread(o:Owner):Promise<Thread> {
     const background=initial && "phone" in state.focus && state.focus.phone===root.subject.focus.phone &&
       BigInt(root.trigger_message_id)<=BigInt(row.trigger_message_id)
       ? {phone:state.focus.phone,request:initial,expires:root.expires_at.getTime()}:undefined;
+    if(active && row.previous_reply) thread.previousReply=screened(row.previous_reply);
     thread.tasks.push({...state,origin,request,active,background});
   }
   return thread;
@@ -114,8 +122,9 @@ export async function loadThread(o:Owner):Promise<Thread> {
 export async function currentContact(reader:CustomerAccess,phone:string) {
   if(!config.linked) return;
   const args:unknown[]=[config.archiveId,numberADigits,phone];
-  const {rows:[row]}=await pool.query(`SELECT saved_name FROM customer_directory
-    WHERE session_id=$1 AND business_phone=$2 AND phone=$3 AND ${permission(reader,args)}`,args);
+  const {rows:[row]}=await pool.query(`SELECT c.saved_name FROM linked_chats c JOIN linked_sessions s ON s.id=c.session_id
+    WHERE c.session_id=$1 AND s.phone=$2 AND c.phone_digits=$3 AND NOT c.is_group
+      AND c.jid=c.phone_digits||'@s.whatsapp.net' AND ${permission(reader,args)}`,args);
   if(row) return {phone,label:screened(row.saved_name??"").slice(0,60)};
 }
 

@@ -261,6 +261,11 @@ async function bossChat(){
   }
   const rows=await (await request('/admin/api/conversations?channel=agent',200,auth)).json();
   assert.equal(rows.length,1);
+  assert.equal(rows[0].last_content,answer);
+  const search='/admin/api/conversations?channel=agent&q='+encodeURIComponent(answer);
+  await request(search,401);
+  assert.deepEqual((await (await request(search,200,auth)).json()).map(r=>r.id),[rows[0].id]);
+  record('Admin search and preview show the delivered customer reply',answer);
   const path='/admin/api/conversations/'+rows[0].id+'/messages';
   await request(path,401);
   const messages=await (await request(path,200,auth)).json();
@@ -270,7 +275,7 @@ async function bossChat(){
     if(entry==='settings') await click('#connections [data-page=agent]');
     if(entry==='menu'){await click('header [data-page=ask]');await click('#agentNav [data-page=agent]');}
     const contact=page.locator('.conv').filter({hasText:'Taylor Verify'});
-    await contact.waitFor();
+    await contact.filter({hasText:answer}).waitFor();
     await snap('boss-'+entry+'-inbox');
     await contact.click();
     await page.locator('#messages .msg.outbound.agent .bubble').filter({hasText:answer}).waitFor();

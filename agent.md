@@ -6,6 +6,16 @@ The business-only archive was verified locally on 18 December 2026 with disposab
 
 The **Demo cases** workspace provides case-owned sources, drafts, quotes and follow-ups. See [Demo implementation and verification](YUNI_AI_DEMO_IMPLEMENTATION.md).
 
+### Contact recognition and last reply · 28 December 2026 HKT
+
+Local work on `fix/contact-grounding`, based on deployed `8ae71c0`. A name can match a saved contact even if nobody types that name in the chat. The recognition topic uses the authorized direct contact record without retrieving message bodies. A phone number alone is only a search key. For individual answers, the verifier classifies the answer's identity claim separately from its general approval. The server checks that classification and the bound reference for recognition. A failed match retains a neutral reason. Only a clarification can resume the pending request. An unrelated new question has its own date and subject.
+
+The [orchestrator](src/intelligence/orchestrator.ts) handles immediate explanations with the active contact and original scope. The planner receives the previous screened customer reply separately for the next turn, and follow-up writers can use it to interpret the request. Recheck business claims using current records. The reply supplies no authority for an action. [Preview](src/admin/preview-memory.ts) uses the existing one-use encrypted session. [Boss chat](src/intelligence/turn-memory.ts) reads the delivered copy only for the same eligible, active conversation, sender, phone, grant, archive and receipt within 15 minutes. For potentially Google-backed status and document lookups, use fresh scoped evidence instead of carrying the old body. Never recover an earlier answer after a failed turn. Replies stay out of general history, raw payloads and diagnostics.
+
+[Admin chat history](src/admin/conversations.ts) shows saved customer replies in the inbox, message detail and search for the configured agent phone. Anyone with the shared admin credentials can see this material. Personal rules and wiki answers retain their previous detail-only visibility. Older messages with no saved copy cannot be reconstructed.
+
+On the base code, eight of nine initial fault-injection checks failed and the simulated follow-up lacked the match evidence. Run `npm run check` for [adversarial answers](scripts/contact-grounding-test.ts) and the fictional `data/qa/customer-qa.recognition.json` cases on both handlers. Run `.agents/skills/verify-yuni/scripts/verify.mjs all` for browser and webhook checks. These checks use simulated models and deliveries and cannot identify the precise planner decision on a past live turn.
+
 ### Business contact memory · 28 December 2026 HKT
 
 Local candidate based on `167a6e9`. Incoming messages identify the other contact and outgoing messages identify the team account. Neither identifies a business relationship or a specific employee. Use the boss’s explicit context and dated records for the same resolved contact. Keep ambiguous roles open. Legacy selection values `customer` and `team` still mean inbound and outbound. A role grants no access. This revision adds no durable contact classification.

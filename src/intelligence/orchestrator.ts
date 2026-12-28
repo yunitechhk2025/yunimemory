@@ -67,9 +67,9 @@ async function exchange(consent:boolean,p:Plan,text:string,authorize:Authorize) 
   return {evidence:receipts,summary:result.text,executionError:result.executionError,writeAuthorized:consent};
 }
 
-export async function renderEvidence(question:string,language:Plan["language"],e:Evidence,check:Authorize,preferences:string[]=[],parts?:Plan["draft"],checkDiscussion=false) {
+export async function renderEvidence(question:string,language:Plan["language"],e:Evidence,check:Authorize,preferences:string[]=[],parts?:Plan["draft"],checkDiscussion=false,previousReply?:string) {
   const authorize=async()=>await check() && await e.authorize();
-  const draft=await writeAnswer({question,language,preferences,...(checkDiscussion && {checkDiscussion}),purpose:"Answer from permitted business records",facts:e.facts},
+  const draft=await writeAnswer({question,language,preferences,previousReply,...(checkDiscussion && {checkDiscussion}),purpose:"Answer from permitted business records",facts:e.facts},
     authorize,true,e.required,bindFacts(parts,e.values));
   if(!await authorize()) throw new StageError("access","Read expired");
   const block=e.names.get("{CONTACTS}");
@@ -131,15 +131,25 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
   const tasks=canRead?thread.tasks:[];
   const active=tasks.find(t=>t.active);
   const prior=active?.focus??(canRead?channel.focus:undefined);
+  const previousReply=active && thread.turns.at(-1)?.status==="answered" ? thread.previousReply:undefined;
+  const canUsePrevious=previousReply && reader ? allowed(reader):undefined;
+  const checkPrevious=canUsePrevious ? async()=>await authorize() && await canUsePrevious():authorize;
   const history=thread.turns.length?recentMessages(thread.turns):channel.history??[];
-  const p=await planTurn(question,prior,{preview:!owner,customerAccess:canRead,preferences:rules,learnedStyles:saved,
-    recent:history,pending:owner?.pending},authorize,tasks);
-  const selected=p.task?tasks[p.task-1]:active;
+  const plan=await planTurn(question,prior,{preview:!owner,customerAccess:canRead,preferences:rules,learnedStyles:saved,
+    recent:history,previousReply,pending:owner?.pending},checkPrevious,tasks);
+  const selected=plan.task?tasks[plan.task-1]:active;
+  const explainContact=plan.action==="explain" && !plan.target && selected?.active &&
+    !("kind" in selected.focus) && thread.turns.at(-1)?.status==="answered";
+  const p:Plan=explainContact ? {
+    action:"repeat",language:plan.language,report:"list",topic:"question",filter:"all",
+    previous:true,write:false,more:false,narrow:false,whatsappOnly:false
+  }:plan;
   let focus=selected?.focus??prior;
   const {action,language}=p;
-  if(turn) turn.route=action;
+  if(turn) turn.route=plan.action;
   const response=async(facts:unknown,verify=true,privateTurn=true):Promise<Response>=>({
-    text:await writeAnswer({question,language,facts,purpose:action,preferences:prefs},authorize,verify),route:action,private:privateTurn
+    text:await writeAnswer({question,language,facts,purpose:action,preferences:prefs,
+      previousReply:action==="chat" || action==="explain"?previousReply:undefined},checkPrevious,verify),route:action,private:privateTurn
   });
   const discuss=async():Promise<Response>=>{
     if(!reader || !canRead) return response({customerSearchAllowed:false,preview:!owner});
@@ -152,7 +162,7 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
     const discussion={period,offset};
     const evidence=await measure("evidence",()=>discussionEvidence(reader,positions,discussion));
     const subject=JSON.stringify({priorRequest:selected.request,currentRequest:question});
-    const text=await renderEvidence(subject,language,evidence,authorize,prefs);
+    const text=await renderEvidence(subject,language,evidence,authorize,prefs,undefined,false,selected.active?previousReply:undefined);
     const preserve=prior && (action==="repeat" || p.more || p.periodOnly);
     const task={...selected,discussion,active:true,request:preserve?selected.request:question,
       origin:preserve?selected.origin:owner?.triggerMessageId};
@@ -163,7 +173,7 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
   if(action==="explain" && reader && focus && "kind" in focus && focus.report==="list" &&
       focus.shown!==undefined && focus.total!==undefined){
     const evidence=explainList(reader,{...focus,shown:focus.shown,total:focus.total});
-    const text=await renderEvidence(question,language,evidence,authorize,prefs);
+    const text=await renderEvidence(question,language,evidence,authorize,prefs,undefined,false,selected?.active?previousReply:undefined);
     return {text,evidence,private:true,route:action,task:selected};
   }
   if(action==="customers" || action==="contact" || action==="repeat") {
@@ -181,7 +191,7 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
       return response({outcome:"previous subject expired",requestOnlyMissingDetail:true});
     const scope:CustomerAccess=reader;
     let evidence:Evidence;
-    const clarify=focus && "pending" in focus && p.target;
+    const clarify=focus && "pending" in focus && p.resolvesPending;
     const contextual=selected && !p.position && (continuing || clarify);
     const original=contextual?selected.request:undefined;
     const sameContact=contextual && continuing && !p.target && focus && "phone" in focus;
@@ -207,7 +217,7 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
           evidence.facts={...evidence.facts,previousSelection:resolved.selection};
         }
       }else{
-        const resume=resolved && !("kind" in resolved) && (action==="repeat" || p.previous || "pending" in resolved && p.target);
+        const resume=resolved && !("kind" in resolved) && (action==="repeat" || p.previous || clarify);
         const lookup=resume ? {...p,previous:p.previous||action==="repeat",topic:action==="repeat" || "pending" in resolved && p.topic==="question" ? resolved.requested??p.topic:p.topic,
           sources:p.sources??resolved.sources,period:p.when==="all"?undefined:p.period??resolved.range,whatsappOnly:p.whatsappOnly||!!resolved.whatsAppOnly}:p;
         const retrieval=original && (p.periodOnly || action==="repeat")
@@ -224,7 +234,8 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
       evidence.scope && "kind" in evidence.scope && evidence.scope.report==="list");
     let text:string;
     try{
-      text=await renderEvidence(subject,language,evidence,authorize,prefs,p.draft,checkDiscussion);
+      const priorAnswer=selected?.active && continuing && !p.target && !p.position && !p.periodOnly && !p.period && !p.when ? previousReply:undefined;
+      text=await renderEvidence(subject,language,evidence,authorize,prefs,p.draft,checkDiscussion,priorAnswer);
     }catch(err){
       if(checkDiscussion && err instanceof DiscussionRequired) return discuss();
       throw err;
@@ -236,7 +247,7 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
       rootId:phone && owner?(sameContact?selected?.rootId:owner.triggerMessageId):undefined,
       background:phone && !owner?(sameContact?background:{phone,request:question,expires:Date.now()+900_000}):undefined,
       request:preserve?original:question,origin:preserve?selected?.origin:owner?.triggerMessageId}:undefined;
-    return {text,evidence,private:true,route:action,task};
+    return {text,evidence,private:true,route:plan.action,task};
   }
   if(ruleActions.includes(action)){
     if(!owner) return response({readOnlyPreview:true,accessToPersonalRules:false,changed:false});
@@ -260,7 +271,7 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
   const confidential=thread.turns.some(t=>t.private);
   const answer=await response({history,readOnlyPreview:!owner,customerArchiveReadOnly:true,customerSearchAllowed:canRead,
     businessLine:systemKnowledge,
-    currentRecordsRetrieved:false,changesMade:false},action!=="chat",confidential || action!=="chat" || prefs.length>0);
+    currentRecordsRetrieved:false,changesMade:false},action!=="chat" || !!previousReply,confidential || action!=="chat" || prefs.length>0);
   if(confidential && reader && canRead) answer.evidence={facts:{},authorize:allowed(reader),names:new Map(),required:[]};
   return answer;
 }

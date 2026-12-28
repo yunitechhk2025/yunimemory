@@ -55,13 +55,14 @@ export async function previewTurn<T extends {private:boolean;text:string;task?:T
     const turns=(thread?.turns??initial).slice(-7);
     turns.push({question:screened(question),status:"answered",private:result.private,
       answer:result.private?undefined:screened(result.text)});
+    const previousReply=task && result.private ? screened(result.text):undefined;
     const next=randomUUID();
     const saved=await pool.query(`WITH consumed AS (
       DELETE FROM preview_turn_memory WHERE token_hash=$1 AND lease=$2
         AND leased_until>clock_timestamp() AND expires_at>clock_timestamp() RETURNING token_hash
       ) INSERT INTO preview_turn_memory(token_hash,sealed)
       SELECT $3,$4 WHERE $1::text IS NULL OR EXISTS(SELECT 1 FROM consumed)`,
-      [claim?id:null,lease,hash(next),seal({turns,tasks:tasks.slice(0,4)},next)]);
+      [claim?id:null,lease,hash(next),seal({previousReply,turns,tasks:tasks.slice(0,4)},next)]);
     if(!saved.rowCount) throw new StageError("access","Preview expired");
     return {result,focus:next};
   } catch(err) {

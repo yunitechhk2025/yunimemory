@@ -11,7 +11,7 @@ import { readHistory } from "./history.ts";
 import { StageError } from "../diagnostics.ts";
 import { fitTextTokens } from "../context-budget.ts";
 import { numberADigits } from "../number-a.ts";
-import { screened } from "./turn-memory.ts";
+import { currentContact,screened } from "./turn-memory.ts";
 import type { CustomerFocus,Discussion } from "../conversation/follow-up.ts";
 import type { Activity } from "../conversation/activity.ts";
 import { redactSensitive } from "../sensitive.ts";
@@ -391,15 +391,18 @@ export async function individual(scope:CustomerAccess,plan:Plan,text:string,focu
     if(!await check()) throw new StageError("access","Customer scope expired");
   };
   await guard();
-  const person=plan.target ? await resolveCustomer(scope,plan.target) :
+  let person=plan.target ? await resolveCustomer(scope,plan.target) :
     plan.previous && focus && "phone" in focus?focus:undefined;
   const names=new Map<string,string>();
   const topic=plan.topic;
   const subject={requested:topic,range:plan.period,whatsAppOnly:plan.whatsappOnly,sources:plan.sources};
+  if(person && plan.target && !person.label && topic==="recognition") person=await currentContact(scope,person.phone);
   if(!person) {
     await guard();
-    return {facts:{unresolvedIndividual:true,ambiguous:person===null,askForOneIdentifier:true},
-      names,required:[],authorize,scope:{...subject,pending:"overview",chinese:plan.language!=="english"}};
+    const matchIssue=plan.target ? person===null?"unverified":"noMatch" :
+      plan.previous && focus && "pending" in focus ? focus.matchIssue:undefined;
+    return {facts:{unresolvedIndividual:true,contactMatch:matchIssue,ambiguous:matchIssue==="unverified",askForOneIdentifier:true},
+      names,required:[],authorize,scope:{...subject,matchIssue,pending:"overview",chinese:plan.language!=="english"}};
   }
   if(topic==="names"){
     const params:unknown[]=[config.archiveId,person.phone];
@@ -421,8 +424,14 @@ export async function individual(scope:CustomerAccess,plan:Plan,text:string,focu
       scope:{...subject,phone:person.phone,label:""}};
   }
   names.set("{C1}",label(person.label,person.phone));
-  const facts={topic,period:plan.period,contact:"{C1}",requestedContact:"{C1}",source:"Synced team WhatsApp, Hong Kong dates",...archiveSpeakers};
+  const contactMatch=person.label || topic==="recognition" ? "matched" : "identifierOnly";
+  const facts={topic,contactMatch,period:plan.period,contact:"{C1}",requestedContact:"{C1}",source:"Synced team WhatsApp, Hong Kong dates",...archiveSpeakers};
   const focusState={...person,...subject};
+  if(topic==="recognition"){
+    await guard();
+    return {facts:{...facts,source:"Synced direct WhatsApp contact",messagesRequested:false},
+      names,required:["{C1}"],authorize,scope:focusState};
+  }
   if(topic==="messages" || topic==="latest" || topic==="chat") {
     const history=await readHistory(scope,person.phone,plan.period,topic,retrievalQuestion);
     await guard();

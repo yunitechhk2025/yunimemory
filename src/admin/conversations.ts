@@ -25,6 +25,11 @@ router.post("/api/number-a/history", async (req, res) => {
   }
 });
 
+const archiveReplyJoin=`JOIN messages m ON m.id=a.message_id
+  LEFT JOIN admin_agent_replies reply ON reply.message_id=m.id
+    AND cv.channel='agent' AND cv.business_phone_number_id=$6
+    AND m.direction='outbound' AND m.sender_type='agent' AND m.source='archive-api'`;
+
 router.get("/api/conversations", async (req, res) => {
   const channel = req.query.channel === "human" || req.query.channel === "agent" ? req.query.channel : null;
   const q = typeof req.query.q === "string" && req.query.q.trim() ? `%${req.query.q.trim()}%` : null;
@@ -37,9 +42,10 @@ router.get("/api/conversations", async (req, res) => {
      FROM conversations cv
      JOIN contacts c ON c.id = cv.contact_id
      LEFT JOIN LATERAL (
-       SELECT content, type, direction FROM ai_messages
-       WHERE conversation_id = cv.id
-       ORDER BY sent_at DESC, message_id DESC
+       SELECT COALESCE(reply.body,a.content) AS content, a.type, a.direction
+       FROM ai_messages a ${archiveReplyJoin}
+       WHERE a.conversation_id = cv.id
+       ORDER BY a.sent_at DESC, a.message_id DESC
        LIMIT 1
      ) last ON true
      WHERE ($1::text IS NULL OR cv.channel = $1)
@@ -47,10 +53,11 @@ router.get("/api/conversations", async (req, res) => {
        AND ($2::text IS NULL
             OR c.wa_id ILIKE $2
             OR c.profile_name ILIKE $2
-            OR EXISTS (SELECT 1 FROM ai_messages a WHERE a.conversation_id = cv.id AND a.content ILIKE $2))
+            OR EXISTS (SELECT 1 FROM ai_messages a ${archiveReplyJoin}
+                       WHERE a.conversation_id = cv.id AND COALESCE(reply.body,a.content) ILIKE $2))
      ORDER BY cv.last_message_at DESC NULLS LAST, cv.id DESC
      LIMIT $3 OFFSET $5`,
-    [channel, q, limit(req.query.limit, 200, 1000), config.channels.human?.phoneNumberId || null, offset(req.query.offset)],
+    [channel, q, limit(req.query.limit, 200, 1000), config.channels.human?.phoneNumberId || null, offset(req.query.offset),config.channels.agent?.phoneNumberId || null],
   );
   res.json(rows);
 });

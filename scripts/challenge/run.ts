@@ -78,7 +78,7 @@ function simulatedModel(role:string,input:Record<string,any>,plan:Turn["plan"],p
   } else {
     assert.equal(role,"verifier");
     const unit=probe?.unit??"totalContacts";
-    output={requestedUnits:[unit],reported:[{unit,value:f[unit]}],valid:true,requested:f.selection??"standard",needsDiscussion:false,unsupportedClaims:[],covered:f.people?.map((r:{ref:string})=>r.ref)??[]};
+    output={identityClaim:"omitted",recognitionRequested:false,requestedUnits:[unit],reported:[{unit,value:f[unit]}],valid:true,requested:f.selection??"standard",needsDiscussion:false,unsupportedClaims:[],covered:f.people?.map((r:{ref:string})=>r.ref)??[]};
   }
   return Response.json({choices:[{message:{content:JSON.stringify(output)},finish_reason:"stop"}]});
 }

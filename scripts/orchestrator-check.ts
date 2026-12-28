@@ -97,6 +97,7 @@ globalThis.fetch=async(url,init)=>{
         facts.report==="volume" && facts.people.length ? "volume · 消息最多的是 "+facts.people[0].ref+" "+facts.people[0].messages+" 条。"+input.required.slice(1,-1).join("、") :
         facts.report==="importance" ? "importance · "+people+" 已查看 "+facts.coverage.reviewed+" 位，共 "+facts.coverage.total+" 位客户。请先核对未回复的请求，消息量不能直接说明客户价值。" :
         facts.report==="risk" ? "risk · 有 "+facts.totalContacts+" 位客户的消息量较上期下降。" :
+        facts.topic==="recognition" ? "已在同步的 WhatsApp 联系人中找到 "+facts.contact+"。" :
         facts.contact ? facts.contact+"，本次核对了该客户的 WhatsApp 记录。" :
         input.purpose==="capability" ? "capability · 这是公司用于客户沟通的 WhatsApp 业务账号。" : undefined;
       output=sample?{answer:prefix+" "+sample}:{answer:[prefix,input.language,input.purpose,...(input.required??[]),facts.report,facts.totalContacts,
@@ -117,7 +118,7 @@ globalThis.fetch=async(url,init)=>{
         await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
       }
       if(input.purpose==="capability") assert.match(messages[0].content,/never a contact/);
-      output={valid:!wrong,requested:input.facts?.selection??"standard",issue:"wrong answer",
+      output={valid:!wrong,identityClaim:input.facts.unresolvedIndividual?"denied":"matched",recognitionRequested:input.facts.topic==="recognition",requested:input.facts?.selection??"standard",issue:"wrong answer",
         unsupportedClaims:unsupported?["unverified work in progress"]:[]};
       if(input.facts.report==="count" && input.facts.matchingMessages!==undefined){
         const unit=measureMessages?"matchingMessages":"totalContacts";
@@ -245,7 +246,8 @@ try{
     await replyToAgentConversations();
     assert.equal(deliveries.splice(0).length,1);
     recordCheck("text plus voice as one question","Avery\n确认交期了吗？",plannerInput.recent.at(-1).content);
-    assert.ok(privateAnswer && !JSON.stringify(plannerInput).includes(privateAnswer));
+    assert.equal(plannerInput.previousReply,privateAnswer);
+    assert.ok(privateAnswer && !JSON.stringify(plannerInput.recent).includes(privateAnswer));
     assert.doesNotMatch(JSON.stringify(plannerInput),/private lookup|Private rule reply/);
     await plain("FORWARDED_SENTINEL",true);
     await voice("Other text");
@@ -451,6 +453,110 @@ try{
     }
     await writeFile("data/qa/customer-qa.discussions.json",JSON.stringify({mode:"Simulated decisions, PostgreSQL and real handlers",rows},null,2));
     console.log(rows.length,"displayed discussion cases passed, including source, order, date, review and permission checks");
+  }
+  {
+    const rows:object[]=[];
+    for(const path of ["admin","boss"]){
+      let cursor:string|undefined;
+      const send=async(question:string,plan:Record<string,unknown>)=>{
+        current=plan;
+        const start=handlers.length;
+        const result=path==="admin"?await ask(question,cursor):{reply:await voice(question)};
+        cursor=result.focus;
+        assert.ok(result.reply);
+        return {reply:result.reply,stages:handlers.slice(start)};
+      };
+      for(const [question,next,topic] of [
+        ["do you know Avery?","why can not confirm","question"],
+        ["你认识 Avery 吗？","为什么不能确认？","recognition"],
+        ["你識唔識 Avery？","點解咁講？","recognition"]
+      ]){
+        cursor=undefined;
+        await send("hi",{action:"chat"});
+        const initial=await send(question,{action:"contact",target:"Avery",topic});
+        assert.ok(initial.reply.includes("Avery …1998"));
+        if(topic==="recognition") assert.equal(facts.whatsApp,undefined);
+        const explained=await send(next,{action:"explain"});
+        assert.equal(facts.contactMatch,"matched",path+" explanation must be grounded");
+        assert.ok(explained.reply.includes("Avery …1998"));
+        assert.ok(writerInput.question.includes(question));
+        assert.equal(plannerInput.previousReply,initial.reply);
+        assert.ok(!JSON.stringify(plannerInput.recent).includes(initial.reply));
+        assert.equal(writerInput.previousReply,initial.reply);
+        assert.deepEqual(explained.stages,["planner","writer","verifier"]);
+        rows.push({path,question,next,expected:"matched Avery …1998",actual:[initial.reply,explained.reply]});
+      }
+    }
+    await add("River Lee","85290005201",[],"");
+    await add("Taylor Blue","85290005202",[],"");
+    await add("Taylor Green","85290005203",[],"");
+    for(const [target,expected] of [["River","matched"],["Taylor","unverified"],["Absent","noMatch"],
+      ["+85290005201","matched"],["+85290005209","noMatch"],["+85290001000","noMatch"]]){
+      current={action:"contact",topic:"recognition",target};
+      const question="Do you know "+target+"?";
+      const first=await both(question);
+      assert.equal(facts.contactMatch,expected);
+      const next="Why?";
+      current={action:"explain"};
+      const explained=await ask(next,first.focus);
+      assert.equal(facts.contactMatch,expected);
+      assert.equal(await voice(next),explained.reply);
+      assert.equal(facts.contactMatch,expected);
+      assert.equal(writerInput.previousReply,first.reply);
+      if(expected==="matched") assert.ok(explained.reply.includes("River Lee …5201"));
+      else assert.doesNotMatch(explained.reply,/Taylor Blue|Taylor Green|HIDDEN_GROUP|River Lee/);
+      rows.push({path:"admin and boss",question,next,expected,actual:facts.contactMatch});
+      await ask(next,first.focus);
+      assert.equal(plannerInput.previousReply,undefined);
+      assert.equal(writerInput.previousReply,undefined);
+    }
+    current={action:"contact",topic:"recognition",target:"Taylor"};
+    const pending=await both("Do you know Taylor?");
+    current={action:"contact",target:"Taylor Green",resolvesPending:true};
+    const corrected=await ask("I mean Taylor Green",pending.focus);
+    assert.equal(await voice("I mean Taylor Green"),corrected.reply);
+    assert.ok(corrected.reply.includes("Taylor Green …5203"));
+    assert.equal(facts.topic,"recognition");
+    rows.push({path:"admin and boss",question:"I mean Taylor Green",expected:"Taylor Green …5203",actual:corrected.reply});
+    current={action:"contact",topic:"recognition",target:"Taylor"};
+    await voice("Do you know Taylor?");
+    await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND phone_digits=ANY($2)",
+      [numberASession,["85290005201","85290005202","85290005203"]]);
+    current={action:"contact",topic:"question",target:"Avery",period:"yesterday",whatsappOnly:true};
+    const first=await both("Did Avery confirm yesterday on WhatsApp?");
+    current={action:"explain"};
+    const explained=await ask("Why?",first.focus);
+    assert.equal(await voice("Why?"),explained.reply);
+    assert.equal(facts.coverage.total,0);
+    assert.equal(facts.contactMatch,"matched");
+    assert.equal(facts.period.start,"2024-03-05");
+    assert.equal(writerInput.previousReply,first.reply);
+    current={action:"contact",target:"Drew",topic:"summary"};
+    await ask("What about Drew?",explained.focus);
+    assert.equal(writerInput.previousReply,undefined);
+    await voice("What about Drew?");
+    assert.equal(writerInput.previousReply,undefined);
+    current={action:"explain"};
+    await voice("Why?",other);
+    assert.equal(plannerInput.previousReply,undefined);
+    await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+    await voice("Why?");
+    assert.equal(plannerInput.previousReply,undefined);
+    assert.equal(facts.contactMatch,undefined);
+    rows.push({path:"admin and boss",expected:"Identity survives an empty date range. No prior answer across a contact switch, another boss or a new grant.",actual:"passed"});
+    current={action:"contact",target:"Avery",topic:"recognition"};
+    const beforeFailure=await ask("Do you know Avery?");
+    fault="planner/timeout";
+    const failed=await fetch(api,{method:"POST",headers,body:JSON.stringify({text:"What about Drew?",focus:beforeFailure.focus})});
+    assert.equal(failed.status,503);
+    fault="";
+    current={action:"explain"};
+    await ask("Why couldn't you confirm?",(await failed.json()).focus);
+    assert.equal(plannerInput.previousReply,undefined);
+    assert.equal(writerInput.previousReply,undefined);
+    assert.equal(facts.contactMatch,undefined);
+    rows.push({path:"admin",question:"Why couldn't you confirm?",expected:"No carryover after failed switch",actual:"passed"});
+    await writeFile("data/qa/customer-qa.recognition.json",JSON.stringify({mode:"Fictional records, simulated model and delivery",rows},null,2));
   }
   await checkTurnScenarios(async(path,first,initial,next,follow)=>{
     current=initial;
@@ -752,19 +858,24 @@ try{
   assert.equal((await fetch(thread(boss))).status,401);
   assert.equal((await fetch(thread(boss),{headers:{Authorization:"Basic "+Buffer.from("admin:wrong").toString("base64")}})).status,401);
   const replyId=await checkReply(list,"archive-api");
-  for(const path of [thread(other),api.replace("agent-chat","conversations"),api.replace("agent-chat","agent-runs?limit=1")]){
+  for(const path of [thread(other),api.replace("agent-chat","agent-runs?limit=1")]){
     const res=await fetch(path,{headers});
     assert.equal(res.status,200);
     assert.ok(!(await res.text()).includes(list));
   }
-  const matches=await fetch(api.replace("agent-chat","conversations?q="+encodeURIComponent(list)),{headers});
-  assert.deepEqual(await matches.json(),[]);
+  const search=api.replace("agent-chat","conversations?channel=agent&q="+encodeURIComponent(list));
+  assert.equal((await fetch(search)).status,401);
+  const matches=await fetch(search,{headers});
+  assert.equal(matches.headers.get("cache-control"),"no-store");
+  const found=await matches.json();
+  assert.deepEqual(found.map((r:any)=>[r.wa_id,r.last_content]),[[boss,list]]);
   const originalPhone=config.channels.agent!.phoneNumberId;
   try{
     config.channels.agent!.phoneNumberId="different-phone";
     const [row]=await (await fetch(thread(boss)+"?limit=1",{headers})).json();
     assert.equal(row.message_id,replyId);
     assert.notEqual(row.content,list);
+    assert.deepEqual(await (await fetch(search,{headers})).json(),[]);
   }finally{config.channels.agent!.phoneNumberId=originalPhone;}
   for(const name of people) assert.equal(list.includes(name),name!=="Chris",name);
   assert.doesNotMatch(list,/HIDDEN_GROUP|[{]C/);
@@ -988,6 +1099,8 @@ try{
         await ask("Only March 5",preview.focus);
         inspect([]);
         assert.ok(await voice("Only March 5"));
+        assert.equal(plannerInput.previousReply,undefined);
+        assert.equal(writerInput.previousReply,undefined);
         inspect(permitted);
       }
       cases.push({question,permitted,preview:[],verified:true});
