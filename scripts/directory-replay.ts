@@ -71,7 +71,7 @@ try{
       await add(6,"F06 BNI",today,false,0,true);
       const sends:{id:string;to:string;type:string;body:string}[]=[];
       let which=0,focus:string|undefined,calls:string[]=[],ruleSeen=false,priorSeen=false;
-      let doubledError=false,faults=false,badRule=false,stalePlan=false,refuse=false;
+      let directConsent=false,doubledError=false,faults=false,badRule=false,stalePlan=false,refuse=false;
       const seenQueries:string[]=[];
       let traceProbe:"none"|"valid"|"swap"="none";
       let probePage=false,sourceAttempted=false;
@@ -114,6 +114,9 @@ try{
             size:"all",language:"cantonese"};
         }else if(role==="memory source") out={rule:badRule?"ungrounded":questions[2],usePrevious:false};
         else if(role==="consent") {
+          if(version==="v2") directConsent=input.current===questions[2] && input.operation?.action==="remember" &&
+            input.operation.quote===input.current && input.operation.previous===false &&
+            Object.keys(input.operation).sort().join(",")==="action,previous,quote" && !("confirmation" in input);
           if(faults) assert.ok(input.operation?.previous===false && input.operation.quote===questions[2],"wrong consent target");
           out={approved:!refuse,...(version==="v2" && {listLayout:"numbered",formatQuote:"point form"})};
         }else if(role==="sales" && traceProbe!=="none"){
@@ -209,6 +212,7 @@ try{
         const saved=await turn("other",2);
         const stored=await pool.query(`SELECT h.list_layout,h.trigger_id=h.source_id AS same FROM boss_rule_history h
           WHERE h.boss_wa_id=$1 AND h.after_rule=$2`,[other,questions[2].normalize("NFKC")]);
+        check("other","direct preference review excludes planner guesses and pending confirmation flags",directConsent);
         check("other","current rule repaired before consent",stored.rows[0]?.same && stored.rows[0]?.list_layout==="numbered" &&
           calls.includes("consent") && !calls.includes("writer") && saved.includes("逐項編號"));
         await pool.query("DELETE FROM boss_rules WHERE boss_wa_id=$1",[other]);
@@ -298,7 +302,7 @@ try{
       await mkdir("data/qa",{recursive:true});
       await writeFile("data/qa/customer-qa.directory-"+version+".json",JSON.stringify({version,simulated:true,rows},null,2));
       console.table(rows.map(({path,check,pass})=>({path,check,pass})));
-      assert.equal(rows.length,version==="v1"?19:44,"Required replay coverage missing");
+      assert.equal(rows.length,version==="v1"?19:45,"Required replay coverage missing");
       if(rows.some(r=>!r.pass)) process.exitCode=1;
     } finally { globalThis.fetch=original; server.close(); await pool.end(); }
   } finally { await client.query("DROP DATABASE "+name); }

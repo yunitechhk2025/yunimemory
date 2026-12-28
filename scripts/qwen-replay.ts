@@ -6,7 +6,7 @@ import {addDays,hongKongNow} from "../src/hk-time.ts";
 import {textDelivery,receiptFailure} from "./challenge/evaluation.ts";
 import pg from "pg";
 const limit=Number(process.env.QWEN_TEST_LIMIT);
-assert.ok(Number.isSafeInteger(limit) && limit>=1 && limit<=12);
+assert.ok(Number.isSafeInteger(limit) && limit>=1 && limit<=6);
 const dry=process.argv[2]==="dry";
 const outcomes:{correct:boolean}[]=[];
 let requests=0,stopped=false;
