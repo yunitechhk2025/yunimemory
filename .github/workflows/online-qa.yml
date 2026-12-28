@@ -1,0 +1,80 @@
+name: Online QA
+on:
+  schedule:
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+    inputs:
+      compare:
+        description: Also run a billable Hydrogen control on the same 50 fictional plans
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: online-qa
+  cancel-in-progress: false
+jobs:
+  sample:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: yuni_test
+          POSTGRES_PASSWORD: yuni_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U yuni_test"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      YUNI_QA_TRANSPORT: ${{ vars.YUNI_QA_TRANSPORT }}
+    steps:
+      - name: Reserve at most four 100-request runs per Pacific day
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" -eq 1 || { echo 'Use a fresh dispatch for quota accounting.'; exit 1; }
+          start=$(TZ=America/Los_Angeles date -d 'today 00:00' +%s)
+          since=$(date -u -d "@$start" '+%FT%TZ')
+          runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/online-qa.yml/runs" -f created=">=$since" --jq .total_count)
+          [[ "$runs" =~ ^[1-4]$ ]] || { echo 'Daily QA allocation unavailable.'; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Sample 50 plans on Flash Lite
+        id: flash
+        continue-on-error: true
+        run: npm run qa:flash
+        env:
+          YUNI_TEST_DATABASE_URL: postgresql://yuni_test:yuni_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+          YUNI_QA_FREE_KEY: ${{ secrets.YUNI_QA_FREE_KEY != secrets.GEMINI_API_KEY && secrets.YUNI_QA_FREE_KEY != secrets.YUNI_QA_RELEASE_KEY && secrets.YUNI_QA_FREE_KEY || '' }}
+      - name: Explicitly requested Hydrogen comparison
+        if: github.event_name == 'workflow_dispatch' && inputs.compare
+        run: |
+          node -e 'if (!require("./data/qa/online/flash.json").complete) process.exit(1)'
+          npm run qa:control
+        env:
+          YUNI_TEST_DATABASE_URL: postgresql://yuni_test:yuni_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+          YUNI_QA_RELEASE_KEY: ${{ secrets.YUNI_QA_RELEASE_KEY != secrets.GEMINI_API_KEY && secrets.YUNI_QA_RELEASE_KEY != secrets.YUNI_QA_FREE_KEY && secrets.YUNI_QA_RELEASE_KEY || '' }}
+      - name: Compare paired samples
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.compare && hashFiles('data/qa/online/control.json') != ''
+        run: npm run qa:compare
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: online-qa
+          path: data/qa/online/*.json
+          if-no-files-found: error
+          retention-days: 14
+      - if: steps.flash.outcome != 'success'
+        run: exit 1

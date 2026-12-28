@@ -2,7 +2,8 @@ import {hongKongNow,addDays} from "../src/hk-time.ts";
 import {planTurn,writeAnswer} from "../src/intelligence/model.ts";
 import assert from "node:assert/strict";
 import {systemKnowledge} from "../src/conversation/system-knowledge.ts";
-import {pool} from "../src/db.ts";
+import {record} from "./online/policy.ts";
+import {timings,type Timing} from "../src/diagnostics.ts";
 const authorized=async()=>true;
 const cases=[
   ["你看我跟哪一位客户聊得最多？","customers","volume","all"],
@@ -23,29 +24,45 @@ const cases=[
   ["尋日有幾多位客人主動搵過我哋呀？","customers","count","inbound","yesterday"],
   ["只统计双方都发过消息的客户，昨天跟谁聊得最多？","customers","volume","both","yesterday"]
 ];
-try{
+export async function runPlans(){
   for(let i=0;i<cases.length;i+=3){
     await Promise.all(cases.slice(i,i+3).map(async([question,goal,report,filter,day],j)=>{
+      const stages:Timing[]=[],start=Date.now();
+      let passed=false,threw=false;
       try{
         const focus=goal==="repeat"?{kind:"activity" as const,filter:"all" as const,report:"volume" as const,language:"simplified" as const,chinese:true,count:false}:undefined;
         const yesterday=addDays(hongKongNow().date,-1);
-        const p=await planTurn(question,focus,{preview:false,customerAccess:true,preferences:[]},authorized);
+        const p=await timings.run(stages,()=>planTurn(question,focus,{preview:false,customerAccess:true,preferences:[]},authorized));
         const ok=p.action===goal && (!report || p.report===report) && (!filter || p.filter===filter) &&
           (day!=="yesterday" || p.period?.start===yesterday && p.period.end===yesterday) &&
           (goal!=="schedule" || p.write && p.minute===480 && p.filter==="waiting") &&
           (goal!=="contact" || p.target==="Avery");
-        console.log(i+j,ok,p.action,p.report,p.language,p.filter,p.minute);
+        passed=ok;
         if(!ok)process.exitCode=1;
-      }catch{console.log(i+j,"invalid");process.exitCode=1}
+      }catch{threw=true;process.exitCode=1}
+      record("plan-"+(i+j+1),passed,Date.now()-start,stages,threw);
     }));
   }
-  const capability=await writeAnswer({question:cases[3][0],language:"simplified",purpose:"capability",
-    facts:{businessLine:systemKnowledge,customerArchiveReadOnly:true,customerSearchAllowed:true,currentRecordsRetrieved:false,changesMade:false}},
-    authorized,true);
-  assert.match(capability,/WhatsApp|业务|客户对话/);
-  assert.doesNotMatch(capability,/Number [AB]|哪一位|哪位客户|完整姓名|电话号码|無法確認|无法确认|无法确定/iu);
-  console.log("Verified capability reply",capability);
-  const answer=await writeAnswer({question:cases[0][0],language:"simplified",purpose:"volume",
-    facts:{period:"last 30 days",people:[{ref:"{C1}",messages:17,activeDays:8},{ref:"{C2}",messages:10,activeDays:2}]}},authorized,true,["{C1}","17"]);
-  console.log("Verified synthetic reply",answer);
-}finally{await pool.end()}
+  async function writer(id:string,run:()=>Promise<void>){
+    const stages:Timing[]=[],start=Date.now();
+    try{
+      await timings.run(stages,run);
+      record(id,true,Date.now()-start,stages);
+    }catch(error){
+      record(id,false,Date.now()-start,stages,!(error instanceof assert.AssertionError));
+      process.exitCode=1;
+    }
+  }
+  await writer("capability",async()=>{
+    const capability=await writeAnswer({question:cases[3][0],language:"simplified",purpose:"capability",
+      facts:{businessLine:systemKnowledge,customerArchiveReadOnly:true,customerSearchAllowed:true,currentRecordsRetrieved:false,changesMade:false}},
+      authorized,true);
+    assert.match(capability,/WhatsApp|业务|客户对话/);
+    assert.doesNotMatch(capability,/Number [AB]|哪一位|哪位客户|完整姓名|电话号码|無法確認|无法确认|无法确定/iu);
+  });
+  await writer("synthetic",async()=>{
+    const answer=await writeAnswer({question:cases[0][0],language:"simplified",purpose:"volume",
+      facts:{period:"last 30 days",people:[{ref:"{C1}",messages:17,activeDays:8},{ref:"{C2}",messages:10,activeDays:2}]}},authorized,true,["{C1}","17"]);
+    assert.ok(answer.includes("{C1}") && answer.includes("17"));
+  });
+}

@@ -12,14 +12,17 @@
     "dev": "node --env-file-if-exists=.env --watch src/server.ts",
     "simulate": "node --env-file-if-exists=.env scripts/simulate.ts",
     "typecheck": "tsc --noEmit",
-    "test:model": "node --env-file-if-exists=.env scripts/orchestrator-model.ts",
+    "test:model": "node scripts/online/run.ts planner",
     "test:unit": "node --test scripts/*-test.ts",
     "test:integration": "node scripts/test-integration.ts",
     "check": "npm run typecheck && npm run test:unit && npm run test:integration && npm run benchmark:report",
     "benchmark:report": "node scripts/intelligence/report.ts",
-    "benchmark:model": "node scripts/intelligence/provider.ts",
+    "benchmark:model": "node scripts/online/run.ts benchmark",
     "benchmark:snapshot": "node scripts/intelligence/report.ts --measured --snapshot",
-    "test:model:release": "node --env-file-if-exists=.env scripts/model-fixture.ts"
+    "qa:flash": "node scripts/online/run.ts flash",
+    "qa:control": "node scripts/online/run.ts control",
+    "qa:compare": "node scripts/online/compare.ts",
+    "test:model:release": "node scripts/online/run.ts release"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
