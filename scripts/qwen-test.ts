@@ -40,6 +40,11 @@ test("authorized V2 text uses only Plus, scoped denial suppresses requests and m
       assert.doesNotMatch(String(init?.body),/image_url|input_audio/u);
       if(body.response_format) assert.match(body.messages[0].content,/JSON object conforming/u);
     }
+    if(fault==="preference" || fault==="literal"){
+      const bad=fault==="preference"?{action:"remember",previous:true,period:"all"}:
+        {action:"customers",report:"list",period:2,listSize:"all",selection:{term:"BNI",source:"saved"}};
+      return Response.json({choices:[{message:{content:JSON.stringify(bad)},finish_reason:"stop"}]});
+    }
     if(fault==="json")return new Response("PRIVATE_CANARY");
     if(fault==="network")throw Error("PRIVATE_CANARY");
     if(fault==="quota")return new Response("PRIVATE_CANARY",{status:429});
@@ -54,6 +59,7 @@ test("authorized V2 text uses only Plus, scoped denial suppresses requests and m
       assert.deepEqual(await plan(true),{period:2});
       fault="schema";
       assert.equal(await plan(true),undefined);
+      for(fault of ["preference","literal"])assert.equal(await plan(true),undefined);
       fault="quota";
       await assert.rejects(plan(true),{http:429});
       fault="";
@@ -61,7 +67,7 @@ test("authorized V2 text uses only Plus, scoped denial suppresses requests and m
       await api.transcribeWithGemini(Buffer.from([0]),"audio/wav",async()=>({data:Buffer.from([0]),format:"wav"}));
     });
     await api.completeChat([{role:"user",content:"fixture"}]);
-    assert.deepEqual(events,["qwen-plus","qwen-plus","qwen-plus",...Array(3).fill("gemini-3.5-flash-lite")]);
+    assert.deepEqual(events,[...Array(5).fill("qwen-plus"),...Array(3).fill("gemini-3.5-flash-lite")]);
     for(fault of ["json","network"]){
       const check=await api.testRoute();
       assert.ok(!check.ok && !JSON.stringify(check).includes("PRIVATE_CANARY"));

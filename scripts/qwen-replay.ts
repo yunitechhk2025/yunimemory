@@ -6,7 +6,7 @@ import {addDays,hongKongNow} from "../src/hk-time.ts";
 import {textDelivery,receiptFailure} from "./challenge/evaluation.ts";
 import pg from "pg";
 const limit=Number(process.env.QWEN_TEST_LIMIT);
-assert.ok(Number.isSafeInteger(limit) && limit>=1 && limit<=11);
+assert.ok(Number.isSafeInteger(limit) && limit>=1 && limit<=6);
 const dry=process.argv[2]==="dry";
 const outcomes:{correct:boolean}[]=[];
 let requests=0,stopped=false;
@@ -99,7 +99,9 @@ try{
         if(res.ok){
           try{
             const value=JSON.parse((await res.clone().json()).choices[0].message.content);
-            for(const k of ["action","tool","filter","period","source","previous","write","listLayout","approved"]){
+            if(value.selection?.term)labels.push("literal="+String(questions[0].includes(value.selection.term)),"polarity="+typeof value.selection.absent);
+            if(value.quote)labels.push("format="+String(value.quote.includes("point form")));
+            for(const k of ["report","listSize","action","tool","filter","period","source","previous","write","listLayout","approved"]){
               const item=k==="source"?value.selection?.source:value[k];
               if([true,false,2,"today","yesterday","remember","customers","waiting","all","chat","saved","list","count","existing","clarify","numbered","unrelated"].includes(item))
                 labels.push(k+"="+String(item));

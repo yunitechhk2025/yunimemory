@@ -93,12 +93,12 @@ try{
         if(role==="planner"){
           priorSeen=Boolean(input.resumableTasks?.length);
           hasRawHistory=Boolean(input.previousReply);
-          out=faults && which===2?{action:"remember",language:"cantonese",previous:true,write:true,selection:"standard"}:
+          out=faults && which===2?{action:"remember",period:"all",language:"cantonese",previous:true,write:true,selection:"standard"}:
             faults && which===0?{action:"customers",language:"cantonese",period:"yesterday",report:"list",filter:"all",listSize:"all",selection:{term:"BNI E",source:"chat",absent:false}}:
-            stalePlan?{action:"customers",language:"cantonese",period:"today",periodQuote:"今日",report:"list",filter:"all",selection:"previous",previous:true}:
+            stalePlan?{action:"customers",language:"cantonese",period:"today",periodQuote:"今日",report:"list",listSize:"unspecified",filter:"all",selection:"previous",previous:true}:
             traceProbe!=="none"?{action:"customers",language:"cantonese",period:2,report:"investigate",filter:"all",selection:"standard"}:
             probePage?{action:"customers",language:"cantonese",period:"unchanged",report:"list",filter:"waiting",more:true,previous:true,selection:"previous",listSize:"unspecified"}:
-            which===2?{language:"cantonese",action:"remember",quote:questions[2],write:true}:
+            which===2?{language:"cantonese",action:"remember",period:"all",quote:questions[2],write:true}:
             {action:"customers",language:"cantonese",period,report:which===0?"list":"followup",
               filter:"all",listSize:which===0?"all":"unspecified",
               selection:which===0?{term:"BNI",source:"chat",absent:false}:"standard"};
@@ -108,7 +108,7 @@ try{
           const last=input.observations?.at(-1);
           if(last) seenQueries.push((last.query.selection.source??last.query.filter)+"/"+last.contacts);
           if(revokeDuring) await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
-          out=traceProbe!=="none" || faults && which===0 && calls.filter(r=>r==="scope review").length===1?{tool:"existing"}:
+          out=traceProbe!=="none" || faults && which===0 && calls.filter(r=>r==="scope review").length===1?{tool:"existing",period:"today"}:
             faults && which===1 && calls.filter(r=>r==="scope review").length===1?{tool:"list",period,size:"all",language:"cantonese",selection:"standard"}:{tool:"list",filter:which===0?"all":"waiting",period,selection:which===0?{term:"BNI",source:"saved",absent:false}:"standard",
             size:"all",language:"cantonese"};
         }else if(role==="memory source") out={rule:badRule?"ungrounded":questions[2],usePrevious:false};

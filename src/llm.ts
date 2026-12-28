@@ -1,4 +1,4 @@
-import {qwen,textTurn} from "./qwen.ts";
+import {qwen,textTurn,structuredInstruction,incompleteDecision} from "./qwen.ts";
 import {flashLiteOnly} from "./config.ts";
 import {geminiRouting, type GeminiTransport} from "./gemini-routing.ts";
 import {GEMINI_OPENAI_BASE,directGemini,nativeGemini,nativeChat,nativeSpeech,type Decision} from "./gemini-native.ts";
@@ -590,7 +590,7 @@ async function request(
       messages: messages.map((message) => ({
         ...message,
         content: plus && decision && message.role==="system" && typeof message.content==="string"
-          ? redactSensitive(message.content)+"\nReturn only a JSON object conforming to this schema. Omit unused optional properties. "+redactSensitive(JSON.stringify(decision.schema))
+          ? redactSensitive(message.content)+"\n"+redactSensitive(structuredInstruction(decision.schema))
           : Array.isArray(message.content)
           ? message.content.map((part) => part.type === "text" ? { ...part, text: redactSensitive(part.text) } : part)
           : message.content === null ? null : redactSensitive(messageText(message.content)),
@@ -687,6 +687,12 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
       const plan:unknown=JSON.parse(content.replace(/^```(?:json)?\s*([\s\S]*)\s*```$/iu,"$1"));
       if(!await authorized()){
         throw new StageError("access","Access changed");
+      }
+      const problem=route===qwen && incompleteDecision(plan);
+      if(problem){
+        hint?.(problem);
+        mark(stage,start,"invalid_schema",attempt);
+        continue;
       }
       const structured=route===qwen || directGemini(route);
       const missingPeriod=structured && schema && "required" in schema &&
