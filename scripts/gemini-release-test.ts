@@ -25,7 +25,7 @@ test("an absent release key blocks evaluation even with a configured app credent
     YUNI_TEST_DATABASE_URL:"postgresql://127.0.0.1:1/postgres"
   }});
   assert.notEqual(run.status,0);
-  assert.match(run.stderr,/separate YUNI_QA_RELEASE_KEY/);
+  assert.match(run.stderr,/YUNI_GEMINI_KEY is required/);
   assert.doesNotMatch(run.stdout+run.stderr,/PRIVATE_CANARY|ECONNREFUSED/);
 });
 

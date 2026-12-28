@@ -121,8 +121,8 @@ await check("列出最近三個聊天對象","Three most recent in Chinese",(tex
   text.match(/…[0-9]{4}/gu)?.length===3 && ["Orchid 4","Orchid 3","Orchid 2"].every(s=>text.includes(s)));
 await pool.query("UPDATE linked_chats SET saved_name=$3,notify_name=$4,verified_name=$5 WHERE session_id=$1 AND jid=$2",
   [numberASession,jid,"River – VIP customer","River Profile","Willow Studio"]);
-await Promise.all(["What is River saved as and what is their WhatsApp profile name?", "River 嘅備註名同 WhatsApp 顯示名稱係咩？"].map(question=>
-  check(question,"Separate synced saved, profile and verified names",(text,scope)=>
+await Promise.all(["What is River saved as and what is their WhatsApp profile name?", "River 嘅備註名同 WhatsApp 顯示名稱係咩？"].map((question,i)=>
+  check(question,"Separate synced saved, profile and verified names "+(i?"Cantonese":"English"),(text,scope)=>
     !!scope && "phone" in scope && scope.phone===phone && scope.requested==="names" &&
     ["River – VIP customer","River Profile","Willow Studio"].every(value=>text.includes(value)) &&
     !text.includes("320"))));

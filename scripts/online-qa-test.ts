@@ -6,37 +6,24 @@ import {freeLedger} from "./online/ledger.ts";
 import {scenarios} from "./intelligence/cases.ts";
 import {sampleIds,compare} from "./online/pair.ts";
 
-test("release uses an isolated credential and never reads the live route",()=>{
+test("release and daily checks share a guarded Flash Lite entry point",()=>{
   const deploy=readFileSync(".github/workflows/deploy.yml","utf8");
-  const gate=deploy.slice(deploy.indexOf("  evaluate:"),deploy.indexOf("  deploy:"));
-  assert.ok(gate.includes("secrets.YUNI_QA_RELEASE_KEY"));
-  assert.doesNotMatch(gate,/LLM_API_KEY:|on_host/);
-  assert.match(gate,/secrets.YUNI_QA_RELEASE_KEY != secrets.GEMINI_API_KEY/);
-  assert.ok(deploy.includes("needs: evaluate"));
-  assert.doesNotMatch(deploy,/evaluate-gemini\.sh/);
-});
-
-test("only manual opt-in enables the matched control after a complete free sample",()=>{
   const flow=readFileSync(".github/workflows/online-qa.yml","utf8");
+  assert.ok(deploy.includes("needs: evaluate") && deploy.includes("set_kv YUNI_FLASH_LITE_ONLY true"));
+  assert.doesNotMatch(deploy,/evaluate-gemini\.sh/);
   assert.match(flow,/cron: '17 20 \* \* \*'/);
-  const control=flow.slice(flow.indexOf("- name: Explicitly requested"),flow.indexOf("- name: Compare paired"));
-  assert.ok(control.includes("if: github.event_name == 'workflow_dispatch' && inputs.compare"));
-  assert.ok(control.includes("flash.json") && control.includes(".complete"));
-  assert.equal(flow.split("npm run qa:control").length,2);
-  assert.ok(control.includes("npm run qa:control"));
-  assert.ok(flow.includes("secrets.YUNI_QA_FREE_KEY != secrets.YUNI_QA_RELEASE_KEY"));
   assert.ok(flow.includes("GITHUB_RUN_ATTEMPT") && flow.includes("^[1-4]$"));
 });
 
-const config=settings("flash",{YUNI_QA_FREE_KEY:"free-fixture"});
+const config=settings("flash",{YUNI_GEMINI_KEY:"free-fixture"});
 const url="https://generativelanguage.googleapis.com/v1beta/models/"+flash+":generateContent";
 const init={method:"POST",headers:{"x-goog-api-key":"free-fixture"},body:"{}"};
 const tokens=()=>({inputTokens:10,outputTokens:20});
-test("free runner fails closed on shared, missing or substituted credentials and routes",async()=>{
+test("Flash Lite fails closed on legacy, missing or substituted credentials and routes",async()=>{
   assert.throws(()=>settings("flash",{LLM_API_KEY:"live",YUNI_QA_RELEASE_KEY:"release"}));
   assert.throws(()=>settings("flash",{YUNI_QA_FREE_KEY:"shared",GEMINI_API_KEY:"shared"}));
-  assert.throws(()=>settings("control",{YUNI_QA_FREE_KEY:"shared",YUNI_QA_RELEASE_KEY:"shared"}));
-  assert.equal(settings("flash",{YUNI_QA_FREE_KEY:"isolated",LLM_MODEL:hydrogen}).model,flash);
+  assert.throws(()=>settings("release",{YUNI_QA_FREE_KEY:"shared",YUNI_QA_RELEASE_KEY:"shared"}));
+  assert.equal(settings("flash",{YUNI_GEMINI_KEY:"isolated",LLM_MODEL:hydrogen}).model,flash);
   for(const [endpoint,headers] of [[url.replace(flash,hydrogen),init.headers],[url,{"x-goog-api-key":"live"}],
     [url+"?key=forbidden",init.headers]] as const){
     const m=meter(config,async()=>Response.json({}),tokens);

@@ -1,3 +1,4 @@
+import {flashLiteOnly} from "./config.ts";
 import {allowedModel} from "./model-policy.ts";
 import {failure,measure,StageError} from "./diagnostics.ts";
 import { numberASession } from "./number-a.ts";
@@ -76,6 +77,7 @@ export async function transcribeAudio(input: {
 
 /** Settings the worker should call for the Whisper fallback. Null means that fallback is off. */
 export async function activeTranscribe(): Promise<TranscribeTarget | null> {
+  if(flashLiteOnly) return null;
   const row = await storedConfig();
   if (row) {
     const apiKey = String(row.api_key || "").trim();
@@ -105,9 +107,11 @@ export async function transcribeView(): Promise<{
   enabled: boolean;
   keyHint: string;
   source: "admin" | "env" | "none";
+  locked?:boolean;
   geminiModel: string | null;
 }> {
   const geminiModel = await enabledGeminiModel();
+  if(flashLiteOnly) return {locked:true,baseUrl:"",model:"",enabled:false,keyHint:"",source:"none",geminiModel};
   const row = await storedConfig();
   if (row) {
     const apiKey = String(row.api_key || "").trim();

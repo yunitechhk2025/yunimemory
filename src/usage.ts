@@ -1,3 +1,4 @@
+import {flashLiteRate} from "./flash-lite.ts";
 // API usage and list-price estimates. Token counts are stored only when a provider
 // response includes them. Older replies are counted, and their tokens stay unknown.
 import { pool } from "./db.ts";
@@ -30,6 +31,7 @@ export const EMPTY_USAGE: ModelUsage = { inputTokens: null, outputTokens: null, 
  * https://developers.openai.com/api/docs/pricing
  */
 export const MODEL_RATES = [
+  flashLiteRate,
   {
     model: "gemini-4-hydrogen",
     billing: "tokens" as const,

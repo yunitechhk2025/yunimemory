@@ -1,3 +1,4 @@
+import {flashLiteOnly} from "./config.ts";
 import {geminiRouting, type GeminiTransport} from "./gemini-routing.ts";
 import {GEMINI_OPENAI_BASE,directGemini,nativeGemini,nativeChat,nativeSpeech,type Decision} from "./gemini-native.ts";
 import {allowedModel} from "./model-policy.ts";
@@ -120,7 +121,17 @@ function environmentEnabled() {
   return Boolean(apiKey && allowedModel(model,baseUrl));
 }
 
+async function pinnedRoute():Promise<OrderedRoute>{
+  const {apiKey,baseUrl,model}=config.agent;
+  return {model,baseUrl,apiKey,transport:(await geminiRouting()).transport,priority:0,source:"env",provider:"gemini"};
+}
+
 export async function listRoutes(): Promise<ListedRoute[]> {
+  if(flashLiteOnly){
+    const {model,baseUrl,apiKey,transport,priority,provider,source}=await pinnedRoute();
+    return [{id:"env",model,baseUrl,priority,provider,source,enabled:true,blocked:false,
+      nativeGemini:transport==="native",keyHint:hint(apiKey)}];
+  }
   const envOn = environmentEnabled();
   const [{ rows }, envPriority, {transport}] = await Promise.all([
     pool.query(
@@ -271,6 +282,10 @@ async function probe(route: Route): Promise<{ ok: boolean; ms: number; text?: st
 
 /** Check each permitted route, including disabled models. */
 export async function checkAllRoutes(): Promise<{ id: string; model: string; ok: boolean; ms: number; text?: string; error?: string }[]> {
+  if(flashLiteOnly){
+    const route=await pinnedRoute();
+    return [{id:"env",model:route.model,...await probe(route)}];
+  }
   const [{rows},{transport}] = await Promise.all([
     pool.query("SELECT id, model, base_url, api_key FROM llm_routes ORDER BY priority, id"), geminiRouting(),
   ]);
@@ -294,6 +309,7 @@ export async function checkAllRoutes(): Promise<{ id: string; model: string; ok:
 }
 
 async function geminiOrSavedRoute(id?: number): Promise<Route | null> {
+  if(flashLiteOnly) return id == null ? pinnedRoute() : null;
   const [{rows},{transport}] = await Promise.all([id == null
     ? pool.query(
         `SELECT model, base_url, api_key FROM llm_routes
@@ -406,6 +422,7 @@ function messageText(content: unknown): string {
 }
 
 async function enabledRoutes(): Promise<OrderedRoute[]> {
+  if(flashLiteOnly) return [await pinnedRoute()];
   const envOn = environmentEnabled();
   const [{ rows }, envPriority, {transport}] = await Promise.all([
     pool.query(

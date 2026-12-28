@@ -473,13 +473,13 @@
         </form>
         <p class="sub">Applies to official Gemini chat, pictures and speech across the admin portal and WhatsApp. Model priority and keys stay the same. MP4 uses the dedicated Gemini video connection.</p>
       </div>
-      <p class="sub">The agent tries enabled models in priority order within the request deadline. Drag to reorder. Blocked models cannot receive requests or tests.</p>
+      <p class="sub" id="modelPolicy">The agent tries enabled models in priority order within the request deadline. Drag to reorder. Blocked models cannot receive requests or tests.</p>
       <form id="modelForm" class="filters" style="flex-wrap:wrap;border:1px solid var(--border);border-radius:8px;margin-bottom:12px;background:#fff">
         <select id="modelProvider">
           <option value="gemini">Gemini</option>
           <option value="openai">OpenAI-compatible</option>
         </select>
-        <input id="modelName" required placeholder="gemini-4-hydrogen" style="width:200px">
+        <input id="modelName" required placeholder="gemini-3.5-flash-lite" style="width:200px">
         <input id="modelBase" required placeholder="Base URL" style="flex:1;min-width:240px">
         <input id="modelKey" required type="password" placeholder="API key" autocomplete="off" style="width:180px">
         <input id="modelPriority" type="number" min="0" max="1000" value="0" title="Lower runs first" style="width:70px">
@@ -993,11 +993,11 @@ function applyProviderPreset() {
   if (gemini) {
     base.value = GEMINI_BASE;
     priority.value = "0";
-    if (!name.value || name.value === "gemini-2.5-flash") name.value = "gemini-4-hydrogen";
+    if (!name.value || name.value === "gemini-2.5-flash") name.value = "gemini-3.5-flash-lite";
   } else if (base.value === GEMINI_BASE) {
     base.value = "";
     if (priority.value === "0") priority.value = "10";
-    if (name.value === "gemini-4-hydrogen" || name.value === "gemini-2.5-flash") name.value = "";
+    if (name.value === "gemini-3.5-flash-lite" || name.value === "gemini-2.5-flash") name.value = "";
   }
 }
 
@@ -1033,14 +1033,19 @@ byId("routingForm").onsubmit = async event => {
 async function loadModels() {
   const [rows,setting] = await Promise.all([api("models"),api("gemini-routing")]);
   displayRouting(setting);
+  if(setting.flashLiteOnly){
+    byId("modelForm").style.display="none";
+    byId("modelPolicy").textContent="Flash Lite is managed by the server. Saved routes are paused.";
+    byId("checkStatus").textContent="Test the active Flash Lite connection.";
+  }
   const body = document.getElementById("modelRows");
   body.replaceChildren(...rows.map((r) => {
     const admin = r.source !== "env";
     return el("tr", { "data-id": r.id, "data-priority": r.priority },
       el("td", { class: "handle" },
-        el("button", { type: "button", class: "grip", title: "Drag to reorder", "aria-label": "Drag to reorder" }, "⠿")),
+        setting.flashLiteOnly ? null : el("button", { type: "button", class: "grip", title: "Drag to reorder", "aria-label": "Drag to reorder" }, "⠿")),
       el("td", { class: "order" }, String(r.priority)),
-      el("td", {}, r.provider + (admin ? "" : " (env fallback)")),
+      el("td", {}, r.provider + (admin || setting.flashLiteOnly ? "" : " (env fallback)")),
       el("td", {}, r.model, r.blocked ? null : el("div",{class:"sub"},r.nativeGemini ? "Google GenAI SDK" : "OpenAI-compatible")),
       el("td", { class: "wrap" }, r.baseUrl),
       el("td", {}, r.keyHint),
@@ -1193,6 +1198,13 @@ function installModelDrag() {
 
 async function loadTranscribe() {
   const cfg = await api("transcribe");
+  if(cfg.locked){
+    byId("sttForm").style.display="none";
+    byId("sttClear").hidden=true;
+    byId("speech").querySelector(".sub").textContent="Voice notes use "+cfg.geminiModel+". Other transcription services are paused.";
+    byId("sttStatus").textContent="Managed by the server";
+    return;
+  }
   document.getElementById("sttBase").value = cfg.baseUrl || "https://api.openai.com/v1";
   document.getElementById("sttModel").value = cfg.model || "whisper-1";
   document.getElementById("sttEnabled").checked = cfg.source === "none" ? true : cfg.enabled;

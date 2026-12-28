@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import {randomBytes,randomInt} from "node:crypto";
 import {parseArgs} from "node:util";
 import pg from "pg";
-import {allowedModel} from "../src/model-policy.ts";
+import {configure,settings} from "./online/policy.ts";
 import {families,parseCode} from "./challenge/cases.ts";
 
 const {values:args}=parseArgs({options:{evidence:{type:"string"},business:{type:"string"},offline:{type:"boolean"},rounds:{type:"string"},seed:{type:"string"},case:{type:"string"}}});
@@ -25,10 +25,11 @@ if(suite) assert.ok(seed>=1 && seed+rounds-1<=suite.tasks.length,"Choose existin
 const url=new URL(process.env.YUNI_TEST_DATABASE_URL??"");
 assert.ok(url.protocol==="postgresql:" && url.hostname==="127.0.0.1" && !url.search && !url.hash,
   "Use a disposable loopback YUNI_TEST_DATABASE_URL");
-const {LLM_MODEL:model,LLM_BASE_URL:base,LLM_API_KEY:key}=process.env;
-if (live) assert.ok(model && /^gemini-[a-z0-9.-]+$/iu.test(model) && key?.trim() &&
-  base?.replace(/\/$/u,"")==="https://generativelanguage.googleapis.com/v1beta/openai" && allowedModel(model,base),
-  "Configure the official Gemini evaluation environment");
+if(live) configure(settings("challenge",process.env));
+else {
+  delete process.env.YUNI_GEMINI_KEY;
+  delete process.env.YUNI_FLASH_LITE_ONLY;
+}
 const client=new pg.Client({connectionString:url.href});
 const name="yuni_challenge_"+randomBytes(8).toString("hex");
 await client.connect();

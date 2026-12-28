@@ -1,8 +1,9 @@
-import { config } from "../config.ts";
+import {flashLite} from "../flash-lite.ts";
+import { config,flashLiteOnly } from "../config.ts";
 import { officialGeminiApiKey } from "../llm.ts";
 
 const GEMINI_ORIGIN = "https://generativelanguage.googleapis.com";
-export const VIDEO_MODEL = "gemini-4-hydrogen";
+export const VIDEO_MODEL = flashLiteOnly ? flashLite : "gemini-4-hydrogen";
 export const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
 
 interface VideoInteraction {

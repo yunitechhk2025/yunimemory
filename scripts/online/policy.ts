@@ -1,19 +1,22 @@
 import {setTimeout as wait} from "node:timers/promises";
 import {StageError,type Timing} from "../../src/diagnostics.ts";
 
-export const base="https://generativelanguage.googleapis.com/v1beta/openai";
-export const flash="gemini-3.5-flash-lite",hydrogen="gemini-4-hydrogen";
-export type Mode="flash"|"control"|"release"|"benchmark"|"planner";
+import {flashLite,flashLiteRate,googleBase} from "../../src/flash-lite.ts";
+export const base=googleBase;
+export const flash=flashLite,hydrogen="gemini-4-hydrogen";
+export type Mode="flash"|"release"|"benchmark"|"planner"|"challenge";
+const limits={flash:100,release:200,benchmark:1200,planner:65,challenge:100};
 export function settings(mode:Mode,env:NodeJS.ProcessEnv){
-  const free=mode==="flash";
-  const name=free?"YUNI_QA_FREE_KEY":"YUNI_QA_RELEASE_KEY";
-  const key=env[name]?.trim();
-  if(!key || [env.LLM_API_KEY,env.GEMINI_API_KEY,env[free?"YUNI_QA_RELEASE_KEY":"YUNI_QA_FREE_KEY"]]
-    .some(value=>value?.trim()===key)) throw new Error("A separate "+name+" is required");
+  if(!Object.hasOwn(limits,mode)) throw Error("Unknown QA mode");
+  const key=env.YUNI_GEMINI_KEY?.trim();
+  if(!key) throw Error("YUNI_GEMINI_KEY is required");
   const transport=env.YUNI_QA_TRANSPORT||"native";
-  if(transport!=="compat" && transport!=="native") throw new Error("Invalid QA transport");
-  return {key,model:free?flash:hydrogen,transport,
-    limit:mode==="release"?200:mode==="benchmark"?1200:mode==="planner"?65:100};
+  if(transport!=="compat" && transport!=="native") throw Error("Invalid QA transport");
+  return {key,model:flash,transport,limit:limits[mode]};
+}
+export function configure(config:Config){
+  Object.assign(process.env,{YUNI_FLASH_LITE_ONLY:"true",LLM_BASE_URL:base,LLM_MODEL:flash,
+    LLM_API_KEY:config.key,GEMINI_TRANSPORT:config.transport});
 }
 export type Config=ReturnType<typeof settings>;
 export type Outcome="pass"|"mismatch"|"provider"|"quota"|"invalid_output"|"internal"|"blocked";
@@ -27,7 +30,7 @@ export function classify(passed:boolean,stages:Timing[],threw=false):Outcome{
     return "invalid_output";
   return "internal";
 }
-export type Result={id:string;outcome:Outcome;ms:number;stages:Timing[]};
+export type Result={id:string;outcome:Outcome;ms:number;stages:Timing[];restored?:boolean};
 export const checks:Result[]=[];
 export function record(id:string,passed:boolean,ms:number,stages:Timing[],threw=false){
   checks.push({id,outcome:classify(passed,stages,threw),ms,stages});
@@ -36,11 +39,24 @@ export function meter(config:Config,send:typeof fetch,usage:(body:unknown)=>{inp
   reserve:()=>number=()=>0,sleep:(ms:number)=>Promise<void>=wait){
   const stats={attempts:0,successes:0,http:{} as Record<string,number>,network:0,timeouts:0,
     input:0,output:0,measured:0,waitingMs:0,stop:"",responseMs:[] as number[]};
+  let failures=0;
+  function outage(){
+    if(++failures>=3) stats.stop ||= "outage";
+  }
   function stop(reason:string):never{
     stats.stop ||= reason;
-    throw new StageError("provider","QA provider stopped",stats.stop==="quota"?429:403);
+    throw new StageError("provider","QA provider stopped",stats.stop==="quota"?429:stats.stop==="billing"?402:stats.stop==="outage"?503:403);
   }
+  let previous=Promise.resolve();
   const guarded:typeof fetch=async(url,init)=>{
+    const pending=previous;
+    let release!:()=>void;
+    previous=new Promise<void>(resolve=>{release=resolve});
+    await pending;
+    try{return await attempt(url,init)}
+    finally{release()}
+  };
+  const attempt:typeof fetch=async(url,init)=>{
     if(stats.stop) stop(stats.stop);
     const native=config.transport==="native";
     const endpoint=native?"https://generativelanguage.googleapis.com/v1beta/models/"+config.model+":generateContent":base+"/chat/completions";
@@ -66,12 +82,16 @@ export function meter(config:Config,send:typeof fetch,usage:(body:unknown)=>{inp
       res=await send(endpoint,{...init,redirect:"error"});
     }catch(error){
       if(init.signal?.aborted) stats.timeouts++; else stats.network++;
+      outage();
       throw error;
     }
     const status=String(res.status);
     stats.http[status]=(stats.http[status]??0)+1;
     if(res.status===429) stats.stop="quota";
     else if(res.status===401 || res.status===403) stats.stop="credential";
+    else if(res.status===402) stats.stop="billing";
+    else if(res.status>=500) outage();
+    else failures=0;
     if(res.ok){
       stats.successes++;
       const body=await res.clone().json().catch(()=>null);
@@ -89,7 +109,7 @@ export function meter(config:Config,send:typeof fetch,usage:(body:unknown)=>{inp
 }
 
 export function summary(stats:ReturnType<typeof meter>["stats"],model:string,rows:Result[]){
-  const rates=model===flash?[0.30,2.50]:[1.50,7.50];
+  const rates=model===flash?[flashLiteRate.inputPerMillionUsd,flashLiteRate.outputPerMillionUsd]:[1.50,7.50];
   const counts:Record<string,number>={};
   for(const row of rows) counts[row.outcome]=(counts[row.outcome]??0)+1;
   return {...stats,unknownUsage:stats.attempts-stats.measured,

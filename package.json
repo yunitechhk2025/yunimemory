@@ -21,7 +21,6 @@
     "benchmark:snapshot": "node scripts/intelligence/report.ts --measured --snapshot",
     "challenge": "node scripts/challenge.ts",
     "qa:flash": "node scripts/online/run.ts flash",
-    "qa:control": "node scripts/online/run.ts control",
     "qa:compare": "node scripts/online/compare.ts",
     "test:model:release": "node scripts/online/run.ts release"
   },

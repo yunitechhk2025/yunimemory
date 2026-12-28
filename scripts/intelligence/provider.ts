@@ -9,9 +9,9 @@ import {timings,type Timing} from "../../src/diagnostics.ts";
 import {scenarios} from "./cases.ts";
 import {grade} from "./score.ts";
 import {sampleIds} from "../online/pair.ts";
-import {record} from "../online/policy.ts";
+import {checks,record} from "../online/policy.ts";
 
-export async function benchmark(pair:"flash"|"control"|undefined,beforeBatch:()=>Promise<void>){
+export async function benchmark(pair:"flash"|undefined,beforeBatch:()=>Promise<void>){
   const admin=new URL(process.env.YUNI_TEST_DATABASE_URL??"");
   assert.equal(admin.protocol,"postgresql:");
   assert.equal(admin.hostname,"127.0.0.1");
@@ -33,15 +33,23 @@ export async function benchmark(pair:"flash"|"control"|undefined,beforeBatch:()=
     const prior=JSON.parse(await readFile(out,"utf8"));
     assert.equal(prior.model,model);
     assert.equal(prior.version,version);
+    assert.equal(prior.transport,process.env.GEMINI_TRANSPORT);
+    assert.ok(Array.isArray(prior.results));
+    const pending=new Set(selected.map(row=>row.id));
     started=prior.started;
     interruptions.push(...prior.interruptions??[]);
     for(const row of prior.results){
+      assert.ok(pending.delete(row.id) && typeof row.failed==="boolean" && Array.isArray(row.errors) &&
+        row.errors.every((v:unknown)=>typeof v==="string") && Number.isSafeInteger(row.ms) && row.ms>=0);
       if(row.failed && ["timeout","provider","network"].includes(row.errors[0])) interruptions.push(row);
-      else results.push(row);
+      else {
+        results.push(row);
+        checks.push({id:row.id,outcome:row.failed?"invalid_output":row.errors.length?"mismatch":"pass",ms:row.ms,stages:[],restored:true});
+      }
     }
   }
   const work=selected.filter(row=>!results.some(r=>r.id===row.id));
-  const batch=pair?1:interruptions.length?5:8;
+  const batch=sample?1:interruptions.length?5:8;
   await mkdir("data/qa",{recursive:true});
   await client.connect();
   try{
@@ -71,10 +79,10 @@ export async function benchmark(pair:"flash"|"control"|undefined,beforeBatch:()=
             results.push({id,ms,errors,failed});
           }));
           const sorted=results.toSorted((a,b)=>a.id.localeCompare(b.id));
-          await writeFile(out+".tmp",JSON.stringify({version,started,model,interruptions,results:sorted}));
+          await writeFile(out+".tmp",JSON.stringify({version,started,model,transport:process.env.GEMINI_TRANSPORT,interruptions,results:sorted}));
           await rename(out+".tmp",out);
           console.log(results.length,"evaluated,",results.filter(x=>!x.errors.length).length,"matched,",results.filter(x=>x.failed).length,"unavailable");
-          if(!pair && results.slice(-batch).every(x=>x.failed) && results.length>=batch) throw Error("Provider unavailable");
+          if(!sample && results.slice(-batch).every(x=>x.failed && ["timeout","provider","network"].includes(x.errors[0])) && results.length>=batch) throw Error("Provider unavailable");
         }
       }finally{await pool.end()}
     }finally{await client.query("DROP DATABASE "+name)}

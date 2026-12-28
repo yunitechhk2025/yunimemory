@@ -1,3 +1,5 @@
+import {meter,settings} from "../online/policy.ts";
+import {readModelUsage} from "../../src/usage.ts";
 import {control} from "../business/control.ts";
 import type {businessSuite} from "../business/suite.ts";
 import {mkdir,writeFile} from "node:fs/promises";
@@ -98,6 +100,8 @@ export async function run(live:boolean,seed:number,rounds:number,replay?:Move,su
   await seedArchive(archive);
   const server=createApp(()=>assert.fail("Unexpected background job")).listen(0,"127.0.0.1");
   const fetchOriginal=globalThis.fetch;
+  const policy=live?settings("challenge",process.env):undefined;
+  const provider=policy && meter(policy,fetchOriginal,body=>readModelUsage(body,policy.transport==="compat"));
   const results:Result[]=[];
   const expected:CoverageCase[]=[];
   const deliveries:GraphSend[]=[];
@@ -129,8 +133,8 @@ export async function run(live:boolean,seed:number,rounds:number,replay?:Move,su
         return simulatedModel(role,input,plan,probe);
       }
       const endpoint=new URL(String(url));
-      if(live && endpoint.origin==="https://generativelanguage.googleapis.com" && init?.method==="POST")
-        return fetchOriginal(url,{...init,redirect:"error"});
+      if(provider && endpoint.origin==="https://generativelanguage.googleapis.com" && init?.method==="POST")
+        return provider.guarded(url,{...init,redirect:"error"});
       throw Error("Unexpected outbound request");
     };
     const post=(text:string,focus?:string)=>fetchOriginal(api,{method:"POST",headers,body:JSON.stringify({text,focus}),redirect:"error"});
@@ -243,6 +247,10 @@ export async function run(live:boolean,seed:number,rounds:number,replay?:Move,su
     if(results.some(r=>r.errors.length)) process.exitCode=1;
   } finally {
     globalThis.fetch=fetchOriginal;
+    if(provider){
+      console.log("Challenge HTTP attempts",provider.stats.attempts,"stop",provider.stats.stop||"none");
+      if(provider.stats.stop) process.exitCode=1;
+    }
     server.close();
     if(suite || offlineSuite){
       const name=(suite??offlineSuite)!.name;

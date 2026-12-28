@@ -1,3 +1,4 @@
+import {flashLiteOnly} from "../config.ts";
 import {geminiRouting,saveGeminiTransport} from "../gemini-routing.ts";
 import {allowedModel} from "../model-policy.ts";
 import { randomBytes } from "node:crypto";
@@ -19,8 +20,16 @@ import { requireXhr } from "./request.ts";
 export function createSettingsRouter(wakeWorker: () => void) {
   const router = express.Router();
 
+  if(flashLiteOnly){
+    router.all(["/api/models","/api/models/:id","/api/transcribe","/api/gemini-routing"],(req,res,next)=>{
+      if(req.method==="GET" || req.method==="HEAD" ||
+        (req.method==="POST" && ["/api/models/check","/api/models/test"].includes(req.path))) return next();
+      if(!requireXhr(req,res)) return;
+      res.status(409).json({error:"Flash Lite is managed by the server."});
+    });
+  }
   router.get("/api/gemini-routing", async (_req,res) => {
-    res.json(await geminiRouting());
+    res.json({...await geminiRouting(),...(flashLiteOnly && {flashLiteOnly:true})});
   });
   router.post("/api/gemini-routing", (req,res,next) => {
     if (requireXhr(req,res)) next();
@@ -34,7 +43,7 @@ export function createSettingsRouter(wakeWorker: () => void) {
       res.status(409).json({error:"The server has locked Gemini to OpenAI-compatible mode."});
       return;
     }
-    res.json(await geminiRouting());
+    res.json({...await geminiRouting(),...(flashLiteOnly && {flashLiteOnly:true})});
   });
 
   router.get("/api/models", async (_req, res) => {

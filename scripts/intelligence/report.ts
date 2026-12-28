@@ -1,3 +1,4 @@
+import {flashLite} from "../../src/flash-lite.ts";
 import assert from "node:assert/strict";
 import {readFile,writeFile,stat} from "node:fs/promises";
 import {scenarios} from "./cases.ts";
@@ -29,7 +30,7 @@ let interruptions:Outcome[]=[],results:Outcome[]=[],model:{name:string;started:s
 if(measured){
   const live=await read("data/qa/intelligence-model.json");
   assert.equal(live.version,version);
-  assert.equal(live.model,baseline.model);
+  assert.equal(live.model,flashLite);
   interruptions=live.interruptions;
   for(const r of interruptions){
     assert.ok(r.failed && ["network","timeout","provider"].includes(r.errors[0]) && r.errors.length===1);

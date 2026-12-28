@@ -1,3 +1,4 @@
+import {flashLite,googleBase} from "./flash-lite.ts";
 import { numberASession } from "./number-a.ts";
 import { readFileSync } from "node:fs";
 
@@ -50,6 +51,9 @@ function contextWindowTokens(): number {
   return value;
 }
 
+export const flashLiteOnly = process.env.YUNI_FLASH_LITE_ONLY === "true";
+const sharedKey=flashLiteOnly ? required("YUNI_GEMINI_KEY").trim() : "";
+if(flashLiteOnly && !sharedKey) throw Error("Empty YUNI_GEMINI_KEY");
 const graphBase = (process.env.GRAPH_BASE_URL || "https://graph.facebook.com").replace(/\/$/, "");
 const graphVersion = process.env.GRAPH_API_VERSION;
 
@@ -66,7 +70,7 @@ export const config = {
     agent: channel("agent", "WA_AGENT"),
   } as Record<ChannelName, ChannelConfig | undefined>,
   graphUrl: graphVersion ? `${graphBase}/${graphVersion}` : graphBase,
-  geminiVideoApiKey: process.env.GEMINI_VIDEO_API_KEY?.trim() || "",
+  geminiVideoApiKey: flashLiteOnly ? (process.env.GEMINI_VIDEO_API_KEY?.trim() ? sharedKey : "") : process.env.GEMINI_VIDEO_API_KEY?.trim() || "",
   geminiVideoReuseKey: process.env.GEMINI_VIDEO_REUSE_KEY === "true",
   mediaDir: process.env.MEDIA_DIR || "./data/media",
   /** Root of read-only linked-phone auth on the linked_auth volume. The original phone stays as files in this directory. Each extra phone is phones/<id>/. */
@@ -80,9 +84,9 @@ export const config = {
     maxAttempts: 3,
   },
   agent: {
-    baseUrl: (process.env.LLM_BASE_URL || "").replace(/\/$/, ""),
-    apiKey: process.env.LLM_API_KEY || "",
-    model: process.env.LLM_MODEL?.trim() || "",
+    baseUrl: flashLiteOnly ? googleBase : (process.env.LLM_BASE_URL || "").replace(/\/$/, ""),
+    apiKey: flashLiteOnly ? sharedKey : process.env.LLM_API_KEY || "",
+    model: flashLiteOnly ? flashLite : process.env.LLM_MODEL?.trim() || "",
     systemPrompt: systemPrompt(),
     contextWindowTokens: contextWindowTokens(),
     /** Messages from the same customer's human-number chat given as background; 0 disables. */
