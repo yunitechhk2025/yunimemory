@@ -22,7 +22,7 @@ jobs:
           cache: npm
       - name: Verify one-time directory UAT scope
         id: uat
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == '0e710d27bd139196c5be60f716b257bbb888dcee'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == 'bdb37041a9d63d12262f45e6ed04931803235349'
         env:
           APPROVED_SHA: ${{ vars.YUNI_UAT_SHA }}
         run: |
@@ -41,6 +41,8 @@ jobs:
         run: |
           npm run typecheck
           node --test scripts/directory-test.ts
+          node --test scripts/qwen-test.ts
+          node --test --test-name-pattern='only reviewed main workflows|release checks reject disallowed models' scripts/flash-lite-test.ts scripts/gemini-release-test.ts
           node --test --test-name-pattern='manual UAT|release and manual checks' scripts/online-qa-test.ts
       - name: Run full regression
         if: steps.uat.outputs.scoped != 'true'

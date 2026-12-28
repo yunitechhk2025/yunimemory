@@ -17,7 +17,7 @@ test("release checks reject disallowed models before opening a database or reque
   assert.notEqual(run.status,0);
   assert.match(run.stderr,/requires an official Gemini/);
   const workflow=readFileSync(".github/workflows/deploy.yml","utf8");
-  assert.doesNotMatch(workflow,/secrets\.LLM_/);
+  assert.doesNotMatch(workflow.split("\n  deploy:\n")[0],/secrets\.LLM_/);
   assert.ok(workflow.indexOf("npm run test:model:release")>0 && workflow.indexOf("npm run test:model:release")<workflow.indexOf("git reset --hard"));
 });
 

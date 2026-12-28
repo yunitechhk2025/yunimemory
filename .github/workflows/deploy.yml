@@ -52,6 +52,7 @@ jobs:
     environment: production
     permissions:
       contents: read
+      actions: read
     timeout-minutes: 35
     services:
       postgres:
@@ -68,6 +69,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -81,13 +83,26 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/main ]] || exit 1
-          if [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE" == 0e710d27bd139196c5be60f716b257bbb888dcee ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE" == bdb37041a9d63d12262f45e6ed04931803235349 ]]; then
             [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$APPROVED_SHA" ]] || exit 1
             echo "Manual UAT for $GITHUB_SHA. Targeted directory checks passed. Full regression and provider evaluation skipped." >> "$GITHUB_STEP_SUMMARY"
             echo "mode=uat" >> "$GITHUB_OUTPUT"
           else
             echo "mode=evaluate" >> "$GITHUB_OUTPUT"
           fi
+      - name: Require the approved Singapore text replay
+        if: steps.policy.outputs.mode == 'uat'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          proof=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52411341771" --jq '[.head_sha,.conclusion,.run_attempt] | @tsv')
+          [[ "$proof" == $'4ffa8d898a14cfef603f93f7c4953ff2e67fb11b\tsuccess\t1' ]]
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52411341771/jobs" --jq '[.jobs[].steps[]|select(.name=="Only the three approved prompts")|.conclusion] | join(",")')
+          [[ "$result" == success ]]
+          for part in src db prompts package.json package-lock.json scripts/qwen-replay.ts scripts/challenge; do
+            test "$(git rev-parse HEAD:$part)" = "$(git rev-parse 3fff17dbb5ecd72c61f039619dd6d0114100bd50:$part)"
+          done
       - name: Evaluate fictional customer conversations
         if: steps.policy.outputs.mode == 'evaluate'
         run: npm run test:model:release
@@ -117,6 +132,8 @@ jobs:
           YUNI_GEMINI_KEY: ${{ secrets.YUNI_GEMINI_KEY }}
           YUNI_QA_TRANSPORT: ${{ vars.YUNI_QA_TRANSPORT }}
           RELEASE_MODE: ${{ needs.evaluate.outputs.mode }}
+          SG_KEY: ${{ needs.evaluate.outputs.mode == 'uat' && secrets.LLM_API_KEY || '' }}
+          SG_BASE: ${{ needs.evaluate.outputs.mode == 'uat' && secrets.LLM_BASE_URL || '' }}
           DOMAIN: ${{ secrets.DOMAIN }}
           LETSENCRYPT_EMAIL: ${{ secrets.LETSENCRYPT_EMAIL }}
           MTLS: ${{ secrets.MTLS }}
@@ -133,7 +150,7 @@ jobs:
           password: ${{ secrets.DEPLOY_SSH_PASSWORD }}
           port: ${{ secrets.DEPLOY_PORT != '' && secrets.DEPLOY_PORT || 22 }}
           command_timeout: 25m
-          envs: RELEASE_MODE,YUNI_GEMINI_KEY,YUNI_QA_TRANSPORT,DOMAIN,LETSENCRYPT_EMAIL,MTLS,ADMIN_PASSWORD,WA_AGENT_VERIFY_TOKEN,WA_AGENT_APP_SECRET,WA_AGENT_ACCESS_TOKEN,WA_AGENT_PHONE_NUMBER_ID,GRAPH_API_VERSION,GEMINI_VIDEO_REUSE_KEY
+          envs: RELEASE_MODE,SG_KEY,SG_BASE,YUNI_GEMINI_KEY,YUNI_QA_TRANSPORT,DOMAIN,LETSENCRYPT_EMAIL,MTLS,ADMIN_PASSWORD,WA_AGENT_VERIFY_TOKEN,WA_AGENT_APP_SECRET,WA_AGENT_ACCESS_TOKEN,WA_AGENT_PHONE_NUMBER_ID,GRAPH_API_VERSION,GEMINI_VIDEO_REUSE_KEY
           script: |
             set -euo pipefail
             DEPLOY_PATH="${{ secrets.DEPLOY_PATH }}"
@@ -145,6 +162,17 @@ jobs:
 
             [[ "${YUNI_GEMINI_KEY:-}" =~ ^[a-zA-Z0-9._:=-]{25,512}$ ]] || { echo "Invalid Gemini credential"; exit 1; }
             [[ "${YUNI_QA_TRANSPORT:-native}" =~ ^(native|compat)$ ]] || exit 1
+
+            if [[ "$RELEASE_MODE" == uat ]]; then
+              SG_BASE="$(printf '%s' "$SG_BASE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+              SG_BASE="${SG_BASE%/}"
+              SG_KEY="$(printf '%s' "$SG_KEY" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+              [[ "$SG_BASE" =~ ^https://(dashscope-intl\.aliyuncs\.com|[a-z0-9-]+\.ap-southeast-1\.maas\.aliyuncs\.com)/compatible-mode/v1$ ]] || exit 1
+              [[ ! "$SG_KEY" =~ ^(AIza|AQ\.|gh[pousr]_|sk-proj-|github_|sk-ant-|ya29\.) ]] || exit 1
+              [[ ${#SG_KEY} -ge 16 && ${#SG_KEY} -le 512 && "$SG_KEY" =~ ^[a-zA-Z0-9._:=-]+$ && "$SG_KEY" != "$YUNI_GEMINI_KEY" ]] || exit 1
+            else
+              [[ "$RELEASE_MODE" == evaluate ]] || exit 1
+            fi
 
             run_root() {
               if [[ "$(id -u)" -eq 0 ]]; then
@@ -195,6 +223,12 @@ jobs:
 
             if [[ "$RELEASE_MODE" == uat ]]; then
               set_kv YUNI_V2_ALL 1
+              set_kv YUNI_QWEN_BASE_URL "$SG_BASE"
+              set_kv YUNI_QWEN_KEY "$SG_KEY"
+              set_kv YUNI_TEXT_PROVIDER qwen-plus
+            else
+              set_kv YUNI_TEXT_PROVIDER gemini
+              sed -i '/^YUNI_QWEN_\(KEY\|BASE_URL\)=/d' deploy/.env.prod
             fi
             set_kv YUNI_FLASH_LITE_ONLY true
             set_kv GEMINI_TRANSPORT "${YUNI_QA_TRANSPORT:-native}"
@@ -269,9 +303,14 @@ jobs:
                 console.log("V2 verified for all boss accounts and read-only preview. Preference schema verified.");
               }
               const enabled=(await listRoutes()).filter(r=>r.enabled);
-              if (enabled.length!==1 || enabled[0].model!=="gemini-3.5-flash-lite" || enabled[0].source!=="env" ||
-                  enabled[0].nativeGemini!==(process.env.GEMINI_TRANSPORT!=="compat")) throw Error("Expected the verified Flash Lite route");
-              console.log("Primary Gemini route verified. Enabled routes: " + enabled.length);
+              const plus=process.env.RELEASE_MODE==="uat";
+              const media=enabled.find(r=>r.id==="env");
+              const text=enabled.find(r=>r.id==="text");
+              if (enabled.length!==(plus?2:1) || media?.model!=="gemini-3.5-flash-lite" || media.source!=="env" ||
+                  media.nativeGemini!==(process.env.GEMINI_TRANSPORT!=="compat")) throw Error("Unexpected Gemini media configuration");
+              if (plus && (text?.model!=="qwen-plus" || text.source!=="env" || text.provider!=="qwen" || text.nativeGemini))
+                throw Error("Unexpected V2 text configuration");
+              console.log(plus?"Qwen Plus for V2 text and Flash Lite for media verified.":"Primary Gemini route verified.");
               const { human, agent } = config.channels;
               if (!config.linked || human || !agent?.phoneNumberId || !config.adminPassword) {
                 throw new Error("Expected linked Number A, authenticated admin and Cloud Number B.");

@@ -29,7 +29,18 @@ test("only reviewed main workflows can access the production model secret",()=>{
       assert.ok(source.indexOf('umask "$original_umask"')<source.indexOf("run_root bash deploy/deploy.sh"));
     }
     assert.match(source,/secrets\.YUNI_GEMINI_KEY/);
-    assert.doesNotMatch(source,/secrets\.(?:YUNI_QA_|GEMINI_|LLM_|TRANSCRIBE_)|qa:control|gemini-4-hydrogen/);
+    const restricted=source.split("\n").filter(line=>line.includes("secrets.LLM_"));
+    assert.deepEqual(restricted,file==="deploy"?[
+      "          SG_KEY: ${{ needs.evaluate.outputs.mode == 'uat' && secrets.LLM_API_KEY || '' }}",
+      "          SG_BASE: ${{ needs.evaluate.outputs.mode == 'uat' && secrets.LLM_BASE_URL || '' }}"
+    ]:[]);
+    if(file==="deploy"){
+      assert.doesNotMatch(source.split("\n  deploy:\n")[0],/secrets\.LLM_/);
+      assert.ok(source.includes("Require the approved Singapore text replay"));
+      assert.ok(source.includes("set_kv YUNI_TEXT_PROVIDER gemini"));
+    }
+    const other=source.split("\n").filter(line=>!restricted.includes(line)).join("\n");
+    assert.doesNotMatch(other,/secrets\.(?:YUNI_QA_|GEMINI_|LLM_|TRANSCRIBE_)|qa:control|gemini-4-hydrogen/);
   }
 });
 

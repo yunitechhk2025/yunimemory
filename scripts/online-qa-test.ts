@@ -194,7 +194,7 @@ test("manual UAT only exempts the approved initial main push after offline verif
   assert.match(job,/if: always\(\) && steps.policy.outputs.mode == 'evaluate'/);
   const policy=job.split("id: policy\n")[1].split("        run: |\n")[1].split("\n      - ")[0];
   const check=readFileSync(".github/workflows/check.yml","utf8");
-  assert.ok(check.includes("github.event.before == '0e710d27bd139196c5be60f716b257bbb888dcee'"));
+  assert.ok(check.includes("github.event.before == 'bdb37041a9d63d12262f45e6ed04931803235349'"));
   assert.ok(check.includes("github.event_name == 'push' && github.ref == 'refs/heads/main'"));
   assert.ok(check.includes('[[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_SHA" == "$APPROVED_SHA" ]] || exit 1'));
   assert.ok(check.includes("node --test scripts/directory-test.ts"));
@@ -203,7 +203,7 @@ test("manual UAT only exempts the approved initial main push after offline verif
   assert.ok(workflow.includes("directoryEnabled()") && workflow.includes("directoryEnabled(row.wa_id)"));
   const sha="a".repeat(40);
   const env={GITHUB_REF:"refs/heads/main",GITHUB_EVENT_NAME:"push",GITHUB_RUN_ATTEMPT:"1",
-    BEFORE:"0e710d27bd139196c5be60f716b257bbb888dcee",APPROVED_SHA:sha,GITHUB_SHA:sha,
+    BEFORE:"bdb37041a9d63d12262f45e6ed04931803235349",APPROVED_SHA:sha,GITHUB_SHA:sha,
     GITHUB_STEP_SUMMARY:"/dev/null"};
   const mode=(patch:Partial<typeof env>)=>{
     const r=spawnSync("bash",["-ec",`GITHUB_OUTPUT=$(mktemp)
@@ -219,4 +219,17 @@ cat "$GITHUB_OUTPUT"`],{env:{...env,...patch},encoding:"utf8"});
   }
   assert.equal(mode({BEFORE:sha,APPROVED_SHA:""}),"mode=evaluate");
   assert.equal(mode({GITHUB_EVENT_NAME:"workflow_dispatch"}),"mode=evaluate");
+});
+
+test("manual UAT keeps the Singapore credential on the verified provider only",()=>{
+  const workflow=readFileSync(".github/workflows/deploy.yml","utf8");
+  const script=workflow.split("            run_root() {")[0].split('            if [[ "$RELEASE_MODE" == uat ]]; then').at(-1);
+  assert.ok(script?.includes("SG_KEY"));
+  const validate=(key:string,url="https://dashscope-intl.aliyuncs.com/compatible-mode/v1")=>
+    spawnSync("bash",["-eu","-c",'if [[ "$RELEASE_MODE" == uat ]]; then'+script],{env:{RELEASE_MODE:"uat",
+      SG_KEY:key,SG_BASE:url,YUNI_GEMINI_KEY:"fixture-shared-credential"}}).status;
+  for(const n of [16,512]) assert.equal(validate("x".repeat(n)),0);
+  for(const bad of ["x".repeat(15),"x".repeat(513),"fixture-shared-credential","x".repeat(16)+"$","AIza"+"x".repeat(16)])
+    assert.equal(validate(bad),1);
+  assert.equal(validate("x".repeat(16),"https://dashscope-intl.aliyuncs.com.invalid/compatible-mode/v1"),1);
 });
