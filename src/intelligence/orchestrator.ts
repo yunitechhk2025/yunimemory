@@ -1,3 +1,4 @@
+import {textTurn} from "../qwen.ts";
 import {say} from "../language.ts";
 import {directory,directoryEnabled,directoryLanguage,volumeTable} from "./directory.ts";
 import {sharedAccess} from "./shared-access.ts";
@@ -102,7 +103,7 @@ export async function orchestrate(question:string,channel:Channel):Promise<Respo
     return (!owner && channel.thread) || {turns:[],tasks:[]};
   };
   await conversationWorkflow(authorize,restore,async thread=>{
-    result=await respond(question,channel,thread,authorize);
+    result=await textTurn.run(directoryEnabled(owner?.waId),()=>respond(question,channel,thread,authorize));
   });
   if(!result || !await authorize()) throw new StageError("access","Unauthorized");
   return result;

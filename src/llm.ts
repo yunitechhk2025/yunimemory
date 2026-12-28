@@ -1,3 +1,4 @@
+import {qwen,textTurn} from "./qwen.ts";
 import {flashLiteOnly} from "./config.ts";
 import {geminiRouting, type GeminiTransport} from "./gemini-routing.ts";
 import {GEMINI_OPENAI_BASE,directGemini,nativeGemini,nativeChat,nativeSpeech,type Decision} from "./gemini-native.ts";
@@ -129,8 +130,11 @@ async function pinnedRoute():Promise<OrderedRoute>{
 export async function listRoutes(): Promise<ListedRoute[]> {
   if(flashLiteOnly){
     const {model,baseUrl,apiKey,transport,priority,provider,source}=await pinnedRoute();
-    return [{id:"env",model,baseUrl,priority,provider,source,enabled:true,blocked:false,
+    const listed:ListedRoute[]=[{id:"env",model,baseUrl,priority,provider,source,enabled:true,blocked:false,
       nativeGemini:transport==="native",keyHint:hint(apiKey)}];
+    if(qwen) listed.unshift({id:"text",model:qwen.model,baseUrl:qwen.baseUrl,provider:qwen.provider,priority:0,
+      source:"env",enabled:true,blocked:false,nativeGemini:false,keyHint:hint(qwen.apiKey)});
+    return listed;
   }
   const envOn = environmentEnabled();
   const [{ rows }, envPriority, {transport}] = await Promise.all([
@@ -182,7 +186,7 @@ export async function completeChat(
   contextWindowTokens?: number,
   privacy?: {authorize?: () => Promise<boolean>},
 ): Promise<{ text: string; model: string; feedbackRoute: string; messages: ChatMessage[]; usage: ModelUsage; executionError?: string }> {
-  const routes = await enabledRoutes();
+  const routes = await turnRoutes(messages);
   if (routes.length === 0) {
     mark("chat",performance.now(),"missing_model");
     throw new StageError("missing_model","No LLM configured. Add one in /admin or set LLM_BASE_URL and LLM_API_KEY.");
@@ -257,7 +261,7 @@ export async function compactChatHistory(messages: ChatMessage[], signal: AbortS
 
 /** One short completion on a saved route. The API key stays in the database. */
 export async function testRoute(id?: number): Promise<{ ok: boolean; model: string; text?: string; error?: string }> {
-  const route = await geminiOrSavedRoute(id);
+  const route = id==null && qwen ? qwen : await geminiOrSavedRoute(id);
   if (!route) {
     return {
       ok: false,
@@ -284,7 +288,9 @@ async function probe(route: Route): Promise<{ ok: boolean; ms: number; text?: st
 export async function checkAllRoutes(): Promise<{ id: string; model: string; ok: boolean; ms: number; text?: string; error?: string }[]> {
   if(flashLiteOnly){
     const route=await pinnedRoute();
-    return [{id:"env",model:route.model,...await probe(route)}];
+    const checks:{id:string;model:string;ok:boolean;ms:number;text?:string;error?:string}[]=qwen ? [{id:"text",model:qwen.model,...await probe(qwen)}] : [];
+    checks.push({id:"env",model:route.model,...await probe(route)});
+    return checks;
   }
   const [{rows},{transport}] = await Promise.all([
     pool.query("SELECT id, model, base_url, api_key FROM llm_routes ORDER BY priority, id"), geminiRouting(),
@@ -419,6 +425,15 @@ function messageText(content: unknown): string {
     if (part && typeof part === "object" && "text" in part && typeof part.text === "string") return part.text;
     return "";
   }).join("").trim();
+}
+
+function hasMedia(messages:ChatMessage[]){
+  return messages.some(m=>Array.isArray(m.content) && m.content.some(part=>part.type!=="text"));
+}
+
+async function turnRoutes(messages:ChatMessage[]):Promise<OrderedRoute[]>{
+  if(qwen && textTurn.getStore() && !hasMedia(messages)) return [qwen];
+  return enabledRoutes();
 }
 
 async function enabledRoutes(): Promise<OrderedRoute[]> {
@@ -560,6 +575,8 @@ async function request(
   maxTokens?: number,
   decision?: Decision,
 ): Promise<{ message: ChatMessage; usage: ModelUsage; finishReason?: string }> {
+  const plus=route===qwen;
+  if(plus && hasMedia(messages)) throw new StageError("access","Text-only route");
   if(route.transport==="native" && nativeGemini(route)) return nativeChat(route,messages,signal??AbortSignal.timeout(TIMEOUT_MS),
     tools,toolChoice==="none",maxTokens,decision);
   const res = await fetch(`${route.baseUrl}/chat/completions`, {
@@ -568,10 +585,13 @@ async function request(
     headers: { Authorization: `Bearer ${route.apiKey}`, "content-type": "application/json" },
     body: JSON.stringify({
       model: route.model,
+      ...(plus && {enable_thinking:false,...(decision && {response_format:{type:"json_object"}})}),
       ...(decision?.firstStage==="planner" && route.baseUrl===GEMINI_OPENAI_BASE && route.model==="gemini-4-hydrogen" ? {reasoning_effort:"low"}:{}),
       messages: messages.map((message) => ({
         ...message,
-        content: Array.isArray(message.content)
+        content: plus && decision && message.role==="system" && typeof message.content==="string"
+          ? redactSensitive(message.content)+"\nReturn only a JSON object conforming to this schema. Omit unused optional properties. "+redactSensitive(JSON.stringify(decision.schema))
+          : Array.isArray(message.content)
           ? message.content.map((part) => part.type === "text" ? { ...part, text: redactSensitive(part.text) } : part)
           : message.content === null ? null : redactSensitive(messageText(message.content)),
         ...(message.tool_calls ? { tool_calls: message.tool_calls.map((call) => ({
@@ -587,12 +607,12 @@ async function request(
       ...(tools?.length && toolChoice ? { tool_choice: toolChoice } : {}),
     }),
     signal: signal ?? AbortSignal.timeout(TIMEOUT_MS),
-  });
+  }).catch(()=>{throw new StageError("network","Chat provider unavailable")});
   if (!res.ok) {
     await res.body?.cancel();
     throw new StageError("provider",`Chat request failed with HTTP ${res.status}`,res.status);
   }
-  const result = (await res.json()) as { choices?: { message?: ChatMessage; finish_reason?: string }[] };
+  const result = (await res.json().catch(()=>{throw new StageError("invalid_json","Invalid chat response")})) as { choices?: { message?: ChatMessage; finish_reason?: string }[] };
   const usage = readModelUsage(result,route.baseUrl===GEMINI_OPENAI_BASE);
   await recordModelUsage({ kind: "chat", model: route.model, usage });
   const message = result.choices?.[0]?.message;
@@ -627,7 +647,7 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
   accept?:(value:unknown,model:string,key:string)=>boolean,stage:Stage="planner",attempt=1,until=Infinity,schema?:object,
   hint?:(message:string)=>void) {
   const begin=performance.now();
-  const routes=await enabledRoutes();
+  const routes=await turnRoutes(messages);
   if(!routes.length) {
     mark(stage,begin,"missing_model",attempt);
     if(accept) throw new StageError("missing_model","No enabled chat model");
@@ -668,13 +688,14 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
       if(!await authorized()){
         throw new StageError("access","Access changed");
       }
-      const missingPeriod=directGemini(route) && schema && "required" in schema &&
+      const structured=route===qwen || directGemini(route);
+      const missingPeriod=structured && schema && "required" in schema &&
         Array.isArray(schema.required) && schema.required.includes("period") &&
         (!plan || typeof plan!=="object" || !("period" in plan) || plan.period==null);
-      const missingTopic=directGemini(route) && (stage==="planner" || stage==="scope review") &&
+      const missingTopic=structured && (stage==="planner" || stage==="scope review") &&
         plan && typeof plan==="object" && "action" in plan && plan.action==="contact" && "target" in plan &&
         !("topic" in plan);
-      const missingSize=directGemini(route) && (stage==="planner" || stage==="scope review") &&
+      const missingSize=structured && (stage==="planner" || stage==="scope review") &&
         plan && typeof plan==="object" && "action" in plan && plan.action==="customers" &&
         "report" in plan && plan.report==="list" && !("listSize" in plan);
       if(missingPeriod || missingTopic || missingSize){

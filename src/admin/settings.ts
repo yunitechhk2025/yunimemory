@@ -1,3 +1,4 @@
+import {qwen} from "../qwen.ts";
 import {flashLiteOnly} from "../config.ts";
 import {geminiRouting,saveGeminiTransport} from "../gemini-routing.ts";
 import {allowedModel} from "../model-policy.ts";
@@ -25,7 +26,7 @@ export function createSettingsRouter(wakeWorker: () => void) {
       if(req.method==="GET" || req.method==="HEAD" ||
         (req.method==="POST" && ["/api/models/check","/api/models/test"].includes(req.path))) return next();
       if(!requireXhr(req,res)) return;
-      res.status(409).json({error:"Flash Lite is managed by the server."});
+      res.status(409).json({error:qwen?"Qwen Plus and Flash Lite are managed by the server.":"Flash Lite is managed by the server."});
     });
   }
   router.get("/api/gemini-routing", async (_req,res) => {

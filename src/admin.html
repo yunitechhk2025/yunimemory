@@ -1035,8 +1035,9 @@ async function loadModels() {
   displayRouting(setting);
   if(setting.flashLiteOnly){
     byId("modelForm").style.display="none";
-    byId("modelPolicy").textContent="Flash Lite is managed by the server. Saved routes are paused.";
-    byId("checkStatus").textContent="Test the active Flash Lite connection.";
+    const plus=rows.some(r=>r.id==="text" && r.model==="qwen-plus" && r.enabled);
+    byId("modelPolicy").textContent=plus ? "Qwen Plus handles V2 chat text. Flash Lite handles media and background tasks. Saved routes are paused." : "Flash Lite is managed by the server. Saved routes are paused.";
+    byId("checkStatus").textContent=plus ? "Test both provider connections." : "Test the active Flash Lite connection.";
   }
   const body = document.getElementById("modelRows");
   body.replaceChildren(...rows.map((r) => {
