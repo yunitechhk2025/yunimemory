@@ -608,6 +608,8 @@ Local Chrome checks used test files and a simulated microphone. They verified re
 
 ## Local verification
 
+**28 December 2026 · offline check scheduling**. `npm run check` runs the orchestrator integration cases alongside the remaining checks on separate disposable databases. Tests sharing the learning database retain their order. Each child has scratch media and linked-session paths. The runner waits for both groups before cleanup and generates the benchmark only after all checks pass. The release workflow still requires offline verification. Provider checks and manual UAT are separate.
+
 With Node.js 22.18+ and Docker available, run the complete check from the repository root.
 
 ```sh

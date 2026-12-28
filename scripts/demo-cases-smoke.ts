@@ -72,7 +72,7 @@ const mockUrl = `http://127.0.0.1:${port(mock)}`;
 await applySchema();
 const app = await startTestServer({
   DATABASE_URL: databaseUrl.toString(), ADMIN_PASSWORD: "demo-test",
-  MEDIA_DIR: path.join(runDir, "media"),
+  MEDIA_DIR: path.join(runDir, "media"), LINKED_AUTH_DIR: path.join(runDir, "auth"),
   GRAPH_BASE_URL: mockUrl, LLM_BASE_URL: mockUrl, LLM_API_KEY: "mock-chat", LLM_MODEL: "gemini-fixture",
   TRANSCRIBE_BASE_URL: mockUrl, TRANSCRIBE_API_KEY: "mock-voice",
   WA_AGENT_PHONE_NUMBER_ID: "fixture-agent", WA_AGENT_APP_SECRET: "fixture-signature",

@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
+import {integrationLanes,runLanes} from "./integration-lanes.ts";
+
+const stop=new AbortController();
+const cancel=()=>stop.abort(new Error("Integration run interrupted"));
+process.once("SIGINT",cancel);
+process.once("SIGTERM",cancel);
 
 const id = randomBytes(6).toString("hex");
 const databaseNames = [`yuni_demo_test_${id}`, `yuni_simulate_test_${id}`, `yuni_learning_test_${id}`, `yuni_brief_test_${id}`, `yuni_activity_test_${id}`, `yuni_ai_test_${id}`, `yuni_simulate_test_live_${id}`, `yuni_speed_test_${id}`, `yuni_workflow_test_${id}`] as const;
@@ -40,7 +46,9 @@ async function run(script: string, variables: NodeJS.ProcessEnv, args: string[] 
     env: { PATH: process.env.PATH, LLM_MODEL:"gemini-fixture", ...variables },
     stdio: "inherit",
   });
-  const [code, signal] = await once(child, "exit");
+  const terminate=()=>child.kill("SIGTERM");
+  stop.signal.addEventListener("abort",terminate,{once:true});
+  const [code, signal] = await once(child, "close").finally(()=>stop.signal.removeEventListener("abort",terminate));
   assert.equal(code, 0, `${script} exited with ${signal ?? code}`);
 }
 
@@ -66,42 +74,14 @@ try {
   }
   const urlFor = (name: string) => new URL("/" + name, database).toString();
 
-  await run("scripts/challenge.ts",{YUNI_TEST_DATABASE_URL:database.href},["--offline"]);
-  for(const suite of ["original","unseen"])
-    await run("scripts/challenge.ts",{YUNI_TEST_DATABASE_URL:database.href},["--offline","--business="+suite,"--rounds=100"]);
-  for(const suite of ["history","holdout","memory","memory-chat","memory-analysis","memory-transfer"])
-    await run("scripts/challenge.ts",{YUNI_TEST_DATABASE_URL:database.href},["--offline","--evidence="+suite]);
-  await run("scripts/online-check.ts",{YUNI_TEST_DATABASE_URL:database.toString()});
-  await run("scripts/intelligence/workflow.ts",{DATABASE_URL:urlFor(databaseNames[8])});
-  const learning = { DATABASE_URL:urlFor(databaseNames[2]), WA_AGENT_PHONE_NUMBER_ID:"learning-test",
-    WA_AGENT_VERIFY_TOKEN:"fixture", WA_AGENT_APP_SECRET:"fixture" };
-  await run("scripts/speed-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[7]),WA_AGENT_ACCESS_TOKEN:"fixture",ADMIN_PASSWORD:"fixture-admin"});
-  await run("scripts/orchestrator-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[5]),WA_AGENT_ACCESS_TOKEN:"fixture",ADMIN_PASSWORD:"fixture-admin"});
-  await run("scripts/activity-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[4]),WA_AGENT_ACCESS_TOKEN:"fixture",ADMIN_PASSWORD:"fixture-admin"});
-  await run("scripts/brief-language-check.ts",{...learning,DATABASE_URL:urlFor(databaseNames[3]),WA_AGENT_ACCESS_TOKEN:"fixture",LLM_API_KEY:"fixture",LLM_BASE_URL:"http://127.0.0.1:1"});
-  await run("scripts/gemini-video-key-check.ts", { ...learning, NODE_ENV: "test", GEMINI_VIDEO_REUSE_KEY: "true" });
-  await run("scripts/reply-preferences-check.ts", learning);
-  await run("scripts/learning-check.ts", learning);
-  await run("scripts/delivery-check.ts", learning);
-  await run("scripts/execution-check.ts", learning);
-  await run("scripts/number-a-check.ts", { ...learning, ADMIN_PASSWORD:"fixture-admin",
-    MEDIA_DIR:join(work,"linked-media"), LINKED_AUTH_DIR:join(work,"linked-auth"), WA_HUMAN_PHONE_NUMBER_ID:"former", WA_HUMAN_VERIFY_TOKEN:"fixture", WA_HUMAN_APP_SECRET:"fixture" });
-  await run("scripts/boss-wiki-check.ts", { ...learning, ADMIN_PASSWORD:"fixture-admin" });
-  await run("scripts/customer-status-check.ts", { ...learning, ADMIN_PASSWORD:"fixture-admin" });
-  await run("scripts/demo-cases-smoke.ts", { YUNI_DEMO_TEST_DATABASE_URL: urlFor(databaseNames[0]) });
-  for(const reference of [false,true]){
-    console.log(reference?"Historical comparison using frozen handlers":"Current two-number simulation");
-    await run("scripts/simulate.ts", {
-    YUNI_SIM_REFERENCE:reference?"1":"0",
-    DATABASE_URL: urlFor(databaseNames[reference?1:6]), YUNI_SIM_START_APP: "1",
-    MEDIA_DIR: join(work, "media"), ADMIN_PASSWORD: "fixture-admin",
-    LLM_API_KEY: "fixture-model", TRANSCRIBE_API_KEY: "fixture-speech", GEMINI_VIDEO_API_KEY: "fixture-video",
-    WA_HUMAN_SOURCE: "cloud", WA_HUMAN_PHONE_NUMBER_ID: "fixture-human", WA_HUMAN_APP_SECRET: reference?"fixture-agent-secret":"fixture-human-secret",
-    WA_HUMAN_VERIFY_TOKEN: "fixture-human-verify", WA_HUMAN_ACCESS_TOKEN: "fixture-human-token",
-    WA_AGENT_PHONE_NUMBER_ID: "fixture-agent", WA_AGENT_APP_SECRET: "fixture-agent-secret",
-    WA_AGENT_VERIFY_TOKEN: "fixture-agent-verify", WA_AGENT_ACCESS_TOKEN: "fixture-agent-token",
-  });
-  }
+  await mkdir("data/qa",{recursive:true});
+  const lanes=integrationLanes(database.href,databaseNames.map(urlFor),work);
+  await runLanes(lanes,async ({script,env,args})=>{
+    const label=[script,...args,env.YUNI_SIM_REFERENCE].filter(Boolean).join(" ");
+    const start=performance.now();
+    await run(script,env,args);
+    console.log("Passed",label,Math.round(performance.now()-start),"ms");
+  },stop.signal);
 } finally {
   try {
     if (client) {
