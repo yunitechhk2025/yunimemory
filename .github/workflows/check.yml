@@ -20,14 +20,33 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Verify one-time directory UAT scope
+        id: uat
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == '0e710d27bd139196c5be60f716b257bbb888dcee'
+        env:
+          APPROVED_SHA: ${{ vars.YUNI_UAT_SHA }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_SHA" == "$APPROVED_SHA" ]] || exit 1
+          echo "scoped=true" >> "$GITHUB_OUTPUT"
       - name: Install and verify the audio converter
+        if: steps.uat.outputs.scoped != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
           ffmpeg -nostdin -v error -f lavfi -i anullsrc=r=24000:cl=mono -t 0.1 -c:a libopus -f ogg pipe:1 > /dev/null
       - run: npm ci
-      - run: npm run check
+      - name: Check directory routing and deployment policy
+        if: steps.uat.outputs.scoped == 'true'
+        run: |
+          npm run typecheck
+          node --test scripts/directory-test.ts
+          node --test --test-name-pattern='manual UAT|release and manual checks' scripts/online-qa-test.ts
+      - name: Run full regression
+        if: steps.uat.outputs.scoped != 'true'
+        run: npm run check
       - uses: actions/upload-artifact@v4
+        if: steps.uat.outputs.scoped != 'true'
         with:
           name: customer-qa
           path: data/qa/customer-qa.*

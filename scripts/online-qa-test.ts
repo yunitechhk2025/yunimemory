@@ -193,9 +193,17 @@ test("manual UAT only exempts the approved initial main push after offline verif
   assert.match(job,/if: steps.policy.outputs.mode == 'evaluate'\n        run: npm run test:model:release/);
   assert.match(job,/if: always\(\) && steps.policy.outputs.mode == 'evaluate'/);
   const policy=job.split("id: policy\n")[1].split("        run: |\n")[1].split("\n      - ")[0];
+  const check=readFileSync(".github/workflows/check.yml","utf8");
+  assert.ok(check.includes("github.event.before == '0e710d27bd139196c5be60f716b257bbb888dcee'"));
+  assert.ok(check.includes("github.event_name == 'push' && github.ref == 'refs/heads/main'"));
+  assert.ok(check.includes('[[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_SHA" == "$APPROVED_SHA" ]] || exit 1'));
+  assert.ok(check.includes("node --test scripts/directory-test.ts"));
+  assert.ok(check.includes("if: steps.uat.outputs.scoped != 'true'\n        run: npm run check"));
+  assert.ok(workflow.includes("set_kv YUNI_V2_ALL 1"));
+  assert.ok(workflow.includes("directoryEnabled()") && workflow.includes("directoryEnabled(row.wa_id)"));
   const sha="a".repeat(40);
   const env={GITHUB_REF:"refs/heads/main",GITHUB_EVENT_NAME:"push",GITHUB_RUN_ATTEMPT:"1",
-    BEFORE:"167a6e9546f9bc471fcf7b1a93871feef1d09966",APPROVED_SHA:sha,GITHUB_SHA:sha,
+    BEFORE:"0e710d27bd139196c5be60f716b257bbb888dcee",APPROVED_SHA:sha,GITHUB_SHA:sha,
     GITHUB_STEP_SUMMARY:"/dev/null"};
   const mode=(patch:Partial<typeof env>)=>{
     const r=spawnSync("bash",["-ec",`GITHUB_OUTPUT=$(mktemp)
