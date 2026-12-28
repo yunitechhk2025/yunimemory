@@ -60,7 +60,7 @@ function evaluate(row:Scenario,path:Path,result:Result){
       return name+" · "+inputs.length+" records";
     }
     const wanted=row.category==="Sources" && path==="boss" && !e.whatsappOnly ?
-      e.topic==="documents"?["Drive"]:["Gmail","Drive","Calendar"]:[];
+      e.sources??["Gmail","Drive","Calendar"]:[];
     const linked:string[]=f.linked??[];
     assert.equal(linked.length,wanted.length);
     wanted.forEach((source,i)=>assert.ok(linked[i].includes(source+"-"+name+"-fixture")));

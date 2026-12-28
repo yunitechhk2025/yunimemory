@@ -19,7 +19,8 @@
     "benchmark:report": "node scripts/intelligence/report.ts",
     "benchmark:model": "node scripts/intelligence/provider.ts",
     "benchmark:snapshot": "node scripts/intelligence/report.ts --measured --snapshot",
-    "test:model:release": "node --env-file-if-exists=.env scripts/model-fixture.ts"
+    "test:model:release": "node --env-file-if-exists=.env scripts/model-fixture.ts",
+    "challenge": "node --env-file-if-exists=.env scripts/challenge.ts"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",

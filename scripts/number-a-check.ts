@@ -129,7 +129,9 @@ try {
   assert.equal((await get("chats/"+legacy.id+"/wiki")).status,404);
   const wiki = await get(wikiUrl);
   assert.equal(wiki.status,200);
-  const page = JSON.stringify(await wiki.json());
+  const wikiData=await wiki.json();
+  assert.deepEqual(new Set(wikiData.items.map((item:{speaker:string})=>item.speaker)),new Set(["Contact","Team"]));
+  const page = JSON.stringify(wikiData);
   assert.match(page,/confirmed/);
   assert.doesNotMatch(page,/legacy-private|4111|media_path/);
   assert.equal(chats.length,1);
@@ -614,8 +616,8 @@ try {
   assert.match(brief,/Gate 8/);
   assert.doesNotMatch(brief,/unavailable|no readable content|future canary|Unresolved|media_path|legacy-private/i);
   const facts = JSON.parse(brief);
-  assert.equal(facts.source,"Customer conversations");
-  assert.equal(facts.evidence[0].speaker,"Staff");
+  assert.equal(facts.source,"WhatsApp conversations");
+  assert.equal(facts.evidence[0].speaker,"Team");
   assert.match(facts.evidence[0].excerpt,/Gate 8/);
   assert.ok(facts.evidence[0].ref);
   assert.equal((brief.match(/Thanks/g) ?? []).length,0);

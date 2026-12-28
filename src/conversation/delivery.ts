@@ -7,9 +7,10 @@ import { config } from "../config.ts";
 import { pool } from "../db.ts";
 import { sendText } from "../integrations/whatsapp.ts";
 
+type ArchiveDelivery = Omit<ArchiveResult,"analysis"> & {analysis?:Pick<NonNullable<ArchiveResult["analysis"]>,"context">};
 type WikiReply = {runId:string; versions:string[]; text:string};
 
-export async function deliverPrepared(id: string, send = sendText, privateReply?: ArchiveResult | WikiReply | {runId:string; ownerSince:string; text:string}): Promise<void> {
+export async function deliverPrepared(id: string, send = sendText, privateReply?: ArchiveDelivery | WikiReply | {runId:string; ownerSince:string; text:string}): Promise<void> {
   const archive = privateReply && "grant" in privateReply ? privateReply : undefined;
   const wiki = privateReply && "versions" in privateReply ? privateReply : undefined;
   const memory=privateReply && "ownerSince" in privateReply ? privateReply : undefined;

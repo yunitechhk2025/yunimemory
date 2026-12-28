@@ -102,3 +102,11 @@ export function businessChannel(phoneNumberId: string | undefined): ChannelName 
 export function isBusinessPhoneNumberId(phoneNumberId: string | undefined): boolean {
   return businessChannel(phoneNumberId) !== null;
 }
+
+export function webhookScope(signer:unknown){
+  const channel=signer==="agent" || signer==="human"?config.channels[signer]:undefined;
+  return (id:string|undefined)=>{
+    const destination=businessChannel(id);
+    return Boolean(channel?.appSecret && destination && channel.appSecret===config.channels[destination]?.appSecret);
+  };
+}

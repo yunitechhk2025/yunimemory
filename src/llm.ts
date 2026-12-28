@@ -618,7 +618,7 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
   const writerLimit=attempt===1 ? 4096 : 6144;
   const outputBudget=stage==="writer"
     ? Math.max(2048,Math.min(writerLimit,config.agent.contextWindowTokens-estimatePromptTokens(messages)))
-    : 2048;
+    : stage==="verifier" || stage==="scope review" || stage==="planner" && attempt>1 ? 4096 : 2048;
   const deadline=Math.min(until,performance.now()+(stage==="writer"?20_000:15_000));
   let terminal:StageError|undefined;
   for(const route of routes){

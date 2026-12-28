@@ -33,6 +33,7 @@ let wrote=0,reviewed=0;
 let fault="",discussionFault="";
 const limits:number[]=[];
 let prior:any,plannerInput:any,writerInput:any;
+let unsupported=false,measureMessages=false;
 let cancelSales=false,unknownCandidate=false,revokeReview=false;
 let parallel=false,inFlight=0,peak=0;
 const phase3:object[]=[];
@@ -90,7 +91,8 @@ globalThis.fetch=async(url,init)=>{
       }
       const prefix=wrong?"WRONG":"MODEL";
       const people=facts.contactBlock??(facts.people??[]).map((person:{ref:string})=>person.ref).join("、");
-      const sample=facts.report==="count" ? "在这段时间的 WhatsApp 记录里，共有 "+facts.totalContacts+" 位符合条件的客户。" :
+      const sample=measureMessages ? facts.matchingMessages+" 条匹配消息" :
+        facts.report==="count" ? "在这段时间的 WhatsApp 记录里，共有 "+facts.totalContacts+" 位符合条件的客户。" :
         facts.report==="list" ? "共 "+facts.totalContacts+" 位客户，本页 "+facts.shown+" 位。"+(people?"本页包括 "+people+"。":"") :
         facts.report==="volume" && facts.people.length ? "volume · 消息最多的是 "+facts.people[0].ref+" "+facts.people[0].messages+" 条。"+input.required.slice(1,-1).join("、") :
         facts.report==="importance" ? "importance · "+people+" 已查看 "+facts.coverage.reviewed+" 位，共 "+facts.coverage.total+" 位客户。请先核对未回复的请求，消息量不能直接说明客户价值。" :
@@ -115,7 +117,13 @@ globalThis.fetch=async(url,init)=>{
         await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
       }
       if(input.purpose==="capability") assert.match(messages[0].content,/never a contact/);
-      output={valid:!wrong,requested:input.facts?.selection??"standard",issue:"wrong answer"};
+      output={valid:!wrong,requested:input.facts?.selection??"standard",issue:"wrong answer",
+        unsupportedClaims:unsupported?["unverified work in progress"]:[]};
+      if(input.facts.report==="count" && input.facts.matchingMessages!==undefined){
+        const unit=measureMessages?"matchingMessages":"totalContacts";
+        Object.assign(output,{requestedUnits:[unit],reported:[{unit,value:input.facts[unit]}]});
+      }
+      unsupported=false;
       if(input.checkDiscussion){
         Object.assign(output,{needsDiscussion:discussionFault==="reroute"});
         discussionFault="";
@@ -129,7 +137,10 @@ globalThis.fetch=async(url,init)=>{
       const candidates=input.facts.people;
       const refs=candidates.map((item:any)=>item.ref);
       assert.doesNotMatch(JSON.stringify(candidates),/FORBIDDEN|HIDDEN_GROUP|8529000/);
-      if(input.facts.report==="importance"){
+      if(input.facts.report==="investigate"){
+        if(cancelSales) await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
+        output={next:!input.eligible.length,older:input.eligible.slice(0,1)};
+      }else if(input.facts.report==="importance"){
         batches.push(refs);
         if(parallel){
           inFlight++;
@@ -365,7 +376,7 @@ try{
       await pool.query("DELETE FROM linked_messages WHERE session_id=$1 AND chat_jid=ANY($2)",[numberASession,jids]);
       await pool.query("DELETE FROM linked_chats WHERE session_id=$1 AND jid=ANY($2)",[numberASession,jids]);
     };
-    const expected=[["team","培训报价三千元"],["customer","周五能交货吗"]];
+    const expected=[["outbound","培训报价三千元"],["inbound","周五能交货吗"]];
     for(const path of ["admin","boss"]){
       await create();
       let token:string|undefined;
@@ -405,7 +416,7 @@ try{
         await check(question,discuss,expected);
         assert.equal(wrote-n,failure?2:1);
       }
-      await check("昨天呢？",{action:"customers",periodOnly:true,period:"yesterday"},[["customer","培训多少钱\n[LOGIN DETAILS HIDDEN]"],["",""]]);
+      await check("昨天呢？",{action:"customers",periodOnly:true,period:"yesterday"},[["inbound","培训多少钱\n[LOGIN DETAILS HIDDEN]"],["",""]]);
       await check("那今天呢？",{action:"repeat",periodOnly:true,period:"today"},expected);
       assert.ok(writerInput.question.includes("只说重点"));
       assert.equal(facts.people[0].messages.length,1);
@@ -513,6 +524,17 @@ try{
     [numberASession,String(85290001998+people.indexOf("Jo"))+"@s.whatsapp.net"]);
   await pool.query("UPDATE linked_chats SET saved_name='Lou Orchid' WHERE session_id=$1 AND saved_name='Lou'",[numberASession]);
   await topicCase("哪些对话提及Orchid？",mention("Orchid"),2,{names:["Avery","Drew"],absent:["Jo","Lou"]});
+  assert.equal(facts.matchingMessages,3);
+  assert.equal(facts.messagesInSelectedChats,5);
+  measureMessages=true;
+  for(const [source,expected,q] of [["customer",2,"客户有几条消息提到 Orchid？"],["chat",3,"How many messages contain Orchid?"]] as const){
+    current={action:"customers",report:"count",selection:mention("Orchid",source)};
+    const {reply}=await ask(q);
+    assert.equal(await voice(q),reply);
+    assert.equal(reply,"MODEL "+expected+" 条匹配消息");
+    topicQA.push({question:q,expected:{matchingMessages:expected},actual:reply});
+  }
+  measureMessages=false;
   const negative=await topicCase("没有谈及Orchid的有多少人",mention("Orchid","chat",true),7);
   const namedPage=await topicCase("And who are they?", "previous",7,{previous:negative,names:["Jo","Alex"],absent:["Avery","Drew"],changes:{listSize:2}});
   await topicCase("Next two", "previous",7,{previous:namedPage,names:["Lou","Jules"],absent:["Jo","Alex","Avery","Drew"],changes:{more:true,listSize:2}});
@@ -843,6 +865,134 @@ try{
   cancelSales=false;
   await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
   console.log("Verified period changes, priority beyond first batch, and revocation on both paths");
+  {
+    const checks:object[]=[];
+    const check=async(question:string,plan:object,inspect:()=>void)=>{
+      current={action:"customers",report:"investigate",...plan};
+      const preview=await ask(question);
+      inspect();
+      assert.equal(await voice(question),preview.reply);
+      inspect();
+      checks.push({question,plan,answer:preview.reply,coverage:facts.coverage});
+      return preview.focus;
+    };
+    current={action:"customers",report:"list",listSize:1};
+    const single=await both("Show the latest contact");
+    current={action:"contact",previous:true,topic:"chat"};
+    const linked=await ask("What did that person ask?",single.focus);
+    assert.equal(await voice("What did that person ask?"),linked.reply);
+    assert.ok(linked.reply.includes("Jo …"));
+    checks.push({question:"What did that person ask?",answer:linked.reply});
+    current={action:"contact",topic:"draft",target:"Avery"};
+    for(const path of ["admin","boss"]){
+      unsupported=true;
+      const calls=wrote;
+      const text="Draft a reply to Avery";
+      if(path==="admin") await ask(text);
+      else assert.ok(await voice(text));
+      assert.equal(wrote-calls,2);
+      assert.match(writerInput.issue,/unverified work/);
+      checks.push({question:text,path,expected:"reject unsupported activity and rewrite",writes:wrote-calls});
+    }
+    const question="Compare Drew and Jules";
+    const focus=await check(question,{targets:["Drew","Jules"]},()=>{
+      assert.deepEqual(facts.people.map((p:any)=>p.messages[0].hkt),["2024-03-05 23:59","2024-03-06 10:23"]);
+      assert.doesNotMatch(JSON.stringify(facts),/Urgent quote|HIDDEN_GROUP|FORBIDDEN|8529000/);
+    });
+    current={action:"customers",periodOnly:true,period:"yesterday"};
+    const verifyDate=()=>{
+      assert.equal(facts.people.length,2);
+      assert.deepEqual(facts.people.map((p:any)=>p.messages[0].speaker),["outbound","inbound"]);
+      assert.ok(facts.people.every((p:any)=>p.messages.length===1 && p.messages[0].hkt.startsWith("2024-03-05")));
+    };
+    const dated=await ask("Yesterday only",focus);
+    verifyDate();
+    assert.equal(await voice("Yesterday only"),dated.reply);
+    verifyDate();
+    checks.push({question:"Yesterday only",answer:dated.reply});
+    await check("Compare Drew and Unknown",{targets:["Drew","Unknown"]},()=>{
+      assert.equal(facts.unresolvedIndividual,true);
+      assert.equal(facts.people,undefined);
+    });
+    await check("Who needs an urgent quote?",{},()=>{
+      assert.equal(facts.coverage.reviewed,9);
+      assert.equal(facts.coverage.complete,true);
+      assert.match(JSON.stringify(facts.people[8]),/Urgent quote/);
+    });
+    const jid="85290001998@s.whatsapp.net";
+    await pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
+      SELECT $1,$2,'research-'||n,'text','2024-03-06 12:00+08'::timestamptz+n*interval '1 minute',
+        CASE WHEN n=1 THEN 'Updated to 14 crates' ELSE 'Thank you' END,false FROM generate_series(1,7) n`,[numberASession,jid]);
+    const earlier="Find the earlier correction to our crate count";
+    await check(earlier,{},()=>{
+      assert.equal(JSON.stringify(facts).split("Updated to 14 crates").length,2);
+      assert.equal(facts.coverage.complete,true);
+    });
+    cancelSales=true;
+    const before=wrote;
+    assert.equal(await voice(earlier),null);
+    assert.equal(wrote,before);
+    cancelSales=false;
+    await pool.query("UPDATE boss_numbers SET archive_grant=gen_random_uuid() WHERE wa_id=$1",[boss]);
+    await pool.query("DELETE FROM linked_messages WHERE session_id=$1 AND chat_jid=$2 AND wa_message_id LIKE 'research-%'",[numberASession,jid]);
+    assert.match(await voice(earlier,other)??"",/DENIED/);
+    checks.push({question:earlier,disabled:"denied",revoked:"stopped before writing"});
+    await writeFile("data/qa/customer-qa.investigation.json",JSON.stringify(checks,null,2));
+    console.log("Verified bounded business investigation, named scope, context expansion and grant revocation");
+  }
+  {
+    current={action:"customers",report:"trend",filter:"inbound",period:"today"};
+    const trendQuestion="Compare numbers of customers who messaged us today versus yesterday.";
+    const checkTrend=()=>{
+      assert.equal(facts.totalContacts,4);
+      assert.equal(facts.previousContacts,1);
+      assert.equal(facts.previousMessages,1);
+    };
+    await ask(trendQuestion);
+    checkTrend();
+    assert.ok(await voice(trendQuestion));
+    checkTrend();
+    await pool.query("INSERT INTO google_account(client_id,client_secret,email,refresh_token) VALUES ('fixture','fixture','office@example.org','fixture')");
+    const fake=Object.fromEntries(["Calendar","Gmail","Drive"].map(source=>[source,{limited:false,records:[
+      {id:"late",at:"2024-03-05T16:00:00Z",label:"outside date",text:source+"OutsidePeriod"},
+      {id:"inside",at:"2024-03-05T15:59:59Z",label:"eligible",text:source+"InsidePeriod"}
+    ]}]));
+    await pool.query(`INSERT INTO customer_google(chat_id,phone,generation,email,snapshot,checked_at)
+      SELECT d.chat_id,d.phone,g.generation,'person@example.org',$1,now() FROM customer_directory d CROSS JOIN google_account g
+      WHERE d.session_id=$2 AND d.saved_name='Drew'`,[fake,numberASession]);
+    const cases=[];
+    for(const [topic,sources,permitted] of [
+      ["status",["Calendar"],["Calendar"]],["status",["Gmail","Drive"],["Gmail","Drive"]],
+      ["documents",["Drive"],["Drive"]],["documents",undefined,[]],["status",undefined,["Calendar","Gmail","Drive"]]
+    ] as const){
+      current={action:"contact",topic,target:"Drew",period:"yesterday",sources};
+      const question="Drew "+topic+" yesterday, WhatsApp"+(sources?" and "+sources.join(" + ")+" only":"");
+      const inspect=(expected:readonly string[])=>{
+        assert.match(facts.whatsApp,/2024-03-05 23:59/u);
+        assert.doesNotMatch(JSON.stringify(facts),/2024-03-04|OutsidePeriod/u);
+        for(const item of ["Calendar","Gmail","Drive"])
+          assert.equal(JSON.stringify(facts).includes(item+"InsidePeriod"),expected.includes(item),question);
+      };
+      const preview=await ask(question);
+      inspect([]);
+      assert.ok(await voice(question));
+      inspect(permitted);
+      if(topic==="status" && sources?.[0]==="Calendar"){
+        current={action:"contact",periodOnly:true,period:"yesterday"};
+        await ask("Only March 5",preview.focus);
+        inspect([]);
+        assert.ok(await voice("Only March 5"));
+        inspect(permitted);
+      }
+      cases.push({question,permitted,preview:[],verified:true});
+    }
+    current={action:"contact",topic:"status",target:"Drew",sources:["Calendar"]};
+    assert.match(await voice("Drew status with Calendar",other)??"",/DENIED/);
+    assert.doesNotMatch(JSON.stringify(facts),/InsidePeriod|OutsidePeriod|Sample task/);
+    await pool.query("DELETE FROM google_account WHERE email='office@example.org'");
+    await writeFile("data/qa/customer-qa.source-periods.json",JSON.stringify(cases,null,2));
+    console.log("Dated and restricted linked facts, preview, voice, follow-up and disabled permission passed");
+  }
   const dates:Record<string,string>={"this week":"week","last week":"lastWeek","this month":"month","last month":"lastMonth"};
   for(const {text,filter,date,count} of [...activityScenarios(),...planScenarios()]){
     current={action:"customers",report:count?"count":"list",filter,period:dates[date]??date};
@@ -997,6 +1147,20 @@ try{
   const newEvent=()=>pool.query(`INSERT INTO linked_messages(session_id,chat_jid,wa_message_id,raw_type,sent_at,text_body,from_me)
     VALUES($1,'85290001998@s.whatsapp.net',$2,'text',now(),'Still waiting',false)`,[numberASession,randomUUID()]);
   const activeJob=(await pool.query("SELECT id FROM yuni_reports WHERE event AND enabled")).rows[0].id;
+  const eventCursor=async()=>(await pool.query("SELECT last_observed FROM yuni_reports WHERE id=$1",[activeJob])).rows[0].last_observed;
+  const previousCursor=await eventCursor();
+  await newEvent();
+  fault="writer/timeout";
+  await runReports(due);
+  assert.equal(await eventCursor(),previousCursor);
+  assert.equal(deliveries.length,0);
+  fault="";
+  await Promise.all([runReports(due),runReports(due)]);
+  await runReports(due);
+  assert.equal(deliveries.length,1);
+  assert.equal(deliveries.pop()?.to,boss);
+  assert.notEqual(await eventCursor(),previousCursor);
+  assert.equal((await pool.query("SELECT 1 FROM yuni_report_runs WHERE report_id=$1 AND state='sent' AND attempts=2",[activeJob])).rowCount,1);
   await newEvent();
   let attempts=0;
   const uncertain=async()=>{attempts++; throw Error("Simulated lost receipt")};

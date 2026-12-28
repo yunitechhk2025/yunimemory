@@ -27,3 +27,12 @@ test("a scheduled report cannot pass with a missing time, audience or quoted ins
   assert.deepEqual(grade(job,{action:"schedule",write:true,filter:"all"} as Plan,"2024-03-02"),
     ["minute=missing","filter=all","no quote"]);
 });
+
+test("a limited source set is compared independently of order and rejects a wider scope",()=>{
+  const task=scenarios().find(r=>r.expected.sources?.length===2)!;
+  const plan={...task.expected,sources:["Calendar","Gmail"]} as Plan;
+  assert.deepEqual(grade(task,plan,"2026-12-28"),[]);
+  for(const sources of [["Drive","Calendar","Gmail"],["Gmail"],undefined] as const){
+    assert.deepEqual(grade(task,{...plan,sources:sources && [...sources]},"2026-12-28"),["sources=mismatch"]);
+  }
+});

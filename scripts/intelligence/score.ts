@@ -21,7 +21,9 @@ export function grade(row:Scenario,p:Plan,today:string){
   const {day,...expected}=row.expected;
   const errors:string[]=[];
   for(const k of Object.keys(expected) as Array<keyof typeof expected>){
-    if(expected[k]!==p[k]) errors.push(k+"="+String(p[k]??"missing"));
+    if(k==="sources"){
+      if(p.sources?.toSorted().join()!==expected.sources?.toSorted().join()) errors.push("sources=mismatch");
+    }else if(expected[k]!==p[k]) errors.push(k+"="+String(p[k]??"missing"));
   }
   if(day){
     const [start,end]=range(day,today);

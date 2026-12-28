@@ -52,14 +52,14 @@ test("status questions select one customer and stay private",()=>{
 
 test("status prioritizes the most recent readable exchange over older sales keywords and media placeholders",()=>{
   const rows=[
-    {id:"5",time:"2026-12-20 13:00",speaker:"Customer",text:"[LOGIN DETAILS HIDDEN]",topic:0},
-    {id:"2",time:"2026-10-07 11:00",speaker:"Customer",text:"Old budget",topic:2},
-    {id:"3",time:"2026-12-20 10:10",speaker:"Staff",text:"We will update the quote",topic:1},
-    {id:"4",time:"2026-12-20 10:30",speaker:"Customer",text:"Revised scope",topic:0},
-    {id:"6",time:"2026-12-20 14:00",speaker:"Customer",text:"[image · no readable content]",topic:6},
+    {id:"5",time:"2026-12-20 13:00",speaker:"Contact",text:"[LOGIN DETAILS HIDDEN]",topic:0},
+    {id:"2",time:"2026-10-07 11:00",speaker:"Contact",text:"Old budget",topic:2},
+    {id:"3",time:"2026-12-20 10:10",speaker:"Team",text:"We will update the quote",topic:1},
+    {id:"4",time:"2026-12-20 10:30",speaker:"Contact",text:"Revised scope",topic:0},
+    {id:"6",time:"2026-12-20 14:00",speaker:"Contact",text:"[image · no readable content]",topic:6},
   ];
   assert.deepEqual(statusHistory(rows).map(r=>r.id),["4","3","2"]);
-  const summary=statusFallback("[2026-12-20 10:30 · Customer · Recent activity] Revised scope\n[Text shortened]\n[2026-12-20 10:10 · Staff · Recent activity] Update", {facts:[],coverage:"WhatsApp"},false);
+  const summary=statusFallback("[2026-12-20 10:30 · Contact · Recent activity] Revised scope\n[Text shortened]\n[2026-12-20 10:10 · Team · Recent activity] Update", {facts:[],coverage:"WhatsApp"},false);
   assert.match(summary,/Revised scope/);
   assert.doesNotMatch(summary,/Text shortened/);
 });

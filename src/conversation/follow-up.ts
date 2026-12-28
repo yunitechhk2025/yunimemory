@@ -1,6 +1,6 @@
 import type {Activity} from "./activity.ts";
 
-type Subject = {requested?:import("../intelligence/model.ts").Plan["topic"];range?:import("./activity.ts").Period;whatsAppOnly?:boolean};
+type Subject = {sources?:import("../intelligence/model.ts").Plan["sources"];requested?:import("../intelligence/model.ts").Plan["topic"];range?:import("./activity.ts").Period;whatsAppOnly?:boolean};
 export type CustomerRef = Subject & { phone:string; label:string };
 export type Clarification = Subject & {
   pending:"messages"|"chat"|"requirements"|"overview"|"status";
@@ -11,8 +11,8 @@ export type Clarification = Subject & {
 };
 export type CustomerFocus = CustomerRef | Clarification | Activity;
 export type Discussion = {offset:number;period?:import("./activity.ts").Period};
-export type SubjectState = {discussion?:Discussion;focus:CustomerFocus; origin?:string; positions?:string[]};
-export type Task = SubjectState & {request:string;active:boolean;expires?:number};
+export type SubjectState = {discussion?:Discussion;focus:CustomerFocus; origin?:string; rootId?:string; positions?:string[]};
+export type Task = SubjectState & {request:string;active:boolean;expires?:number; background?:{phone:string;request:string;expires:number}};
 export type Exchange = {question:string;answer?:string;status:"answered"|"failed"|"unconfirmed"|"pending";private:boolean};
 export type Thread = {turns:Exchange[];tasks:Task[]};
 
@@ -26,5 +26,11 @@ export function directReply(run:{conversationId:string;waId:string;afterId:strin
 
 export function checkpoint(task:SubjectState):SubjectState {
   const focus=task.focus;
-  return {focus:"phone" in focus?{...focus,label:""}:focus,origin:task.origin,positions:task.positions,discussion:task.discussion};
+  return {focus:"phone" in focus?{...focus,label:""}:focus,origin:task.origin,rootId:task.rootId,positions:task.positions,discussion:task.discussion};
+}
+
+export function activeBackground(task:Task|undefined,now:number){
+  if(!task?.background || task.background.expires<=now || !("phone" in task.focus) ||
+    task.background.phone!==task.focus.phone) return;
+  return task.background;
 }

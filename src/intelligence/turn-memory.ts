@@ -40,7 +40,7 @@ export async function beginTurn(o:Owner) {
 }
 
 export async function loadThread(o:Owner):Promise<Thread> {
-  const {rows}=await pool.query(`WITH recent AS (
+  const {rows}=await pool.query(`WITH eligible AS NOT MATERIALIZED (
     SELECT r.id,r.status,r.delivery_state,r.trigger_message_id,r.reply_message_id,r.ai_route,
       t.after_id,t.subject,t.expires_at,cv.id AS conversation,c.wa_id AS sender,b.archive_grant AS grant,
       out.wa_message_id AS reply,out.source,out.id>$3 AS late,
@@ -58,9 +58,20 @@ export async function loadThread(o:Owner):Promise<Thread> {
       AND (r.archive_grant IS NULL OR r.archive_grant=b.archive_grant)
       AND (r.status='failed' OR (r.status='replied' AND r.delivery_state='sent' AND out.id IS NOT NULL
         AND r.delivery_recipient=c.wa_id AND r.delivery_phone=cv.business_phone_number_id))
-    ORDER BY r.trigger_message_id DESC LIMIT 8
+  ), recent AS (
+    SELECT * FROM eligible ORDER BY trigger_message_id DESC LIMIT 8
+  ), bounded AS (
+    SELECT *,false AS original FROM recent
+    UNION ALL
+    SELECT e.*,true AS original FROM eligible e
+    WHERE e.source='archive-api' AND e.status='replied' AND NOT e.late
+      AND e.trigger_message_id IN (
+        SELECT (subject->>'origin')::bigint FROM recent WHERE source='archive-api'
+        UNION SELECT (subject->>'rootId')::bigint FROM recent WHERE source='archive-api'
+      )
+      AND e.trigger_message_id < (SELECT min(trigger_message_id) FROM recent)
   )
-  SELECT r.*,q.question FROM recent r CROSS JOIN LATERAL (
+  SELECT r.*,q.question FROM bounded r CROSS JOIN LATERAL (
     SELECT string_agg(content,chr(10) ORDER BY message_id) AS question FROM (
       SELECT a.message_id,a.content FROM ai_messages a JOIN messages m ON m.id=a.message_id
       WHERE a.conversation_id=r.conversation AND a.contact_wa_id=r.sender AND a.direction='inbound'
@@ -74,7 +85,10 @@ export async function loadThread(o:Owner):Promise<Thread> {
     [o.conversationId,o.epoch,o.triggerMessageId,config.channels.agent?.phoneNumberId,o.waId,o.grant,config.archiveId]);
   const thread:Thread={turns:[],tasks:[]};
   const byId=new Map(rows.map(row=>[row.trigger_message_id,screened(row.question??"")]));
+  const roots=new Map(rows.filter(row=>row.source==="archive-api" && row.status==="replied" && !row.late &&
+    row.subject?.focus?.phone && row.subject.rootId===row.trigger_message_id).map(row=>[row.trigger_message_id,row]));
   for(const row of rows){
+    if(row.original) continue;
     const question=byId.get(row.trigger_message_id);
     if(!question) continue;
     const answered=row.status==="replied" && !row.late;
@@ -85,9 +99,14 @@ export async function loadThread(o:Owner):Promise<Thread> {
     const active=directReply(o,{...row,expires:row.expires_at.getTime(),trigger:row.trigger_message_id},Date.now());
     if(o.quote && !active) continue;
     const origin=state.origin??row.trigger_message_id;
-    const request=byId.get(origin)??question;
+    const request=byId.get(origin);
     if(!request || thread.tasks.some(t=>t.origin===origin)) continue;
-    thread.tasks.push({...state,origin,request,active});
+    const root=state.rootId && roots.get(state.rootId);
+    const initial=root && byId.get(root.trigger_message_id);
+    const background=initial && "phone" in state.focus && state.focus.phone===root.subject.focus.phone &&
+      BigInt(root.trigger_message_id)<=BigInt(row.trigger_message_id)
+      ? {phone:state.focus.phone,request:initial,expires:root.expires_at.getTime()}:undefined;
+    thread.tasks.push({...state,origin,request,active,background});
   }
   return thread;
 }

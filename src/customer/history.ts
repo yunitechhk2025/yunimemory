@@ -10,8 +10,8 @@ export function statusHistory<T extends {id:string;time:string;text:string;speak
     if (recent.size<3) recent.add(item.id);
   }
   for (const predicate of [
-    (item:T)=>item.speaker==="Customer",
-    (item:T)=>item.speaker==="Staff",
+    (item:T)=>item.speaker==="Contact",
+    (item:T)=>item.speaker==="Team",
     (item:T)=>item.topic===3,
     (item:T)=>item.topic===4,
     (item:T)=>item.topic===2,
@@ -26,7 +26,7 @@ export function statusHistory<T extends {id:string;time:string;text:string;speak
 export function statusFallback(evidence:string,context:StatusContext,chinese:boolean,lang?:Language) {
   const heading=isSimplified(lang)?"未能生成分析，以下是可核实的近期记录。":chinese?"未能生成分析，以下是可核實的近期紀錄。":"Analysis unavailable. Recent records are below.";
   const next=isSimplified(lang)?"请核对最新要求和团队的承诺，再确认待办事项。":chinese?"下一步請核對最新要求和同事的承諾，再確認有沒有待覆事項。":
-    "Next step — Check the latest customer request against the team’s last reply before following up.";
+    "Next step — Check the contact’s latest request against the team’s last reply before following up.";
   const lines=evidence.split("\n").filter(line=>/^\[\d{4}-\d\d-\d\d /u.test(line) && !/\[LOGIN DETAILS HIDDEN\]/u.test(line)).slice(0,3);
   return [heading,...lines,...context.facts.slice(0,3),next].join("\n");
 }

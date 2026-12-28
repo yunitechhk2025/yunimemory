@@ -1,21 +1,17 @@
-import {isSimplified,type Language} from "../language.ts";
-import { statusContext,type StatusContext } from "../customer/status.ts";
-import { statusHistory } from "../customer/history.ts";
+import {isSimplified,say,type Language} from "../language.ts";
+import { statusContext,type LinkedSource,type StatusContext } from "../customer/status.ts";
 import { activeRevision } from "../customer/store.ts";
 import { pool } from "../db.ts";
 import { config } from "../config.ts";
 import { numberADigits } from "../number-a.ts";
 import { redactSensitive } from "../sensitive.ts";
-import { customerWiki, wikiBrief } from "../sales-wiki.ts";
-import { wikiTerms } from "./wiki.ts";
+import { readHistory } from "../intelligence/history.ts";
+import type { Period } from "./activity.ts";
 
 import { consoleReader,permission,type CustomerAccess } from "../customer/access.ts";
 export { consoleReader,type CustomerAccess };
-
-function wikiAccess(a:CustomerAccess, target:string) {
-  return a===consoleReader ? {kind:"console" as const,target,search:""} :
-    {kind:"boss" as const,run:a.runId,sender:a.sender,grant:a.grant,target,search:""};
-}
+export const archiveSpeakers={inbound:"contact",outbound:"team"} as const;
+export type ArchiveDirection=keyof typeof archiveSpeakers;
 
 function short(text:string, limit:number) {
   const clean = redactSensitive(text).replace(/\s+/gu," ").trim();
@@ -46,48 +42,44 @@ export async function resolveCustomer(a:CustomerAccess, input:string) {
   return {phone:row.phone_digits as string,label:short(row.saved_name,60)};
 }
 
-export async function customerEvidence(a:CustomerAccess,target:string,open:{text:string;target?:string;overview:boolean;status:boolean;whatsAppOnly:boolean;chinese:boolean},mode?:"draft"|"documents"|"question",lang?:Language) {
+export async function customerEvidence(a:CustomerAccess,target:string,open:{
+  text:string;overview:boolean;status:boolean;whatsAppOnly:boolean;chinese:boolean;period?:Period;sources?:readonly LinkedSource[];
+},mode?:"draft"|"documents"|"question",lang?:Language) {
   const {chinese,overview,status,whatsAppOnly}=open;
-  const summary = status || overview || mode==="draft";
   const question = overview
-    ? (chinese ? "根據 WhatsApp 對話，用四行、最多 180 個中文字概括客戶需要、最新進展、待確認事項和一個建議行動。"
-      : "Give a WhatsApp customer overview in four short lines, at most 100 words. Cover their main need, latest development, open decision and one recommended next step.")
+    ? (chinese ? "根據 WhatsApp 對話，用四行、最多 180 個中文字概括聯絡人的需要、最新進展、待確認事項和一個建議行動。"
+      : "Give an overview of this WhatsApp contact in four short lines, at most 100 words. Cover their main need, latest development, open decision and one recommended next step.")
     : open.text;
-  const linkedContext=async()=>{
-    let context:StatusContext|undefined;
+  const linkedContext=async():Promise<StatusContext|undefined>=>{
+    if (whatsAppOnly) return {coverage:"WhatsApp",facts:[],complete:true};
     if (mode==="documents") {
-      context=a===consoleReader || !config.linked
-        ? {coverage:isSimplified(lang)?"只能核对对话中提到的文件":chinese?"只可核對對話中提到的文件":"Only document references in chats are available",facts:[]}
-        : await statusContext(a,target,chinese,"Drive",lang);
+      const drive=open.sources?.includes("Drive")===true;
+      return a===consoleReader || !config.linked || !drive
+        ? {coverage:isSimplified(lang)?"只能核对对话中提到的文件":chinese?"只可核對對話中提到的文件":"Only document references in chats are available",facts:[],complete:!drive}
+        : statusContext(a,target,chinese,"Drive",lang,open.period,open.sources);
     } else if (status || overview) {
-      context=whatsAppOnly ? {coverage:"WhatsApp",facts:[]} : a===consoleReader || !config.linked
-        ? {coverage:chinese?"控制台預覽只包含 WhatsApp":"WhatsApp only in console preview",facts:[]}
-        : await statusContext(a,target,chinese,undefined,lang);
+      if (overview || open.sources?.length===0) return {coverage:"WhatsApp",facts:[],complete:true};
+      return a===consoleReader || !config.linked
+        ? {coverage:chinese?"控制台預覽只包含 WhatsApp":"WhatsApp only in console preview",facts:[],complete:false}
+        : statusContext(a,target,chinese,undefined,lang,open.period,open.sources);
     }
-    return context;
   };
-  const [page,context]=await Promise.all([
-    customerWiki({...wikiAccess(a,target),question:summary ? undefined : question}),
+  const [history,context]=await Promise.all([
+    readHistory(a,target,open.period,"analysis",open.text),
     linkedContext(),
   ]);
-  let items = page.items;
-  if (summary) {
-    items = statusHistory(items);
-  } else {
-    const terms = wikiTerms(question);
-    const ranked = items.map(item=>({item,hits:terms.filter(term=>item.text.toLowerCase().includes(term)).length}));
-    const latest = items[0]?.id;
-    ranked.sort((x,y)=>Number(y.item.id===latest)-Number(x.item.id===latest) || y.hits-x.hits);
-    items = ranked.map(r=>r.item);
-  }
-  const evidence = wikiBrief(items,Math.min(2000,Math.floor(config.agent.contextWindowTokens*0.08)),3400,lang);
+  const evidence=history.messages.map(({hkt,speaker,body})=>{
+    const label=speaker==="inbound"?say(lang,"Contact","联系人","聯絡人"):say(lang,"Team","团队","團隊");
+    const description=body??say(lang,"Unreadable message","无法读取的消息","無法讀取的訊息");
+    return `[${hkt} · ${label}] ${description}`;
+  }).join("\n");
   const authorize = async () => {
-    const params:unknown[] = a===consoleReader ? [config.archiveId] : [];
+    const params:unknown[] = [config.archiveId,target];
     const check=permission(a,params);
     const version=context?.revision;
     const result=await pool.query(`SELECT 1 WHERE ${check}
-      AND ($${params.push(version)}::uuid IS NULL OR $${params.length} IN (${activeRevision}))`,params);
+      AND ($${params.push(version)}::uuid IS NULL OR $${params.length} IN (${activeRevision} AND d.phone=$2 AND d.session_id=$1))`,params);
     return result.rowCount===1;
   };
-  return {question:redactSensitive(question),evidence,authorize,context,mode};
+  return {question:redactSensitive(question),evidence,coverage:history.coverage,authorize,context,mode};
 }

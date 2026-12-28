@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { redactSensitive } from "../sensitive.ts";
 import QRCode from "qrcode";
 import { pool } from "../db.ts";
 import { reportHtml, type DemoFile } from "./documents.ts";
@@ -13,6 +14,14 @@ import { calculateQuote, clean, clarify, day, DemoError, editIntake, household, 
 
 const KINDS = ["engineering", "household", "meeting", "documents"];
 
+function newCaseId() {
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const candidate = randomUUID();
+    if (redactSensitive(candidate) === candidate) return candidate;
+  }
+  throw new DemoError("Could not create a usable case ID.", 503);
+}
+
 export async function createCase(actor: DemoActor, input: unknown) {
   const data = record(input);
   if (!KINDS.includes(String(data.kind))) throw new DemoError("Choose engineering, household, meeting or documents.");
@@ -21,7 +30,7 @@ export async function createCase(actor: DemoActor, input: unknown) {
   const { rows } = await pool.query<CaseRow>(
     `INSERT INTO demo_cases (id, kind, title, owner_wa_id)
      SELECT $1, $2, $3, $4::text WHERE $4::text IS NULL OR EXISTS (SELECT 1 FROM boss_numbers WHERE wa_id = $4)
-     RETURNING *`, [randomUUID(), data.kind, clean(data.title, "case title", 200), owner || null],
+     RETURNING *`, [newCaseId(), data.kind, clean(data.title, "case title", 200), owner || null],
   );
   if (!rows[0]) throw new DemoError("This owner is not a configured boss.");
   return rows[0];

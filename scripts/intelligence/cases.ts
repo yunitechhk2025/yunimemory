@@ -5,7 +5,7 @@ export const counts = {
   General:60, Customer:80, Memory:60, Analysis:60, Sources:50, Tools:50, Dates:40, Permissions:50, Recovery:50
 } as const;
 type Category=keyof typeof counts;
-type Goal=Partial<Pick<Plan,"report"|"filter"|"topic"|"target"|"previous"|"write"|"whatsappOnly"|"minute">> & {
+type Goal=Partial<Pick<Plan,"report"|"filter"|"topic"|"target"|"previous"|"write"|"whatsappOnly"|"sources"|"minute">> & {
   action:Plan["action"]; day?:string;
 };
 export type Scenario={id:string;category:Category;question:string;expected:Goal;focus?:CustomerFocus};
@@ -69,13 +69,13 @@ export function scenarios(){
     ] as const) add("Dates",q,{action:"customers",report,filter,day});
   }
   for(const [i,target] of names.entries()){
-    for(const [q,topic,whatsappOnly] of [
+    for(const [q,topic,whatsappOnly,sources] of [
       ["Check customer "+target+"'s current status across verified linked records.","status",false],
       ["客戶 "+target+" 最新進展如何？只查 WhatsApp。","status",true],
-      ["Show linked documents for customer "+target+".","documents",false],
+      ["Show linked documents for customer "+target+".","documents",false,["Drive"]],
       ["Use only WhatsApp for the status of client "+target+". No email.","status",true],
-      ["结合已关联的邮件和日历，查一下客户 "+target+" 的最新进展。","status",false]
-    ] as const) add("Sources",q,{action:"contact",target,topic,whatsappOnly});
+      ["结合已关联的邮件和日历，查一下客户 "+target+" 的最新进展。","status",false,["Gmail","Calendar"]]
+    ] as const) add("Sources",q,{action:"contact",target,topic,whatsappOnly,...(sources && {sources:[...sources]})});
     const hour=i+7;
     for(const q of [
       "Read Gmail about project "+target+", then summarize open tasks here.",

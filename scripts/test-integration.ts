@@ -35,8 +35,8 @@ async function connect(url: URL): Promise<pg.Client> {
   }
 }
 
-async function run(script: string, variables: NodeJS.ProcessEnv): Promise<void> {
-  const child = spawn(process.execPath, [script], {
+async function run(script: string, variables: NodeJS.ProcessEnv, args: string[] = []): Promise<void> {
+  const child = spawn(process.execPath, [script, ...args], {
     env: { PATH: process.env.PATH, LLM_MODEL:"gemini-fixture", ...variables },
     stdio: "inherit",
   });
@@ -66,6 +66,11 @@ try {
   }
   const urlFor = (name: string) => new URL("/" + name, database).toString();
 
+  await run("scripts/challenge.ts",{YUNI_TEST_DATABASE_URL:database.href},["--offline"]);
+  for(const suite of ["original","unseen"])
+    await run("scripts/challenge.ts",{YUNI_TEST_DATABASE_URL:database.href},["--offline","--business="+suite,"--rounds=100"]);
+  for(const suite of ["history","holdout","memory","memory-chat","memory-analysis","memory-transfer"])
+    await run("scripts/challenge.ts",{YUNI_TEST_DATABASE_URL:database.href},["--offline","--evidence="+suite]);
   await run("scripts/intelligence/workflow.ts",{DATABASE_URL:urlFor(databaseNames[8])});
   const learning = { DATABASE_URL:urlFor(databaseNames[2]), WA_AGENT_PHONE_NUMBER_ID:"learning-test",
     WA_AGENT_VERIFY_TOKEN:"fixture", WA_AGENT_APP_SECRET:"fixture" };
@@ -90,7 +95,7 @@ try {
     DATABASE_URL: urlFor(databaseNames[reference?1:6]), YUNI_SIM_START_APP: "1",
     MEDIA_DIR: join(work, "media"), ADMIN_PASSWORD: "fixture-admin",
     LLM_API_KEY: "fixture-model", TRANSCRIBE_API_KEY: "fixture-speech", GEMINI_VIDEO_API_KEY: "fixture-video",
-    WA_HUMAN_SOURCE: "cloud", WA_HUMAN_PHONE_NUMBER_ID: "fixture-human", WA_HUMAN_APP_SECRET: "fixture-human-secret",
+    WA_HUMAN_SOURCE: "cloud", WA_HUMAN_PHONE_NUMBER_ID: "fixture-human", WA_HUMAN_APP_SECRET: reference?"fixture-agent-secret":"fixture-human-secret",
     WA_HUMAN_VERIFY_TOKEN: "fixture-human-verify", WA_HUMAN_ACCESS_TOKEN: "fixture-human-token",
     WA_AGENT_PHONE_NUMBER_ID: "fixture-agent", WA_AGENT_APP_SECRET: "fixture-agent-secret",
     WA_AGENT_VERIFY_TOKEN: "fixture-agent-verify", WA_AGENT_ACCESS_TOKEN: "fixture-agent-token",

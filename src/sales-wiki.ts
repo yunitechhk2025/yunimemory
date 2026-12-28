@@ -13,13 +13,13 @@ type Access =
   | { kind:"boss"; run:string; sender:string; grant:string; target:string; search:string; requirements?:boolean; question?:string };
 
 const sections = [
-  "Recent activity", "Customer needs", "Pricing & quotes", "Concerns & changes",
+  "Recent activity", "Contact requests", "Pricing & quotes", "Concerns & changes",
   "Decisions & orders", "Follow-up & timing", "Photos", "Voice", "Video", "Documents",
 ];
 interface Evidence {
   id:string;
   time:string;
-  speaker:"Staff"|"Customer";
+  speaker:"Team"|"Contact";
   type:string;
   topic:number;
   text:string;
@@ -71,8 +71,8 @@ export async function customerContext(conversation:string, trigger:string, sende
     FROM ranked ORDER BY hits DESC,
       (position=1 AND cardinality(labels)>1) DESC,sent_at DESC,message_id DESC LIMIT $7`,
     [...params,phone,terms,limit]);
-  return wikiContext("Customer conversations",rows.map(row=>({
-    ref:"A:"+row.id, time:row.time, speaker:row.direction==="inbound" ? "Customer" : "Staff",
+  return wikiContext("WhatsApp conversations",rows.map(row=>({
+    ref:"A:"+row.id, time:row.time, speaker:row.direction==="inbound" ? "Contact" : "Team",
     kind:row.type, topics:row.labels.filter(Boolean).map(label=>sections[label]),
     excerpt:excerpt(maskLoginPair(readableMediaText(row.type,row.content) ?? ""),terms),
   })),Math.min(2500,Math.floor(config.agent.contextWindowTokens*0.08)),3800);
@@ -136,7 +136,7 @@ export async function customerWiki(access:Access) {
      SELECT message_id AS id, topic, type, content AS text,
        ${admin ? "media_id,media_kind,media_status,topic_count," : ""}
        to_char(sent_at AT TIME ZONE 'Asia/Hong_Kong','YYYY-MM-DD HH24:MI') AS time,
-       CASE WHEN direction='inbound' THEN 'Customer' ELSE 'Staff' END AS speaker
+       CASE WHEN direction='inbound' THEN 'Contact' ELSE 'Team' END AS speaker
      FROM ranked ${selection}`, params);
   const limit = access.kind === "admin" ? Infinity : Math.min(30,config.agent.humanHistoryLimit);
   const ids = new Set<string>();
@@ -162,13 +162,13 @@ export async function customerWiki(access:Access) {
 
 export function followUpSuggestion(items:Evidence[],lang?:Language) {
   const last = items[0];
-  return !last ? null : last.speaker === "Staff"
-    ? say(lang,"Check for a customer reply before following up on the last staff message.","跟进前请先查看客户是否已回复。","跟進前請先查看客戶是否已回覆。")
+  return !last ? null : last.speaker === "Team"
+    ? say(lang,"Check for a reply before following up on the team’s last message.","跟进前请先查看对方是否已回复。","跟進前請先查看對方是否已回覆。")
     : items.some(item=>item.id===last.id && item.topic===3)
-      ? say(lang,"Review the customer’s latest concern or change before proceeding.","请先核对客户最新的疑问或更改。","請先核對客戶最新的疑問或更改。")
+      ? say(lang,"Review the contact’s latest concern or change before proceeding.","请先核对对方最新的疑问或更改。","請先核對對方最新的疑問或更改。")
       : items.some(item=>item.id===last.id && item.topic===2)
         ? say(lang,"Check the latest quote and confirm the scope before replying.","回复前请核对最新报价和范围。","回覆前請核對最新報價和範圍。")
-        : say(lang,"Review the latest customer message and check whether a reply is needed.","请查看最新消息是否需要回复。","請查看最新訊息是否需要回覆。");
+        : say(lang,"Review the contact’s latest message and check whether a reply is needed.","请查看最新消息是否需要回复。","請查看最新訊息是否需要回覆。");
 }
 
 function topicLabels(chinese:boolean,lang?:Language) {
@@ -188,7 +188,7 @@ export function wikiBrief(items:Evidence[], budget:number, maxChars = 3800,lang?
   const lines:string[] = [];
   for (const {item,labels} of facts.values()) {
     const heading = labels.length ? labels.join(", ") : topics[0];
-    const speaker=item.speaker==="Customer" ? say(lang,"Customer","客户","客戶") : say(lang,"Staff","同事","同事");
+    const speaker=item.speaker==="Contact" ? say(lang,"Contact","联系人","聯絡人") : say(lang,"Team","团队","團隊");
     const line = fitTextTokens(`[${item.time} · ${speaker} · ${heading}] ${item.text}`, Math.min(350,budget));
     if (!line || budget < 60 || line.length + 1 > maxChars) break;
     lines.push(line);
@@ -204,7 +204,7 @@ export function requirementsBrief(items: Evidence[], chinese: boolean,lang?:Lang
   const lines: string[] = [];
   const recent: string[] = [];
   for (const item of items) {
-    if (item.speaker !== "Customer" || seen.has(item.text) || !item.text || /^\[[^\]]+\]$/u.test(item.text)) continue;
+    if (item.speaker !== "Contact" || seen.has(item.text) || !item.text || /^\[[^\]]+\]$/u.test(item.text)) continue;
     const tags = items.filter(row => row.id === item.id && row.topic !== 0).map(row => labels[row.topic]);
     seen.add(item.text);
     const body = item.text.length > 240 ? item.text.slice(0,239) + "…" : item.text;

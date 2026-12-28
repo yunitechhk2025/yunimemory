@@ -1,7 +1,7 @@
 import {reportWorkflow} from "./workflow.ts";
 import { pool } from "../db.ts";
 import { config } from "../config.ts";
-import { addDays,hongKongNow } from "../hk-time.ts";
+import { hongKongNow } from "../hk-time.ts";
 import { languages } from "../language.ts";
 import { sendText } from "../integrations/whatsapp.ts";
 import { redactSensitive } from "../sensitive.ts";
@@ -45,8 +45,12 @@ export async function runReports(now=new Date(),send=sendText) {
       await pool.query("UPDATE yuni_reports SET last_observed=$2 WHERE id=$1 AND last_observed IS NULL",[job.id,job.last]);
       continue;
     }
-    const claim=await pool.query(`INSERT INTO yuni_report_runs(report_id,slot,state)
-      SELECT id,$2,'claimed' FROM yuni_reports WHERE id=$1 AND enabled ON CONFLICT DO NOTHING RETURNING slot`,[job.id,slot]);
+    const claim=await pool.query(`INSERT INTO yuni_report_runs(report_id,slot,state,attempts)
+      SELECT id,$2,'claimed',1 FROM yuni_reports WHERE id=$1 AND enabled
+      ON CONFLICT (report_id,slot) DO UPDATE SET state='claimed',attempts=2
+      WHERE $3::boolean AND yuni_report_runs.state='failed' AND yuni_report_runs.attempts=1
+        AND yuni_report_runs.created_at>clock_timestamp()-interval '15 minutes'
+      RETURNING slot`,[job.id,slot,job.event]);
     if(!claim.rowCount) continue;
     const finish=async(state:string)=>pool.query("UPDATE yuni_report_runs SET state=$3 WHERE report_id=$1 AND slot=$2",[job.id,slot,state]);
     let attempted=false;
@@ -54,25 +58,25 @@ export async function runReports(now=new Date(),send=sendText) {
       const report=job.report;
       let evidence:Evidence;
       let text:string;
+      const advance=async()=>!job.event || (await pool.query(`UPDATE yuni_reports j SET last_observed=$2
+        FROM boss_numbers b WHERE j.id=$1 AND j.last_observed=$3 AND j.enabled AND j.owner=$4 AND j.owner_since=$5
+          AND j.grant_id=$6 AND j.conversation_id=$7 AND b.wa_id=j.owner AND b.created_at=j.owner_since AND b.archive_grant=j.grant_id`,
+        [job.id,job.last,job.last_observed,job.owner,job.epoch,job.grant_id,job.conversation_id])).rowCount===1;
       const collect=async()=>{
         const period=dates(job.period_selector,hk.date);
         if(period===false) return false;
-        if(job.event){
-          const advanced=await pool.query(`UPDATE yuni_reports SET last_observed=$2 WHERE id=$1 AND last_observed=$3
-            AND enabled AND owner=$4 AND owner_since=$5 AND grant_id=$6 AND conversation_id=$7`,
-            [job.id,job.last,job.last_observed,job.owner,job.epoch,job.grant_id,job.conversation_id]);
-          if(!advanced.rowCount) return false;
-        }
         evidence=await groupEvidence(scope,{kind:"activity",report,filter:job.audience,language:job.language,
           count:report==="count",chinese:job.language!=="english",period,afterMessage:job.event?String(job.last_observed):undefined},
           "Review the requested customer report and recommend next steps.");
-        return !job.event || Boolean(evidence.scope && "kind" in evidence.scope && evidence.scope.waiting);
+        if(!job.event || (evidence.scope && "kind" in evidence.scope && evidence.scope.waiting)) return true;
+        if(await authorize()) await advance();
+        return false;
       };
       const compose=async()=>{
         text=redactSensitive(await renderEvidence("Scheduled review of "+report,job.language,evidence,authorize));
       };
       const deliver=async()=>{
-        if(attempted || !await authorize()) return false;
+        if(attempted || !await authorize() || !await advance()) return false;
         attempted=true;
         const sent=await send(channel,job.owner,text);
         if(!sent.waMessageId) throw Error("Unknown delivery");

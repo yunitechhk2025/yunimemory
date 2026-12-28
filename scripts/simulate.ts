@@ -318,6 +318,11 @@ try {
     ] }],
   } });
 
+  const sharedSigner=process.env.WA_AGENT_APP_SECRET===process.env.WA_HUMAN_APP_SECRET;
+  if(!sharedSigner){
+    await postWebhook({channel:"human",payload:{object:"whatsapp_business_account",
+      entry:[{changes:[receiptChange(agentPhone,"wrong-signer")]}]}});
+  }
   for (let attempt = 0; attempt < 80; attempt++) {
     if (sent.filter((entry) => entry.body.type === "text").length >= 3) break;
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -339,12 +344,16 @@ try {
      JOIN messages m ON md.message_id = m.id JOIN conversations cv ON cv.id = m.conversation_id`,
   )).rows;
   assert.equal(events.length, posts.length + 1);
+  assert.equal(JSON.stringify(events).includes("business-receipt-human-"+run),sharedSigner);
+  assert.ok(!JSON.stringify(events).includes("wrong-signer"));
+  const oldChanges=[rejectedChange,missingIdChange,retiredChange];
+  if(!sharedSigner) oldChanges.push(receiptChange(humanPhone,"human"));
   assert.ok(events.every((event) => !JSON.stringify(event).includes(unsupportedMarker)));
   assert.equal(messages.some((message) => JSON.stringify(message).includes(unsupportedMarker)), false);
   // Simulate an older stored event making its way through the existing retry queue.
   const replay = await db.query(
     "INSERT INTO webhook_events (channel, payload) VALUES ('agent', $1) RETURNING id",
-    [JSON.stringify({ entry: [{ changes: [rejectedChange, missingIdChange, retiredChange] }] })],
+    [JSON.stringify({ entry: [{ changes: oldChanges }] })],
   );
   for (let attempt = 0; attempt < 80; attempt++) {
     if ((await db.query("SELECT 1 FROM webhook_events WHERE id = $1 AND processed_at IS NOT NULL",
@@ -357,7 +366,7 @@ try {
   assert.equal((await db.query(
     "SELECT 1 FROM message_status_events WHERE wa_message_id = ANY($1)",
     [[`business-receipt-agent-${run}`, `business-receipt-human-${run}`]],
-  )).rowCount, 2);
+  )).rowCount, sharedSigner?2:1);
   for (const channel of ["agent", "human"]) {
     const stored = JSON.stringify([...events, ...messages].filter((item) => item.channel === channel));
     assert.equal(stored.includes(card), false);

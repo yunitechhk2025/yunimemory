@@ -656,6 +656,7 @@ CREATE TABLE IF NOT EXISTS yuni_report_runs (
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY(report_id,slot)
 );
+ALTER TABLE yuni_report_runs ADD COLUMN IF NOT EXISTS attempts smallint NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS boss_rule_history (
   id bigserial PRIMARY KEY,
   boss_wa_id text NOT NULL,

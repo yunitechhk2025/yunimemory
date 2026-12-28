@@ -2,6 +2,8 @@ import type {Language} from "../language.ts";
 export type Period={start:string;end:string};
 export type Activity = {
   kind:"activity";
+  subjects?:string[];
+  nameOnly?:boolean;
   afterMessage?:string;
   selection?:import("../intelligence/model.ts").Mention;
   report?:import("../intelligence/model.ts").Report;

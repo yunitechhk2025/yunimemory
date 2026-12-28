@@ -14,7 +14,7 @@ import { executivePrompt } from "../executive.ts";
 import { consoleReader,type CustomerAccess } from "../customer/access.ts";
 import {loadThread,recentMessages,currentContact} from "./turn-memory.ts";
 import {conversationWorkflow} from "./workflow.ts";
-import type { CustomerFocus,Task,Thread } from "../conversation/follow-up.ts";
+import { activeBackground,type CustomerFocus,type Task,type Thread } from "../conversation/follow-up.ts";
 import { DiscussionRequired,trace,planTurn,writeAnswer,bindFacts,decide,record,type Plan,type Authorize } from "./model.ts";
 import { discussionEvidence,discussionPageSize,explainList,groupEvidence,groupGoal,allowed,individual,type Evidence } from "./evidence.ts";
 import { checkOwner,personal,preferences,type Owner } from "./owner.ts";
@@ -77,6 +77,7 @@ export async function renderEvidence(question:string,language:Plan["language"],e
     const [before,after]=draft.split("{CONTACTS}");
     const body=[before.trim(),block,after.trim().replace(/^[。，、,.]+$/u,"")].filter(Boolean).join("\n");
     if(body.length>4096) throw new StageError("invalid_reply","Message too long");
+    if(e.scope && "kind" in e.scope && e.scope.nameOnly && e.scope.shown===e.scope.total) return block;
     return body;
   }
   const body=draft.replaceAll(/\{C[0-9]+\}/gu,key=>{
@@ -183,7 +184,10 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
     const clarify=focus && "pending" in focus && p.target;
     const contextual=selected && !p.position && (continuing || clarify);
     const original=contextual?selected.request:undefined;
-    const subject=original?JSON.stringify({priorRequest:original,currentRequest:question}):question;
+    const sameContact=contextual && continuing && !p.target && focus && "phone" in focus;
+    const background=sameContact?activeBackground(selected,Date.now()):undefined;
+    const earlier=background && background.request!==original?background.request:undefined;
+    const subject=original?JSON.stringify({earlierRequest:earlier,priorRequest:original,currentRequest:question}):question;
     if(continuing && !p.position && focus && "phone" in focus && selected){
       const contact=await currentContact(reader,focus.phone);
       if(!contact) return response({outcome:"Previous contact no longer available",requestOnlyMissingDetail:true});
@@ -192,14 +196,23 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
     const resolved=focus;
     try{
       if(action==="customers" || action==="repeat" && focus && "kind" in focus){
-        evidence=await measure("evidence",()=>groupEvidence(scope,groupGoal(p,resolved),subject));
+        const goal=groupGoal(p,resolved);
+        if(goal.report==="investigate" && continuing && !goal.subjects && selected?.positions?.length &&
+           "kind" in selected.focus && selected.focus.report==="list"){
+          goal.subjects=selected.positions;
+        }
+        evidence=await measure("evidence",()=>groupEvidence(scope,goal,subject,p.targets));
       }else{
         const resume=resolved && !("kind" in resolved) && (action==="repeat" || p.previous || "pending" in resolved && p.target);
         const lookup=resume ? {...p,previous:p.previous||action==="repeat",topic:action==="repeat" || "pending" in resolved && p.topic==="question" ? resolved.requested??p.topic:p.topic,
-          period:p.when==="all"?undefined:p.period??resolved.range,whatsappOnly:p.whatsappOnly||!!resolved.whatsAppOnly}:p;
-        evidence=await measure("evidence",()=>individual(scope,lookup,original && action==="repeat"?original:subject,resolved));
+          sources:p.sources??resolved.sources,period:p.when==="all"?undefined:p.period??resolved.range,whatsappOnly:p.whatsappOnly||!!resolved.whatsAppOnly}:p;
+        const retrieval=original && (p.periodOnly || action==="repeat")
+          ? earlier?JSON.stringify({priorRequest:earlier,currentRequest:original}):original
+          : subject;
+        evidence=await measure("evidence",()=>individual(scope,lookup,subject,resolved,retrieval));
       }
-    }catch{
+    }catch(error){
+      if(error instanceof StageError && error.reason==="access") throw error;
       if(!await allowed(scope)()) throw new StageError("access","Customer authorization expired");
       evidence={facts:{readSucceeded:false,source:"customer records",changes:0},authorize:allowed(scope),names:new Map(),required:[]};
     }
@@ -214,7 +227,10 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
     }
     const dateChange=p.period && p.previous && selected && !("kind" in selected.focus) && p.topic===selected.focus.requested;
     const preserve=original && (action==="repeat" || p.more || clarify || dateChange);
+    const phone=evidence.scope && "phone" in evidence.scope?evidence.scope.phone:undefined;
     const task=evidence.scope?{focus:evidence.scope,positions:evidence.positions,active:true,
+      rootId:phone && owner?(sameContact?selected?.rootId:owner.triggerMessageId):undefined,
+      background:phone && !owner?(sameContact?background:{phone,request:question,expires:Date.now()+900_000}):undefined,
       request:preserve?original:question,origin:preserve?selected?.origin:owner?.triggerMessageId}:undefined;
     return {text,evidence,private:true,route:action,task};
   }

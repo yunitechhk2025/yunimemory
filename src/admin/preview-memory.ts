@@ -48,7 +48,9 @@ export async function previewTurn<T extends {private:boolean;text:string;task?:T
     if(task){
       const same=tasks.findIndex(t=>t.request===task.request);
       if(same>=0) tasks.splice(same,1);
-      tasks.unshift({...task,request:screened(task.request),expires:now()+900_000,active:true});
+      const background=task.background && task.background.expires>now()?
+        {...task.background,request:screened(task.background.request)}:undefined;
+      tasks.unshift({...task,background,request:screened(task.request),expires:now()+900_000,active:true});
     }
     const turns=(thread?.turns??initial).slice(-7);
     turns.push({question:screened(question),status:"answered",private:result.private,

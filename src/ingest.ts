@@ -2,7 +2,7 @@ import { notifyChats } from "./admin/chat-updates.ts";
 // Turns a sanitized webhook payload into contacts / conversations / messages / media rows.
 import type pg from "pg";
 import { acknowledgeInbound } from "./conversation/typing.ts";
-import { businessChannel, config, isBusinessPhoneNumberId, type ChannelName } from "./config.ts";
+import { businessChannel, config, webhookScope, type ChannelName } from "./config.ts";
 import { pool } from "./db.ts";
 import { sanitizeWebhook } from "./sensitive.ts";
 
@@ -202,7 +202,7 @@ async function ingestPayload(db: pg.PoolClient, payload: any): Promise<AgentInbo
 /** Normalizes every stored webhook event that has not been processed yet. */
 export async function ingestPendingEvents(): Promise<void> {
   const { rows } = await pool.query(
-    `SELECT id, payload FROM webhook_events
+    `SELECT id, channel, payload FROM webhook_events
      WHERE processed_at IS NULL AND error IS NULL
      ORDER BY id LIMIT 100`,
   );
@@ -211,7 +211,7 @@ export async function ingestPendingEvents(): Promise<void> {
     let inbound: AgentInbound[] = [];
     try {
       await db.query("BEGIN");
-      inbound = await ingestPayload(db, sanitizeWebhook(event.payload, isBusinessPhoneNumberId, config.channels.human?.phoneNumberId));
+      inbound = await ingestPayload(db, sanitizeWebhook(event.payload, webhookScope(event.channel), config.channels.human?.phoneNumberId));
       await db.query("UPDATE webhook_events SET processed_at = now() WHERE id = $1", [event.id]);
       await db.query("COMMIT");
       notifyChats();

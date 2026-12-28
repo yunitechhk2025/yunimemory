@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import express from "express";
 import { createAdminRouter } from "./admin.ts";
-import { config, isBusinessPhoneNumberId, type ChannelConfig } from "./config.ts";
+import { config, webhookScope, type ChannelConfig } from "./config.ts";
 import { pool } from "./db.ts";
 import { sanitizeWebhook } from "./sensitive.ts";
 
@@ -65,7 +65,7 @@ export function createApp(wakeWorker: () => void, chat?:Parameters<typeof create
       res.sendStatus(200);
       return;
     }
-    const businessPayload = sanitizeWebhook(payload, isBusinessPhoneNumberId, config.channels.human?.phoneNumberId);
+    const businessPayload = sanitizeWebhook(payload, webhookScope(channel.name), config.channels.human?.phoneNumberId);
     if (businessPayload.entry.length === 0) {
       res.sendStatus(200);
       return;

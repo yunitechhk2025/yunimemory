@@ -191,6 +191,7 @@ export async function checkNative(){
     }
     queue.push(respond('{"valid":false}'));
     const verdict=await decide("verifier","Check the draft.",{},approve,v=>(v as {valid:boolean}).valid);
+    assert.equal(requests.at(-1)?.generationConfig.maxOutputTokens,4096);
     report("Do not lower verification effort",[false,null],[verdict,requests.at(-1)?.generationConfig.thinkingConfig??null]);
     queue.push(respond("Image checked"));
     await completeChat([{role:"user",content:[{type:"image_url",image_url:{url:"data:image/png;base64,YWJj"}},
