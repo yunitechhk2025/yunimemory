@@ -538,6 +538,12 @@ try{
   const negative=await topicCase("没有谈及Orchid的有多少人",mention("Orchid","chat",true),7);
   const namedPage=await topicCase("And who are they?", "previous",7,{previous:negative,names:["Jo","Alex"],absent:["Avery","Drew"],changes:{listSize:2}});
   await topicCase("Next two", "previous",7,{previous:namedPage,names:["Lou","Jules"],absent:["Jo","Alex","Avery","Drew"],changes:{more:true,listSize:2}});
+  const included=await topicCase("How many chats mentioned Orchid?",mention("Orchid"),2);
+  const excluded=await topicCase("And how many did not?", "opposite",7,{previous:included});
+  assert.deepEqual(facts.previousSelection,mention("Orchid"));
+  assert.deepEqual(facts.selection,mention("Orchid","chat",true));
+  await topicCase("那他们是谁？", "previous",7,{previous:excluded,names:["Jo","Alex"],absent:["Avery","Drew"]});
+  assert.deepEqual(facts.previousSelection,mention("Orchid","chat",true));
   await topicCase("Which customers themselves mentioned Orchid?",mention("Orchid","customer"),1,{names:["Avery"],absent:["Drew"]});
   await topicCase("Where did our staff say Orchid?",mention("Orchid","team"),1,{names:["Drew"],absent:["Avery"]});
   await topicCase("邊個備註名有Orchid？",mention("Orchid","saved"),1,{names:["Lou"],absent:["Avery","Drew"]});
@@ -662,7 +668,7 @@ try{
     VALUES($1,$2,$3,'text','2024-03-06 19:00+08','New message',false)`,[numberASession,collection[119].phone+"@s.whatsapp.net",fresh]);
   current={...plan,selection:"previous",more:true};
   const second=await page("繼續",labels.slice(31,62),start);
-  current={...plan,selection:"previous",more:true,listSize:"all"};
+  current={...plan,selection:"previous",more:true,listSize:"all",pageSizeQuote:"All remaining"};
   await page("All remaining names",labels.slice(62),second);
   await pool.query("DELETE FROM linked_messages WHERE session_id=$1 AND wa_message_id=$2",[numberASession,fresh]);
   const bulk=collection.map(r=>r.phone+"@s.whatsapp.net");
@@ -715,9 +721,9 @@ try{
   await add("New Arrival","85290002255",[["","2024-03-06 19:00",false]],"PRIVATE_CANARY");
   current={action:"explain"};
   const explanation=await ask("Why only three?",firstPage.focus);
-  assert.deepEqual(prior,{group:"all",report:"list"});
+  assert.deepEqual(prior,{group:"all",report:"list",listSize:3,offset:0,shown:3,total:9});
   assert.equal(await voice("Why only three?"),explanation.reply);
-  assert.deepEqual(prior,{group:"all",report:"list"});
+  assert.deepEqual(prior,{group:"all",report:"list",listSize:3,offset:0,shown:3,total:9});
   assert.deepEqual([facts.previousPage,facts.shown,facts.totalContacts,facts.people],[true,3,9,undefined]);
   assert.doesNotMatch(explanation.reply,/Arrival|Avery|Jo|PRIVATE_CANARY/);
   await ask("Why only three?",firstPage.focus);

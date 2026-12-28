@@ -624,7 +624,8 @@ export async function describeWikiPhoto(image:ImagePart, allowed:()=>Promise<boo
 }
 
 export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<boolean>,limit=1024,
-  accept?:(value:unknown,model:string,key:string)=>boolean,stage:Stage="planner",attempt=1,until=Infinity,schema?:object) {
+  accept?:(value:unknown,model:string,key:string)=>boolean,stage:Stage="planner",attempt=1,until=Infinity,schema?:object,
+  hint?:(message:string)=>void) {
   const begin=performance.now();
   const routes=await enabledRoutes();
   if(!routes.length) {
@@ -676,7 +677,14 @@ export async function privatePlan(messages:ChatMessage[],authorized:()=>Promise<
       const missingSize=directGemini(route) && (stage==="planner" || stage==="scope review") &&
         plan && typeof plan==="object" && "action" in plan && plan.action==="customers" &&
         "report" in plan && plan.report==="list" && !("listSize" in plan);
-      if(missingPeriod || missingTopic || missingSize || (accept && !accept(plan,route.model,routeKey(route)))){
+      if(missingPeriod || missingTopic || missingSize){
+        if(missingPeriod) hint?.("period is required. Resolve the requested Hong Kong date or range. Use the schema's default only if the question has no new date.");
+        else if(missingTopic) hint?.("topic is required for a named contact. Choose the evidence needed to answer the question.");
+        else hint?.('listSize is required for a contact list. Use a requested quantity, "all" for an explicit complete list, or "unspecified".');
+        mark(stage,start,"invalid_schema",attempt);
+        continue;
+      }
+      if(accept && !accept(plan,route.model,routeKey(route))){
         mark(stage,start,"invalid_schema",attempt);
         continue;
       }

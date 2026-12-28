@@ -202,6 +202,10 @@ async function respond(question:string,channel:Channel,thread:Thread,authorize:A
           goal.subjects=selected.positions;
         }
         evidence=await measure("evidence",()=>groupEvidence(scope,goal,subject,p.targets));
+        if(continuing && resolved && "kind" in resolved && resolved.selection && record(evidence.facts) &&
+          (goal.report==="count" || goal.report==="list")){
+          evidence.facts={...evidence.facts,previousSelection:resolved.selection};
+        }
       }else{
         const resume=resolved && !("kind" in resolved) && (action==="repeat" || p.previous || "pending" in resolved && p.target);
         const lookup=resume ? {...p,previous:p.previous||action==="repeat",topic:action==="repeat" || "pending" in resolved && p.topic==="question" ? resolved.requested??p.topic:p.topic,
