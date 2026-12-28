@@ -133,7 +133,10 @@ try{
           const correct=steps.length>before && confirmed && (i===0?seen==="F03,F01,F02" && f?.selection?.source==="saved" && f.selection.term.toLowerCase()==="bni" && !f.selection.absent && f.period?.start===yesterday && f.period.end===today && f.total===3 && !rules.length:
             i===1?seen==="F01,F04" && f?.filter==="waiting" && !f.selection && f.period?.start===today && f.period?.end===today && f.total===2 && answer.split("\n").filter(l=>l.includes("F0")).length===2 && !rules.length:
             r.ai_route==="remember" && stored && /逐項編號|逐项编号|Numbered items/u.test(answer) && !/(?:所有|全部|每次|每個|每一個)(?:的|嘅)?(?:回覆|回答|回复)/u.test(answer));
-          const row={number:i+1,correct,confirmed,stored,route:r?.ai_route,ms:Date.now()-start,stages:safeTimings(r?.stage_timings),probes:steps.slice(before)};
+          const evidence=i===0?{labels:seen==="F03,F01,F02",source:f?.selection?.source==="saved",
+            term:f?.selection?.term?.toLowerCase()==="bni",inclusive:f?.selection?.absent===false,
+            dates:f?.period?.start===yesterday && f?.period?.end===today,total:f?.total===3}:undefined;
+          const row={number:i+1,correct,evidence,confirmed,stored,route:r?.ai_route,ms:Date.now()-start,stages:safeTimings(r?.stage_timings),probes:steps.slice(before)};
           outcomes.push(row);
           console.log(JSON.stringify(row));
         }

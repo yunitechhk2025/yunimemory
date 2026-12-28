@@ -69,3 +69,18 @@ test("computed rows preserve equal positions and reject reordered references",()
   people.reverse();
   assert.equal(volumeTable(e,"cantonese"),undefined);
 });
+
+test("spoken character counts disambiguate a saved acronym without changing other filters",()=>{
+  const parse=(input:string,source:string,absent=false)=>{
+    const choice=directoryDecision({tool:"list",language:"cantonese",filter:"all",size:"all",period:2,
+      selection:{term:"BNI E",source,absent}},input,"2026-12-28",[]);
+    assert.ok(choice && "goal" in choice);
+    return choice.goal.selection;
+  };
+  assert.deepEqual(parse("BNI E三個字","saved",true),{term:"BNI",source:"saved",absent:true});
+  assert.equal(parse("BNI E三個字","chat")?.term,"BNI E");
+  assert.equal(parse("BNI E四個字","saved")?.term,"BNI E");
+  assert.equal(parse("BNI E","saved")?.term,"BNI E");
+  assert.equal(parse("「BNI E三個字」","saved")?.term,"BNI E");
+  assert.equal(parse("BNI E三個字，BNI E","saved")?.term,"BNI E");
+});

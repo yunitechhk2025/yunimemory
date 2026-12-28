@@ -6,6 +6,12 @@ The business-only archive was verified locally on 18 December 2026 with disposab
 
 The **Demo cases** workspace provides case-owned sources, drafts, quotes and follow-ups. See [Demo implementation and verification](YUNI_AI_DEMO_IMPLEMENTATION.md).
 
+### V2 text provider candidate · 29 December 2026 HKT
+
+Deployed `bdb3704` was verified at 01:32 HKT with all boss routes and authenticated preview on V2, hosted health checks passing and the read-only archive connected. The Qwen text change is pending. With the server lock and V2 enabled, `YUNI_TEXT_PROVIDER=qwen-plus` requires a separate `YUNI_QWEN_KEY` and a Singapore `YUNI_QWEN_BASE_URL` on the approved Alibaba domains. Only authorized V2 text decisions and workspace exchanges use that route. The original configuration remains in place for media, background tasks, ordinary non-boss chats and the independent release suite. There is no automatic fallback across providers. Set `YUNI_TEXT_PROVIDER=gemini` and recreate the app to return to the original route. Generic saved Qwen routes remain blocked.
+
+Local checks cover a simulated quota response, malformed responses, text and media routing, denied access and personal rule storage. The private three-turn replay reads prompts from stdin, uses an isolated local PostgreSQL database, mocks Graph and records only bounded technical fields. First live Qwen runs used 12 HTTP requests including one connectivity check. The waiting list passed. The label list was incorrect, and the final attempt exhausted the budget before consent. Logs did not establish the exact incorrect label. The candidate checks a stated acronym length against a separate transcribed demonstrative in saved names. Repeated model errors on that input failed both interfaces before the correction.
+
 ### Directory and investigation V2 · 29 December 2026 HKT
 
 Production rollout uses `YUNI_V2_ALL=1` for every verified boss and the authenticated read-only preview. The flag selects the implementation after authorization. It grants no access to other senders. Existing personal scopes, archive opt-outs, consent and delivery checks continue to apply. Set `YUNI_V2_ALL=0` and recreate the app to resume selective operation with `YUNI_V2_PREVIEW=1` and the comma-separated `YUNI_V2_BOSSES` list. With all flags unset, the previous route handles new requests. Never replay a pending send.

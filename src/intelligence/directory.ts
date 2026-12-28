@@ -7,7 +7,7 @@ import {languages,say,type Language} from "../language.ts";
 import {plainWhatsApp} from "../plain-whatsapp.ts";
 import {redactSensitive} from "../sensitive.ts";
 import {allowed,groupEvidence,groupGoal,measureDirectory,type Evidence} from "./evidence.ts";
-import {dates,decide,decode,member,record,sameSelection,type Authorize,type Plan} from "./model.ts";
+import {dates,decide,decode,member,record,sameSelection,type Authorize,type Mention,type Plan} from "./model.ts";
 
 export function directoryEnabled(sender?:string){
   if(process.env.YUNI_V2_ALL==="1") return sender===undefined || /^\d+$/u.test(sender);
@@ -45,6 +45,21 @@ const instructions=[
   "Use numberRule only for an applicable numbered-list or point-form preference, copying its exact id from rules. For a current numbered format request use numberQuote from this question instead. For a current explicit no-numbering instruction use plainQuote. Omit unused fields. Re-evaluate the goal after each observation. Repeat the correct query to finish, or correct the field or scope."
 ].join(" ");
 
+function savedLiteral(selection:Mention|undefined,question:string){
+  if(selection?.source!=="saved") return selection;
+  const quoted=question.match(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"|'[^']*'/gu);
+  if(quoted?.some(span=>span.toLowerCase().includes(selection.term.toLowerCase())))return selection;
+  const matches=question.matchAll(/(?<![A-Za-z0-9])([A-Za-z]{2,9})[ \t]+[Ee][ \t]*([2-9二兩三四五六七八九])\s*[個个](?:字母|字)/gu);
+  for(const [phrase,letters,number] of matches){
+    const count=Number(number) || (number==="兩"?2:"零一二三四五六七八九".indexOf(number));
+    const token=selection.term.toLowerCase();
+    if(count===letters.length && phrase.toLowerCase().startsWith(token) && token.length>letters.length &&
+      /^\s+e/iu.test(token.slice(letters.length)) && !question.replace(phrase,"").toLowerCase().includes(token))
+      return {...selection,term:letters};
+  }
+  return selection;
+}
+
 export function directoryDecision(v:unknown,question:string,today:string,rules:Rule[]):Decision|undefined{
   if(!record(v) || Object.keys(v).some(k=>!Object.hasOwn(schema.properties,k))) return;
   if(v.tool==="existing" || v.tool==="clarify") return {tool:v.tool};
@@ -65,7 +80,7 @@ export function directoryDecision(v:unknown,question:string,today:string,rules:R
   const plan=decode({action:"customers",report:v.tool,language:v.language,filter:v.filter,period,selection},question,today);
   if(!plan || plan.unsupportedSelection) return;
   return {tool:v.tool,plain:v.plainQuote!==undefined,numbered:v.numberRule!==undefined || v.numberQuote!==undefined,goal:{
-    kind:"activity",report:v.tool,filter:plan.filter,period,selection:plan.selection,language:v.language,
+    kind:"activity",report:v.tool,filter:plan.filter,period,selection:savedLiteral(plan.selection,question),language:v.language,
     chinese:v.language!=="english",count:v.tool==="count",listSize:v.tool==="list"?v.size:undefined
   }};
 }
@@ -145,7 +160,7 @@ export async function directory({scope,plan,question,rules,authorize,selected,la
   };
   if(plan.period && !plan.previous && plan.action==="customers" && ["list","count"].includes(plan.report) &&
     (plan.filter==="all" || plan.filter==="waiting")){
-    await read({kind:"activity",filter:plan.filter,period:plan.period,selection:plan.selection,count:true,
+    await read({kind:"activity",filter:plan.filter,period:plan.period,selection:savedLiteral(plan.selection,question),count:true,
       chinese:plan.language!=="english",language:plan.language});
   }
   for(let step=0;step<3;step++){

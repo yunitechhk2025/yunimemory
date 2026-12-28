@@ -71,7 +71,7 @@ try{
       await add(6,"F06 BNI",today,false,0,true);
       const sends:{id:string;to:string;type:string;body:string}[]=[];
       let which=0,focus:string|undefined,calls:string[]=[],ruleSeen=false,priorSeen=false;
-      let faults=false,badRule=false,stalePlan=false,refuse=false;
+      let doubledError=false,faults=false,badRule=false,stalePlan=false,refuse=false;
       const seenQueries:string[]=[];
       let traceProbe:"none"|"valid"|"swap"="none";
       let probePage=false,sourceAttempted=false;
@@ -93,7 +93,8 @@ try{
         if(role==="planner"){
           priorSeen=Boolean(input.resumableTasks?.length);
           hasRawHistory=Boolean(input.previousReply);
-          out=faults && which===2?{action:"remember",period:"all",language:"cantonese",previous:true,write:true,selection:"standard"}:
+          out=doubledError?{action:"customers",language:"cantonese",period:2,report:"list",filter:"all",listSize:"all",selection:{term:"BNI E",source:"saved",absent:false}}:
+            faults && which===2?{action:"remember",period:"all",language:"cantonese",previous:true,write:true,selection:"standard"}:
             faults && which===0?{action:"customers",language:"cantonese",period:"yesterday",report:"list",filter:"all",listSize:"all",selection:{term:"BNI E",source:"chat",absent:false}}:
             stalePlan?{action:"customers",language:"cantonese",period:"today",periodQuote:"今日",report:"list",listSize:"unspecified",filter:"all",selection:"previous",previous:true}:
             traceProbe!=="none"?{action:"customers",language:"cantonese",period:2,report:"investigate",filter:"all",selection:"standard"}:
@@ -109,7 +110,7 @@ try{
           if(last) seenQueries.push((last.query.selection.source??last.query.filter)+"/"+last.contacts);
           if(revokeDuring) await pool.query("UPDATE boss_numbers SET archive_grant=NULL WHERE wa_id=$1",[boss]);
           out=traceProbe!=="none" || faults && which===0 && calls.filter(r=>r==="scope review").length===1?{tool:"existing",period:"today"}:
-            faults && which===1 && calls.filter(r=>r==="scope review").length===1?{tool:"list",period,size:"all",language:"cantonese",selection:"standard"}:{tool:"list",filter:which===0?"all":"waiting",period,selection:which===0?{term:"BNI",source:"saved",absent:false}:"standard",
+            faults && which===1 && calls.filter(r=>r==="scope review").length===1?{tool:"list",period,size:"all",language:"cantonese",selection:"standard"}:{tool:"list",filter:which===0?"all":"waiting",period,selection:which===0?{term:doubledError?"BNI E":"BNI",source:"saved",absent:false}:"standard",
             size:"all",language:"cantonese"};
         }else if(role==="memory source") out={rule:badRule?"ungrounded":questions[2],usePrevious:false};
         else if(role==="consent") {
@@ -196,6 +197,12 @@ try{
           stalePlan=false;
           check(path,"stale selection discarded",idsIn(fresh)==="F01,F04" && seenQueries.join(",")==="waiting/2");
         }
+        doubledError=true;
+        for(const path of ["boss","admin"] as const){
+          const corrected=await turn(path,0);
+          check(path,"spoken length overrides a repeated transcription error",idsIn(corrected)==="F03,F01,F02" && seenQueries.join(",")==="saved/3");
+        }
+        doubledError=false;
         faults=true;
         const unsupported=await turn("admin",2);
         check("admin","no unverified promise",unsupported.includes("未儲存") && !calls.includes("writer"));
@@ -291,7 +298,7 @@ try{
       await mkdir("data/qa",{recursive:true});
       await writeFile("data/qa/customer-qa.directory-"+version+".json",JSON.stringify({version,simulated:true,rows},null,2));
       console.table(rows.map(({path,check,pass})=>({path,check,pass})));
-      assert.equal(rows.length,version==="v1"?19:42,"Required replay coverage missing");
+      assert.equal(rows.length,version==="v1"?19:44,"Required replay coverage missing");
       if(rows.some(r=>!r.pass)) process.exitCode=1;
     } finally { globalThis.fetch=original; server.close(); await pool.end(); }
   } finally { await client.query("DROP DATABASE "+name); }
