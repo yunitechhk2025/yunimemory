@@ -1,4 +1,5 @@
 import test from "node:test";
+import {spawnSync} from "node:child_process";
 import assert from "node:assert/strict";
 import {mkdirSync,writeFileSync,readFileSync} from "node:fs";
 import {settings,meter,base,flash,hydrogen,summary,classify,type Result} from "./online/policy.ts";
@@ -6,12 +7,12 @@ import {freeLedger} from "./online/ledger.ts";
 import {scenarios} from "./intelligence/cases.ts";
 import {sampleIds,compare} from "./online/pair.ts";
 
-test("release and daily checks share a guarded Flash Lite entry point",()=>{
+test("release and manual checks share a guarded Flash Lite entry point",()=>{
   const deploy=readFileSync(".github/workflows/deploy.yml","utf8");
   const flow=readFileSync(".github/workflows/online-qa.yml","utf8");
   assert.ok(deploy.includes("needs: evaluate") && deploy.includes("set_kv YUNI_FLASH_LITE_ONLY true"));
   assert.doesNotMatch(deploy,/evaluate-gemini\.sh/);
-  assert.match(flow,/cron: '17 20 \* \* \*'/);
+  assert.equal(flow.split("on:\n")[1].split("permissions:")[0].trim(),"workflow_dispatch:");
   assert.ok(flow.includes("GITHUB_RUN_ATTEMPT") && flow.includes("^[1-4]$"));
 });
 
@@ -179,4 +180,35 @@ test("fictional online failure classifications regenerate without customer data"
   mkdirSync("data/qa",{recursive:true});
   writeFileSync("data/qa/customer-qa.online.json",JSON.stringify(rows,null,2));
   assert.ok(rows.every(r=>r.passed));
+});
+
+test("manual UAT only exempts the approved initial main push after offline verification",()=>{
+  const workflow=readFileSync(".github/workflows/deploy.yml","utf8");
+  const job=workflow.split("\n  evaluate:\n")[1].split("\n  deploy:\n")[0];
+  assert.match(job,/^    needs: verify$/m);
+  assert.match(workflow,/^    needs: evaluate$/m);
+  assert.ok(workflow.includes('test "$(git rev-parse origin/main)" = "${{ github.sha }}"'));
+  assert.match(job,/BEFORE: \$\{\{ github.event.before \}\}/);
+  assert.match(job,/APPROVED_SHA: \$\{\{ vars.YUNI_UAT_SHA \}\}/);
+  assert.match(job,/if: steps.policy.outputs.mode == 'evaluate'\n        run: npm run test:model:release/);
+  assert.match(job,/if: always\(\) && steps.policy.outputs.mode == 'evaluate'/);
+  const policy=job.split("id: policy\n")[1].split("        run: |\n")[1].split("\n      - ")[0];
+  const sha="a".repeat(40);
+  const env={GITHUB_REF:"refs/heads/main",GITHUB_EVENT_NAME:"push",GITHUB_RUN_ATTEMPT:"1",
+    BEFORE:"167a6e9546f9bc471fcf7b1a93871feef1d09966",APPROVED_SHA:sha,GITHUB_SHA:sha,
+    GITHUB_STEP_SUMMARY:"/dev/null"};
+  const mode=(patch:Partial<typeof env>)=>{
+    const r=spawnSync("bash",["-ec",`GITHUB_OUTPUT=$(mktemp)
+trap 'rm "$GITHUB_OUTPUT"' EXIT
+${policy}
+cat "$GITHUB_OUTPUT"`],{env:{...env,...patch},encoding:"utf8"});
+    return r.status===0?r.stdout.trim():"blocked";
+  };
+  assert.equal(mode({}),"mode=uat");
+  for(const patch of [{APPROVED_SHA:""},{APPROVED_SHA:"b".repeat(40)},{GITHUB_RUN_ATTEMPT:"2"},
+    {GITHUB_REF:"refs/tags/main"},{GITHUB_REF:"refs/heads/feature"}]){
+    assert.equal(mode(patch),"blocked");
+  }
+  assert.equal(mode({BEFORE:sha,APPROVED_SHA:""}),"mode=evaluate");
+  assert.equal(mode({GITHUB_EVENT_NAME:"workflow_dispatch"}),"mode=evaluate");
 });

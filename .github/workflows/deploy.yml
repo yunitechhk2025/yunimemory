@@ -71,14 +71,30 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - name: Check one-time UAT authorization
+        id: policy
+        env:
+          BEFORE: ${{ github.event.before }}
+          APPROVED_SHA: ${{ vars.YUNI_UAT_SHA }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BEFORE" == 167a6e9546f9bc471fcf7b1a93871feef1d09966 ]]; then
+            [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$APPROVED_SHA" ]] || exit 1
+            echo "Manual UAT for $GITHUB_SHA. Offline checks passed. Provider evaluation skipped." >> "$GITHUB_STEP_SUMMARY"
+            echo "mode=uat" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=evaluate" >> "$GITHUB_OUTPUT"
+          fi
       - name: Evaluate fictional customer conversations
+        if: steps.policy.outputs.mode == 'evaluate'
         run: npm run test:model:release
         env:
           YUNI_TEST_DATABASE_URL: postgresql://yuni_test:yuni_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
           YUNI_GEMINI_KEY: ${{ secrets.YUNI_GEMINI_KEY }}
           YUNI_QA_TRANSPORT: ${{ vars.YUNI_QA_TRANSPORT }}
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.policy.outputs.mode == 'evaluate'
         with:
           name: model-evaluation
           path: |

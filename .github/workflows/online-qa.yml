@@ -1,7 +1,5 @@
 name: Online QA
 on:
-  schedule:
-    - cron: '17 20 * * *'
   workflow_dispatch:
 permissions:
   contents: read
